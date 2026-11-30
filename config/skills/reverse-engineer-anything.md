@@ -68,7 +68,7 @@ For an operator-supplied JavaScript tree or ASAR without the MCP server, the
 pinned CLI returns the same Evidence record directly:
 
 ```bash
-npx -y rea-agents@6.10.1 analyze-javascript-application /absolute/path/to/app --json
+npx -y rea-agents@7.0.0 analyze-javascript-application /absolute/path/to/app --detail complete --json
 ```
 
 ## Route the target first
@@ -84,8 +84,8 @@ explicit path or endpoint and do not need it.
   `source_paths`. To retain digest contradictions from re-signed unpacked
   companions, pass `integrity_policy: "record-and-continue"` starting with
   `inspect_artifact`. See the JavaScript applications guide below.
-- Archive/package member inventory (ZIP/APK/IPA/MSIX/AppX, DMG, or a
-  PyInstaller executable): `open_binary` with the supplied local path; use
+- Archive/package member inventory (ZIP/APK/IPA/MSIX/AppX, DMG, macOS `.pkg`,
+  ISO 9660, tar, or a PyInstaller executable): `open_binary` with the supplied local path; use
   `inspect_artifact` when its graph and findings help answer the question.
 - Android APK code, classes, methods, or incoming references:
   `inspect_android_package`, then focused Android tools when advertised.
@@ -108,13 +108,16 @@ explicit path or endpoint and do not need it.
   separate debug-file links, DWARF compile units, IL2CPP, `.pyc` through
   CPython 3.15, BEAM, WASM, SQLite, model files, APK signatures, Apple
   resources, Windows `.lnk` shortcuts, Linux kernel build config, Maven POM or
-  Gradle module metadata, NuGet `.nupkg`): the engine-free inspector listed in
+  Gradle module metadata, NuGet `.nupkg`, Debian `.deb`, VS Code `.vsix`, an OCI
+  image-layout directory): the engine-free inspector listed in
   the native guide, when advertised (`inspect_elf_dependencies`,
   `inspect_elf_debug_link`, `inspect_dwarf_units`,
   `inspect_maven_gradle_metadata`, `inspect_nuget_nupkg` for the newer ones).
   None resolves, restores, or executes what it reads, and the debug-link
   inspector opens no lookup path except an explicit `candidate_path`. Go string
   literals need `include_string_literals: true`.
+- YARA rules the caller supplies against one local file: `inspect_yara_matches`
+  with the file and `rule_paths`. Do not write or fetch rules unless asked.
 - ELF/PE/Mach-O hardening, pre-`main`/exit initializers, or ELF unwind function
   ranges: `inspect_binary_hardening`, `inspect_native_initializers`, or
   `inspect_elf_unwind_ranges`. A missing import, table, or `.eh_frame` is
@@ -223,4 +226,4 @@ The guides below are inlined; read only the one for your target.
 
 {{skill:rea-connection-and-recovery}}
 
-<!-- upstream: morluto/rea@8bb01b5 .agents/skills/reverse-engineer-anything/SKILL.md -->
+<!-- upstream: morluto/rea@fc6867c .agents/skills/reverse-engineer-anything/SKILL.md -->

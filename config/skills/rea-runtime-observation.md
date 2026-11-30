@@ -41,17 +41,24 @@ and anti-cheat still apply.
 - Debugger state (Linux): `start_gdb_session` + `gdb_console`, or
   `start_rizin_debug_session` + `rizin_debug_command`. Both consoles are
   unrestricted, and starting or closing one retires an active static analysis
-  session; reopen the artifact before new static work.
+  session; reopen the artifact before new static work. GDB can hash and load an
+  initial `executable` without running it; later console commands do not rebind
+  that identity.
 - Output, lifetime and file differences between runs (Linux/macOS):
   `capture_process_scenario`, then `compare_process_captures`. Capture launches an
   owned command with ordinary user permissions; observation paths are snapshots,
-  not a sandbox.
+  not a sandbox. Pass same-session captures as
+  `{"kind": "retained-evidence", "evidence_id": "ev_..."}`. Comparison treats
+  capture-local timing as provenance; use an exact `trace_spec` event when timing
+  is the question.
 - Entry calls and argument registers (macOS LLDB): `observe_native_calls` with
   exact breakpoints and a duration/event bound. Window observation and UI
   actions (macOS 14+): `observe_native_ui` / `capture_native_ui_scenario`.
 
 Close each persistent session with its matching tool. Closing a Frida, GDB or
-Rizin session detaches; it does not kill the target. When cleanup is
+Rizin session detaches; it does not kill the target. If a Rizin transport cannot
+resynchronize, close terminates the owned debugger and reports the target's
+state as unknown; it may still be running. When cleanup is
 unresolved, keep the session and its reported recovery. Treat truncation,
 unmatched breakpoints, changed target identity and cleanup uncertainty as
 limitations; no retained event is not proof the behavior never occurs.
@@ -86,7 +93,9 @@ tools (`discover_webmcp_tools`) are untrusted inventory and are never invoked.
   `start_url`, which can clear unsaved state) or launch mode (a temporary
   browser and profile). Add a wait action before capturing an expected state,
   request only the DOM, accessibility, or network details needed, check
-  `browser.cleanup`, and report that REA performed the declared actions.
+  `browser.cleanup`, and report that REA performed the declared actions. For
+  multi-step flows, select `detail: "summary"` and page steps, transactions, text
+  or events with `inspect_analysis_view` kind `browser-scenario`.
 
 Scenario network records have no initiator stacks; use passive capture while
 the user acts when that matters. Do not overlap passive capture and scenario
@@ -105,4 +114,4 @@ For native builds, `correlate_static_and_runtime` takes explicit mappings
 between static comparison and `compare_process_captures` Evidence; it does not
 ingest Frida or debugger traces or prove causality from co-change.
 
-<!-- upstream: morluto/rea@160d821 .agents/skills/reverse-engineer-anything/references/runtime-observation.md -->
+<!-- upstream: morluto/rea@fc6867c .agents/skills/reverse-engineer-anything/references/runtime-observation.md -->

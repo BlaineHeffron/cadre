@@ -33,9 +33,25 @@ class's members, `inspect_android_method` for decompilation, and
 `trace_android_references` for incoming static references. Each call takes its
 own APK path and explicit selectors; do not open a native session first.
 Choose an `overload_index` from the class inventory when methods are ambiguous
-instead of guessing.
+instead of guessing. Package and class summaries carry counts instead of
+declaration lists: page the `android` view's `components` facet and the
+`android-class` view. `search_android_classes` returns 256 matches by default;
+follow `next_offset`.
 
-The provider requires a separately supplied headless JADX MCP JAR 0.7.1 and
+For JNI implementations, use `inspect_android_jni_bindings` with raw DEX
+class/method identities and optional descriptors, ABI, or library paths. Prefer
+`detail: "summary"` and page `android-jni` views. It reads DEX/ELF bytes without
+the decompiler or execution: matched means an observed candidate, ambiguity
+survives class selection, partial scans do not establish uniqueness or absence,
+and runtime registration and loading remain unknown.
+
+For an R8/ProGuard build with its `mapping.txt`, pass the absolute
+`mapping_path` to `inspect_android_class` or `inspect_android_method`, preferring
+`detail: "summary"`. Keep selecting by observed names; the `mapping` block
+reports each symbol as `mapped`, `ambiguous`, or `unmapped`. REA does not verify
+that the mapping belongs to the APK build.
+
+The provider requires a separately supplied headless JADX MCP JAR 0.8.0 and
 a full JDK 17 or newer, including `jdk.compiler`. `REA_JADX_MCP_JAR` selects the
 absolute JAR path; `JAVA_HOME` can select Java. Nothing installs them; report a
 missing prerequisite for the Android task specifically.
@@ -51,4 +67,4 @@ reflection, dynamic loading, and unresolved calls remain unknown. Preserve
 artifact digests, locations, diagnostics, and incomplete coverage. For archive
 members rather than code analysis, use `open_binary` and `inspect_artifact`.
 
-<!-- upstream: morluto/rea@160d821 .agents/skills/reverse-engineer-anything/references/android-applications.md -->
+<!-- upstream: morluto/rea@fc6867c .agents/skills/reverse-engineer-anything/references/android-applications.md -->
