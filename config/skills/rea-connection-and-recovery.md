@@ -45,7 +45,7 @@ prove the current session is connected.
 | No REA tools in the session | Say so; ask the operator to relaunch with `rea` selected. |
 | MCP connection dropped | Retry the call once only if it is safe to repeat or known not to have started. If it may have changed the target, or fails again, report it and ask for a relaunch. |
 | REA could not start | Retry once, then report it. Do not retry an unchanged startup failure. |
-| `provider_unavailable` or an unavailable tool | Read the operation's diagnostics or `binary_session` `result.tool_availability`. Do the supported static work and name the missing evidence separately; never install an engine. |
+| `provider_unavailable` or an unavailable tool | Read the operation's diagnostics or `binary_session` `result.tool_availability`. Do the supported static work and name the missing evidence separately; never install an engine. Request `{"detail": "complete"}` only for provider diagnostics. |
 | Invalid arguments | Correct every reported field from the connected tool's current schema before retrying. |
 
 ## Client and server deadlines
@@ -73,8 +73,13 @@ raise a REA limit.
 - An editable limit named in `details.limit`: call `update_analysis_settings`
   with `{setting, action: "set", value}` within the reported bounds, then retry
   the same input. Updates affect new work only and vanish when REA restarts.
-- `configuration_invalid`: the setting lives in the environment that starts REA,
+- `configuration_invalid`: with `update_mode: "runtime"`, call
+  `update_analysis_settings`; with `update_mode: "parameter"`, change that call's
+  argument. Otherwise the setting lives in the environment that starts REA,
   which the fleet owns. Report the setting and value needed to the operator.
+- `unsupported_target`: read `details.failure_kind`, `details.path`, and
+  `details.reason`, and obey top-level `retry`. The file may be malformed or
+  truncated rather than a wrong format.
 - `invalid_request`: correct the reported fields; do not repeat the call.
 
-<!-- upstream: morluto/rea@160d821 .agents/skills/reverse-engineer-anything/references/connection-and-recovery.md -->
+<!-- upstream: morluto/rea@fc6867c .agents/skills/reverse-engineer-anything/references/connection-and-recovery.md -->
