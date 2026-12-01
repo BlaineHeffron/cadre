@@ -1174,14 +1174,14 @@
       "source": "live-tmux",
       "capturedFrom": "throwaway 80x24 Codex 0.162.1",
       "intendedState": "permission-prompt",
-      "intendedLegacyState": "unknown",
+      "intendedLegacyState": "needs_approval",
       "intendedExecution": "unknown",
-      "intendedInteraction": "unknown_blocking",
-      "notes": "Command approval stays blocked.",
+      "intendedInteraction": "permission",
+      "notes": "Real command approval. Still blocked, but read as an unknown screen instead of an approval. Only the path was anonymized.",
       "currentLegacyState": "unknown",
       "currentExecution": "unknown",
       "currentInteraction": "unknown_blocking",
-      "knownDefect": false
+      "knownDefect": true
     }
   ],
   "reconstructedOnlyStates": [

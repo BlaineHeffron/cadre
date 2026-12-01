@@ -223,12 +223,13 @@ describe('captured pane corpus', () => {
       fixture.knownDefect === true && fixture.source !== 'reconstructed'
     ));
     // A draft hides Claude's "esc to interrupt", so these panes alone cannot show the running turn.
-    // Shell mode has no ❯.
+    // Shell mode has no ❯. The Codex approval wording is not recognised.
     assert.deepEqual(liveDefects.map((fixture) => fixture.id), [
       'claude-2-1-333-busy-wrapped-draft',
       'claude-2-1-333-busy-multiline-draft',
       'claude-2-1-333-busy-tall-draft-viewport',
       'claude-2-1-333-shell-mode',
+      'codex-0-162-approval',
     ]);
   });
 });
