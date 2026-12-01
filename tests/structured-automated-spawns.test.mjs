@@ -717,9 +717,8 @@ describe('structured automated spawns', () => {
         writeFileSync(file('pane'), relaunch ? relaunching : composer);
         let timer;
         // The relaunched Claude draws its composer later.
-        if (relaunch) timer = setTimeout(() => writeFileSync(file('pane'), composer), 5000);
-        const created = await create({ codeMode: true });
-        clearTimeout(timer);
+        if (relaunch) timer = setTimeout(() => writeFileSync(file('pane'), composer), 1000);
+        const created = await create({ codeMode: true }).finally(() => clearTimeout(timer));
         assert.deepEqual([created.initialPromptInjected, created.initialPromptError], [true, null], `relaunch=${relaunch}`);
         assert.equal(read('typed'), `${composer}Ship it`, `typed once, into the composer (relaunch=${relaunch})`);
         assert.doesNotMatch(read('launch-command'), /Ship it|initial_prompts/);
