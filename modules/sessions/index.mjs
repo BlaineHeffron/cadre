@@ -1160,7 +1160,9 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
   if (typeof id !== 'string' || !/^[a-f0-9]{8,32}$/.test(id) || sessions.has(id)) throw Object.assign(new Error('Invalid or duplicate sessionId'), { statusCode: 400 });
   const launchPrompt = resolveHarnessUserText(initialPrompt);
   // Codex and agy read a first prompt only from argv, so it is typed into the pane after launch instead.
-  const initialPromptFile = launchPrompt && !config.typesInitialPrompt ? initialPromptPath(id) : '';
+  // Claude may relaunch itself to enter Code Mode, which drops a piped prompt, so that one is typed too.
+  const typesInitialPrompt = config.typesInitialPrompt || codeMode;
+  const initialPromptFile = launchPrompt && !typesInitialPrompt ? initialPromptPath(id) : '';
   if (launchPrompt.includes('\0') || Buffer.byteLength(launchPrompt, 'utf8') >= 128 * 1024) {
     throw Object.assign(new Error('Initial prompt must be under 128 KiB and contain no NUL'), { statusCode: 400 });
   }
@@ -1296,7 +1298,7 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
   if (_registerSession) _registerSession(id, meta);
 
   let initialPromptError = null;
-  if (config.typesInitialPrompt && launchPrompt) {
+  if (typesInitialPrompt && launchPrompt) {
     try {
       if (!_enqueueSessionCommand) throw new Error(`${config.id} session command gate is not ready`);
       await waitForStartupPane(exec, sessionName, launchLogPath);
@@ -1307,7 +1309,9 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
         if (tries >= 40) throw new Error(`${config.displayName} did not start in ${sessionName}`);
         await sleep(250);
       }
-      const delivered = await _enqueueSessionCommand(id, { source: `${config.id}_initial_prompt`, operation: 'startup', text: launchPrompt, enter: true });
+      // The gate holds the prompt until Claude's composer appears, which is after any Code Mode relaunch.
+      const delivered = await _enqueueSessionCommand(id, { source: `${config.id}_initial_prompt`, operation: 'startup', text: launchPrompt, enter: true,
+        deadlineAt: codeMode ? Date.now() + 30_000 : 0 });
       if (delivered?.submissionConfirmed === false) throw new Error(`${config.displayName} did not confirm the initial prompt was submitted`);
     } catch (error) {
       initialPromptError = error.message;

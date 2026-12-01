@@ -15,9 +15,16 @@ writeFileSync(join(bin, 'tmux'), [
   'case "$1" in',
   `  list-sessions) printf 'claude-tmux1\\t1700000000\\t0\\t\\t${workDir}\\n'; cat '${join(root, 'live-tmux')}' 2>/dev/null ;;`,
   // A test may give every pane a live pid; while it does, new sessions are listed as they start.
-  `  list-panes) [ "$2" = "-s" ] && cat '${join(root, 'live-pane')}' 2>/dev/null ;;`,
-  `  new-session) rm -f '${join(root, 'ended-')}'"$4"; [ -f '${join(root, 'live-pane')}' ] && printf '%s\\t1700000000\\t0\\t\\t%s\\n' "$4" '${workDir}' >> '${join(root, 'live-tmux')}' ;;`,
-  '  capture-pane) printf "> " ;;',
+  `  list-panes) case "$2" in`,
+  `    -s) cat '${join(root, 'live-pane')}' 2>/dev/null ;;`,
+  `    -t) [ -f '${join(root, 'live-pane')}' ] && echo 0 ;;`,
+  `    -a) [ -f '${join(root, 'live-pane')}' ] && cut -f1 '${join(root, 'live-tmux')}' | while read -r name; do printf '%s\\t%s\\n' "$name" ${process.pid}; done ;;`,
+  '  esac ;;',
+  `  new-session) rm -f '${join(root, 'ended-')}'"$4"; printf '%s' "$9" > '${join(root, 'launch-command')}'; [ -f '${join(root, 'live-pane')}' ] && printf '%s\\t1700000000\\t0\\t\\t%s\\n' "$4" '${workDir}' >> '${join(root, 'live-tmux')}' ;;`,
+  // A test may set the pane; each typed prompt is logged after the pane it was typed into, and Enter starts a turn.
+  `  capture-pane) cat '${join(root, 'pane')}' 2>/dev/null || printf "> " ;;`,
+  `  load-buffer) [ -f '${join(root, 'pane')}' ] && { cat '${join(root, 'pane')}'; cat; } >> '${join(root, 'typed')}' ;;`,
+  `  send-keys) [ -f '${join(root, 'pane')}' ] && printf '✶ Cascading… (3s · esc to interrupt)\\n' > '${join(root, 'pane')}' ;;`,
   // A test may mark a session ended until it is started again, so it can be resumed.
   `  has-session) [ -f '${join(root, 'ended-')}'"$3" ] && exit 1 ;;`,
   'esac',
@@ -689,6 +696,52 @@ describe('structured automated spawns', () => {
       const handoff = await mcp.handleToolCall('handoff_session', { session_id: coded, provider: 'claude' });
       assert.equal(stored(handoff.session_id).codeMode, true);
     } finally { await app.close(); }
+  });
+
+  it('delivers a Code Mode initial prompt once, after any relaunch, and pipes it to every other tmux Claude launch', async () => {
+    delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
+    const { app, request } = await buildApp();
+    const file = (name) => join(root, name);
+    const read = (name) => { try { return readFileSync(file(name), 'utf8'); } catch { return ''; } };
+    const relaunching = 'Restarting Claude Code in Code Mode…\n';
+    const composer = `${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n`;
+    const create = async (payload) => {
+      rmSync(file('typed'), { force: true });
+      const res = await request('POST', '/api/claude/sessions', { principal: 'ui', payload: { workDir, mcpProfile: 'default', initialPrompt: 'Ship it', ...payload } });
+      assert.equal(res.statusCode, 200, res.body);
+      return res.json();
+    };
+    try {
+      writeFileSync(file('live-pane'), `${process.pid}\n`);
+      for (const relaunch of [true, false]) {
+        writeFileSync(file('pane'), relaunch ? relaunching : composer);
+        let timer;
+        // The relaunched Claude draws its composer later.
+        if (relaunch) timer = setTimeout(() => writeFileSync(file('pane'), composer), 1000);
+        const created = await create({ codeMode: true }).finally(() => clearTimeout(timer));
+        assert.deepEqual([created.initialPromptInjected, created.initialPromptError], [true, null], `relaunch=${relaunch}`);
+        assert.equal(read('typed'), `${composer}Ship it`, `typed once, into the composer (relaunch=${relaunch})`);
+        assert.doesNotMatch(read('launch-command'), /Ship it|initial_prompts/);
+      }
+
+      rmSync(file('pane'));
+      const plain = await create({ codeMode: false });
+      assert.deepEqual([plain.initialPromptInjected, plain.initialPromptError], [true, null]);
+      assert.equal(read('typed'), '');
+      const piped = read('launch-command').match(/ < '([^']+)'/)[1];
+      assert.equal(readFileSync(piped, 'utf8'), 'Ship it');
+
+      // A pane that never opens is reported, not silent.
+      writeFileSync(file('pane'), relaunching);
+      rmSync(file('live-pane'));
+      const lost = await create({ codeMode: true });
+      assert.equal(lost.initialPromptInjected, false);
+      assert.match(lost.initialPromptError, /startup pane unavailable/);
+      assert.equal(read('typed'), '');
+    } finally {
+      await app.close();
+      for (const name of ['live-tmux', 'live-pane', 'pane', 'typed']) rmSync(file(name), { force: true });
+    }
   });
 
   it('warns instead of failing when a structured Claude spawn asks for Code Mode, and spawn_session keeps such a spawn on tmux', async () => {
