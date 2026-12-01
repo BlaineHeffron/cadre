@@ -9,6 +9,7 @@ import { buildBindingStore, claudeTranscriptPath } from '../modules/telegram/bin
 import { TelegramSender } from '../modules/telegram/sender.mjs';
 import { recordHookPayload } from '../modules/agent/hook-events.mjs';
 import { observeClaudePane } from '../modules/session-state/providers/claude.mjs';
+import { observeCodexPane } from '../modules/session-state/providers/codex.mjs';
 import { createSessionStateTracker } from '../modules/session-state/tracker.mjs';
 
 async function withTempDir(fn) {
@@ -1260,27 +1261,31 @@ describe('telegram relay loop', () => {
   });
 
   it('does not relay a long message in the composer as an unknown screen, but relays a real one', async () => {
-    const observe = async (panes) => {
+    const observe = async (observePane, panes) => {
       const tracker = createSessionStateTracker({ now: () => 1000 });
       const states = [];
       for (const [index, pane] of panes.entries()) {
-        const content = await readFile(new URL(`./fixtures/session-state/panes/claude-2-1-333-${pane}.pane`, import.meta.url), 'utf8');
+        const content = await readFile(new URL(`./fixtures/session-state/panes/${pane}.pane`, import.meta.url), 'utf8');
         const observedAt = 100 + index * 100;
         await tracker.observe('session-123456', [
           { source: 'process', kind: 'lifecycle', value: { lifecycle: 'running' }, observedAt, expiresAt: 0, fingerprint: 'running' },
-          ...observeClaudePane(content, { observedAt, expiresAt: 0, requireRepeat: true }),
+          ...observePane(content, { observedAt, expiresAt: 0, requireRepeat: true }),
         ]);
         states.push(tracker.get('session-123456'));
       }
       return states;
     };
-    for (const [panes, expected] of [
-      [['idle-send-window', 'idle-wrapped-draft', 'idle-multiline-draft', 'busy-wrapped-draft', 'idle-tall-draft-viewport'], []],
-      [['idle-wrapped-draft', 'slash-menu'], ['Unknown session screen']],
+    const claude = (...names) => names.map((name) => `claude-2-1-333-${name}`);
+    for (const [observePane, panes, expected] of [
+      [observeClaudePane, claude('idle-send-window', 'idle-wrapped-draft', 'idle-multiline-draft', 'busy-wrapped-draft', 'idle-tall-draft-viewport'), []],
+      [observeClaudePane, claude('idle-wrapped-draft', 'slash-menu'), ['Unknown session screen']],
+      [observeClaudePane, claude('idle-wrapped-draft', 'ask-user-question'), ['Which storage backend should I use?\n1. SQLite\n2. Redis\n3. Type something.']],
+      [observeCodexPane, ['codex-0-162-idle-wrapped-draft', 'codex-0-162-busy-wrapped-draft'], []],
+      [observeCodexPane, ['codex-0-162-idle-wrapped-draft', 'codex-0-162-approval'], ['Unknown session screen']],
     ]) {
       await withTempDir(async (stateDir) => {
         const deliveries = [];
-        const states = await observe(panes);
+        const states = await observe(observePane, panes);
         const loop = buildLoop({
           stateDir,
           sessions: [session({ runtime: 'claude', tmuxSession: 'claude-session-123456' })],

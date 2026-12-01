@@ -3,6 +3,9 @@ const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const ANSI_PREFIX_RE = /^((?:\r|\x1b\[[0-9;?]*[ -/]*[@-~])*)/;
 const MAX_CODEX_GUTTER_WIDTH = 2;
+// Codex shows the queue hint instead of its model row while a draft waits on a running turn.
+export const CODEX_QUEUE_HINT_RE = /^tab to queue message\b/i;
+const CODEX_STATUS_RE = new RegExp(`^[a-z][a-z0-9_.-]*\\s+(?:minimal|low|medium|high|xhigh|max)\\s+·|${CODEX_QUEUE_HINT_RE.source}`, 'i');
 
 export function stripCodexIndent(content) {
   const text = typeof content === 'string' ? content : '';
@@ -62,7 +65,7 @@ function isTrailingBanner(line) {
 function isProviderFooter(provider, line) {
   if (isSharedFooter(line) || isTrailingBanner(line)) return true;
   if (provider === 'codex') {
-    return /^[a-z][a-z0-9_.-]*\s+(?:minimal|low|medium|high|xhigh|max)\s+·/i.test(line)
+    return CODEX_STATUS_RE.test(line)
       || /\b\d+% left\b/i.test(line);
   }
   // agy's status row: "<hint>  auto · Gemini 4 Neon · medium".
@@ -98,21 +101,24 @@ function applyTrailingChrome(entries, provider) {
   }
 }
 
-// Claude draws its composer between two rules at column 0: ❯ directly under the
-// upper one, wrapped and further rows indented by two, at most a few footer rows
-// below. Dialogs have a question above ❯, a ❯ row or an Enter/Esc hint below.
-// A composer taller than the capture has no upper rule or ❯: { top: -1 }.
-function findClaudeComposer(rows) {
+// The composer is a ❯ or › at column 0 whose further rows are blank or indented by two.
+// Claude encloses it in rules at column 0, the upper one sometimes carrying the session
+// name; Codex ends it with its status row. A ❯ or › row below is a selection list.
+// A Claude composer taller than the capture has lost its upper rule and ❯ (overflow).
+function findComposer(kind, rows) {
   const isRule = (row) => /^─{6,}(?:.*─)?\s*$/.test(row);
-  const bottom = rows.findLastIndex(isRule);
-  if (bottom < 1) return null;
-  const below = rows.slice(bottom + 1).filter((row) => row.trim());
-  if (below.length > 3 || below.some((row) => /^\s*❯|\benter to\b|\besc to (?!interrupt)/i.test(row))) return null;
-  const top = rows.slice(0, bottom).findLastIndex(isRule);
-  const draft = rows.slice(top + 1, bottom);
+  const isEnd = { claude: isRule, codex: (row) => CODEX_STATUS_RE.test(row.trim()) }[kind];
+  const end = isEnd ? rows.findLastIndex(isEnd) : -1;
+  if (end < 0 || rows.slice(end + 1).some((row) => /^\s*[❯›]/.test(row))) return null;
+  const start = kind === 'claude'
+    ? rows.slice(0, end).findLastIndex(isRule) + 1
+    : rows.slice(0, end).findLastIndex((row) => row.startsWith('›'));
   const continues = (row) => /^(?: {2}|\s*$)/.test(row);
-  if (top >= 0) return /^❯(?:\s|$)/.test(draft[0] || '') && draft.slice(1).every(continues) ? { top, bottom } : null;
-  return draft.some((row) => row.trim()) && draft.every(continues) ? { top, bottom } : null;
+  const draft = rows.slice(start, end);
+  const overflow = !/^[❯›]/.test(draft[0]);
+  if (!draft.slice(overflow ? 0 : 1).every(continues)) return null;
+  if (overflow && (start !== 0 || !draft.some((row) => row.trim()))) return null;
+  return { prompt: overflow ? -1 : start, end };
 }
 
 export function normalizeProviderPane(provider, content = '') {
@@ -123,13 +129,11 @@ export function normalizeProviderPane(provider, content = '') {
     return { line, role: preliminaryRole(line) };
   });
   applyTrailingChrome(entries, kind);
-  const composer = kind === 'claude' ? findClaudeComposer(source.split(/\r?\n/).map(plainLine)) : null;
+  const composer = findComposer(kind, String(content || '').split(/\r?\n/).map(plainLine));
   if (composer) {
     entries.forEach((entry, index) => {
-      if (!entry.line || index <= composer.top || index === composer.bottom) return;
-      entry.role = index < composer.bottom ? 'draft' : 'footer';
+      if (index > composer.prompt) entry.role = index < composer.end ? 'draft' : 'footer';
     });
-    if (composer.top >= 0) entries[composer.top + 1].role = 'composer';
   }
   for (let index = 0; index < entries.length; index += 1) {
     entries[index] = Object.freeze(entries[index]);
@@ -145,8 +149,9 @@ export function normalizeProviderPane(provider, content = '') {
     }
   }
   // The operator's unsent text is neither output nor a dialog: reduce it to a bare prompt.
-  if (composer) promptIndex = composer.top >= 0 ? composer.top + 1 : -1;
-  const prompt = composer && promptIndex >= 0 ? '❯' : entries[promptIndex]?.line || '';
+  if (composer) promptIndex = composer.prompt;
+  const promptLine = entries[promptIndex]?.line || '';
+  const prompt = composer ? promptLine.slice(0, 1) : promptLine;
   const activeLines = entries
     .map((entry, index) => ({ role: entry.role, line: index === promptIndex ? prompt : entry.line }))
     .filter((entry) => entry.line && !['separator', 'footer', 'draft'].includes(entry.role))
@@ -168,7 +173,7 @@ export function normalizeProviderPane(provider, content = '') {
     footerLines: Object.freeze(footerLines),
     prompt,
     promptVisible: promptIndex >= 0,
-    composerOverflow: composer?.top === -1,
+    composerOverflow: composer?.prompt === -1,
     semanticFingerprintText,
   });
 }

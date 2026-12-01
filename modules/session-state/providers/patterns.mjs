@@ -17,7 +17,7 @@ const STATES = {
   ACTIVE: 'active',
 };
 
-import { normalizeProviderPane, stripCodexIndent } from './pane-view.mjs';
+import { CODEX_QUEUE_HINT_RE, normalizeProviderPane, stripCodexIndent } from './pane-view.mjs';
 
 export { stripCodexIndent } from './pane-view.mjs';
 
@@ -212,7 +212,7 @@ const PROVIDER_CONFIGS = {
     promptOnlyPatterns: SHARED_PROMPT_ONLY_PATTERNS,
     promptWithTextPatterns: SHARED_PROMPT_WITH_TEXT_PATTERNS,
     inputPatterns: SHARED_INPUT_PATTERNS,
-    workingPatterns: [CODEX_WORKING_LINE_PATTERN, ...SHARED_WORKING_PATTERNS],
+    workingPatterns: [CODEX_WORKING_LINE_PATTERN, CODEX_QUEUE_HINT_RE, ...SHARED_WORKING_PATTERNS],
     promptSuppressWorkPatterns: CODEX_PROMPT_SUPPRESS_WORK_PATTERNS,
     thinkingPatterns: SHARED_THINKING_PATTERNS,
     parkedPatterns: SHARED_PARKED_PATTERNS,

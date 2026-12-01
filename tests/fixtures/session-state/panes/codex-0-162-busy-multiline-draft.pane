@@ -1,0 +1,40 @@
+
+  /init[2m - create an AGENTS.md file with instructions for Codex[0m
+  /status[2m - show current session configuration[0m
+  /permissions[2m - choose what Codex is allowed to do[0m
+  /model[2m - choose what model and reasoning effort to use[0m
+  /review[2m - review any changes and find issues[0m
+
+
+[1;2m› [0mWrite a 1200 word essay about tmux. Do not use tools.
+
+
+[2m• [0;1;4m# tmux: A Workspace Inside the Terminal[0m
+
+  A terminal window can look like a narrow doorway into a computer: a place to
+  type a command, read its output, and move on. But many people use the terminal
+  as a full working environment. They run servers, edit files, monitor logs,
+  connect to remote machines, and keep long-running tasks alive while moving
+  between devices. [1mtmux[0m makes that style of work easier by letting one terminal
+  hold many persistent sessions, windows, and panes.
+
+  The name tmux is commonly understood as “terminal multiplexer.” A multiplexer
+  combines several streams into one interface. In tmux, those streams are
+  terminal programs: shells, editors, build tools, database clients, and other
+  command-line applications. A user can divide the screen into panes, switch
+  among windows, or detach from a session and return to it later. These features
+  make tmux useful both as a practical tool and as a way to organize work.
+
+  One of tmux’s most important ideas is the [1msession[0m. A session is a collection
+  of terminal windows that can continue running even when the user disconnects
+  from it. For example, someone might start a session
+
+
+[1m›[0m line 1 of the request
+  line 2 of the request
+  line 3 of the request
+  line 4 of the request
+  line 5 of the request
+  line 6 of the request
+
+  [1mtab[0m to queue message                                       100% context left
