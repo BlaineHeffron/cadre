@@ -22,11 +22,15 @@ export function stripCodexIndent(content) {
   }).join('\n');
 }
 
-function normalizeLine(line = '') {
+function plainLine(line = '') {
   return String(line)
     .replace(OSC_RE, '')
     .replace(ANSI_ESCAPE_RE, '')
-    .replace(/\u00a0/g, ' ')
+    .replace(/\u00a0/g, ' ');
+}
+
+function normalizeLine(line = '') {
+  return plainLine(line)
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -94,6 +98,23 @@ function applyTrailingChrome(entries, provider) {
   }
 }
 
+// Claude draws its composer between two rules at column 0: ❯ directly under the
+// upper one, wrapped and further rows indented by two, at most a few footer rows
+// below. Dialogs have a question above ❯, a ❯ row or an Enter/Esc hint below.
+// A composer taller than the capture has no upper rule or ❯: { top: -1 }.
+function findClaudeComposer(rows) {
+  const isRule = (row) => /^─{6,}(?:.*─)?\s*$/.test(row);
+  const bottom = rows.findLastIndex(isRule);
+  if (bottom < 1) return null;
+  const below = rows.slice(bottom + 1).filter((row) => row.trim());
+  if (below.length > 3 || below.some((row) => /^\s*❯|\benter to\b|\besc to (?!interrupt)/i.test(row))) return null;
+  const top = rows.slice(0, bottom).findLastIndex(isRule);
+  const draft = rows.slice(top + 1, bottom);
+  const continues = (row) => /^(?: {2}|\s*$)/.test(row);
+  if (top >= 0) return /^❯(?:\s|$)/.test(draft[0] || '') && draft.slice(1).every(continues) ? { top, bottom } : null;
+  return draft.some((row) => row.trim()) && draft.every(continues) ? { top, bottom } : null;
+}
+
 export function normalizeProviderPane(provider, content = '') {
   const kind = String(provider || '').toLowerCase();
   const source = kind === 'codex' ? stripCodexIndent(String(content || '')) : String(content || '');
@@ -102,6 +123,14 @@ export function normalizeProviderPane(provider, content = '') {
     return { line, role: preliminaryRole(line) };
   });
   applyTrailingChrome(entries, kind);
+  const composer = kind === 'claude' ? findClaudeComposer(source.split(/\r?\n/).map(plainLine)) : null;
+  if (composer) {
+    entries.forEach((entry, index) => {
+      if (!entry.line || index <= composer.top || index === composer.bottom) return;
+      entry.role = index < composer.bottom ? 'draft' : 'footer';
+    });
+    if (composer.top >= 0) entries[composer.top + 1].role = 'composer';
+  }
   for (let index = 0; index < entries.length; index += 1) {
     entries[index] = Object.freeze(entries[index]);
   }
@@ -115,8 +144,12 @@ export function normalizeProviderPane(provider, content = '') {
       break;
     }
   }
+  // The operator's unsent text is neither output nor a dialog: reduce it to a bare prompt.
+  if (composer) promptIndex = composer.top >= 0 ? composer.top + 1 : -1;
+  const prompt = composer && promptIndex >= 0 ? '❯' : entries[promptIndex]?.line || '';
   const activeLines = entries
-    .filter((entry) => entry.line && !['separator', 'footer'].includes(entry.role))
+    .map((entry, index) => ({ role: entry.role, line: index === promptIndex ? prompt : entry.line }))
+    .filter((entry) => entry.line && !['separator', 'footer', 'draft'].includes(entry.role))
     .map((entry) => entry.line);
   const contentLines = entries
     .filter((entry) => entry.line && entry.role === 'content')
@@ -133,8 +166,9 @@ export function normalizeProviderPane(provider, content = '') {
     activeLines: Object.freeze(activeLines),
     contentLines: Object.freeze(contentLines),
     footerLines: Object.freeze(footerLines),
-    prompt: promptIndex >= 0 ? entries[promptIndex].line : '',
+    prompt,
     promptVisible: promptIndex >= 0,
+    composerOverflow: composer?.top === -1,
     semanticFingerprintText,
   });
 }
