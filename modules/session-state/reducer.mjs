@@ -13,6 +13,7 @@ const BLOCKING_INTERACTIONS = new Set([
   'guardrail',
   'update',
   'unknown_blocking',
+  'provider_limit',
 ]);
 const ACTIVE_DELIVERY_STATES = new Set(['queued', 'sending', 'awaiting_response']);
 const INTERRUPTIBLE_DELIVERY_STATES = new Set(['sending', 'awaiting_response']);
@@ -106,6 +107,7 @@ function normalizedInteraction(observation) {
   const kind = value.kind || value.interaction;
   if (![
     'none', 'free_text', 'permission', 'confirmation', 'selection', 'trust', 'guardrail', 'update', 'unknown_blocking',
+    'provider_limit',
   ].includes(kind)) return null;
   return {
     kind,
@@ -225,9 +227,12 @@ export function reduce(previousSnapshot, observationSet, now = Date.now()) {
     observation.source === 'protocol' && normalizedInteraction(observation)
   ));
   const hookInteractionObservation = newest(fresh, (observation) => (
-    observation.source === 'hook' && normalizedInteraction(observation)
+    observation.source === 'hook' && observation.kind === 'interaction' && normalizedInteraction(observation)
   ));
-  const interactionObservation = protocolInteractionObservation || paneInteractionObservation || hookInteractionObservation;
+  // A provider-limit stop outranks the idle prompt the pane still shows.
+  const limitObservation = newest(fresh, (observation) => observation.value?.kind === 'provider_limit');
+  const interactionObservation = protocolInteractionObservation || limitObservation || paneInteractionObservation
+    || hookInteractionObservation;
   const interaction = normalizedInteraction(interactionObservation) || {
     kind: 'none', detail: '', options: [], fingerprint: '', stable: false,
   };

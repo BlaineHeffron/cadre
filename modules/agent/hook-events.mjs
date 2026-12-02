@@ -251,10 +251,12 @@ export async function recordHookPayload(payload = {}, {
   const sessionId = normalizeText(payload.session_id);
   const storageSessionId = normalizeText(duenoSessionId) || sessionId;
   const cwd = normalizeText(payload.cwd) || process.cwd();
-  const eventName = normalizeText(payload.hook_event_name);
-  const lastAssistantMessage = typeof payload.last_assistant_message === 'string'
+  // A turn that dies on an API error (Claude's StopFailure, agy's ERROR stop) still ends the turn: record it as a Stop.
+  const failed = normalizeText(payload.hook_event_name) === 'StopFailure';
+  const eventName = failed ? 'Stop' : normalizeText(payload.hook_event_name);
+  const lastAssistantMessage = typeof payload.last_assistant_message === 'string' && payload.last_assistant_message.trim()
     ? payload.last_assistant_message
-    : '';
+    : failed ? `${normalizeText(provider) || 'session'} stopped with an error: ${payload.error || 'unknown error'}` : '';
   const prompt = typeof payload.prompt === 'string' ? payload.prompt : '';
   const paths = await buildHookSessionPaths({ workDir: normalizeText(workDir) || cwd, provider, sessionId: storageSessionId });
   const result = await withStateFileLock(paths.statePath, async () => {
@@ -279,12 +281,10 @@ export async function recordHookPayload(payload = {}, {
       stopHookActive: payload.stop_hook_active === true,
       blockedByHook: false,
     };
-    const derivedHookState = deriveHookState({
-      provider: event.provider,
-      eventName,
-      payload,
-      at: loggedAt,
-    });
+    const derivedHookState = {
+      ...deriveHookState({ provider: event.provider, eventName, payload, at: loggedAt }),
+      ...(failed ? providerLimitStop(payload.error, lastAssistantMessage, loggedAt) : null),
+    };
     let mergedState = mergeSessionMetadata(priorState, event);
     mergedState = mergeStateSlot(mergedState, 'hook', derivedHookState);
     delete mergedState.pendingBusMessage;
@@ -296,6 +296,22 @@ export async function recordHookPayload(payload = {}, {
   });
 
   return { ...result, paths };
+}
+
+const PROVIDER_LIMIT_RE = /quota|rate.?limit|usage limit|hit your (?:usage )?limit|billing_error|RESOURCE_EXHAUSTED|\b429\b/i;
+const RESET_UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+
+/**
+ * A failed turn whose error (Claude's StopFailure type, agy's error text) names a provider quota or rate limit:
+ * hook activity 'provider_limit' with the stop text, and the reset time when the text gives one as a duration
+ * ("Resets in 37m33s"), else until 0. Other errors: null.
+ */
+export function providerLimitStop(error = '', text = '', at = Date.now()) {
+  if (!PROVIDER_LIMIT_RE.test(String(error || ''))) return null;
+  const reset = text.match(/resets? in ((?:\d+\s*[dhms]\s*)+)/i)?.[1] || '';
+  const ms = [...reset.matchAll(/(\d+)\s*([dhms])/gi)].reduce((sum, [, n, unit]) => sum + Number(n) * RESET_UNIT_MS[unit.toLowerCase()], 0);
+  const until = ms ? at + ms : 0;
+  return { activity: 'provider_limit', until, detail: `Provider limit${until ? ` until ${new Date(until).toISOString()}` : ''}: ${text.trim()}` };
 }
 
 // The reply that ended agy's turn: the last planner text after the last user input, or '' (e.g. a cancel).
@@ -323,13 +339,14 @@ async function lastAgyReply(transcriptPath = '') {
  * Maps an agy hook payload (camelCase; Stop carries no reply) onto the Claude fields recordHookPayload
  * reads. A turn's first model call is its UserPromptSubmit. The priming turn is not a turn: null.
  * returnResults gets the reply of a normal stop (NO_TOOL_CALL), agy's error text for ERROR (a waiting
- * spawner must hear of it), and nothing for a cancel or other stop. Background work still running
- * (fullyIdle false) holds it like Claude's background_tasks.
+ * spawner must hear of it; recorded like Claude's StopFailure), and nothing for a cancel or other stop.
+ * Background work still running (fullyIdle false) holds it like Claude's background_tasks.
  */
 export async function agyHookPayload(payload = {}) {
   if (payload.lastUserInput === AGY_CONNECT_INPUT) return null;
   const stop = payload.hookEventName === 'Stop';
-  const eventName = stop ? 'Stop' : Number(payload.invocationNum) > 0 ? 'PostToolUse' : 'UserPromptSubmit';
+  const error = stop && payload.terminationReason === 'ERROR';
+  const eventName = error ? 'StopFailure' : stop ? 'Stop' : Number(payload.invocationNum) > 0 ? 'PostToolUse' : 'UserPromptSubmit';
   const reply = async () => {
     if (payload.terminationReason === 'NO_TOOL_CALL') return lastAgyReply(payload.transcriptPath);
     return payload.terminationReason === 'ERROR' ? `agy stopped with an error: ${payload.error || 'unknown error'}` : '';
@@ -343,6 +360,7 @@ export async function agyHookPayload(payload = {}) {
     ...(eventName === 'UserPromptSubmit' ? { prompt: payload.lastUserInput } : {}),
     ...(stop ? {
       last_assistant_message: await reply(),
+      ...(error ? { error: payload.error || '' } : {}),
       ...(payload.fullyIdle === false ? { background_tasks: ['agy'] } : {}),
     } : {}),
   };

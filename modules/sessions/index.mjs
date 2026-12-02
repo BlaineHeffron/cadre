@@ -616,7 +616,7 @@ function latestPaneExecution(id) {
 }
 
 function hookExecution(activity = '') {
-  if (activity === 'prompt_ready' || activity === 'done_idle') return 'idle';
+  if (['prompt_ready', 'done_idle', 'provider_limit'].includes(activity)) return 'idle';
   if (activity === 'thinking') return 'thinking';
   if (['starting', 'working', 'tool_running', 'compacting'].includes(activity)) return 'working';
   return 'unknown';
@@ -757,6 +757,21 @@ async function observeSessionEvidence(id, meta = {}, content = '', now = Date.no
         now,
       }).catch(() => []));
     }
+  }
+
+  // A turn stopped on a provider limit blocks the session until its reset, or for the hook TTL when Cadre could not
+  // read one; the next hook event clears it. Blocked holds room deliveries, which resume it once it lapses.
+  if (hook?.source === 'hook') {
+    const limited = hook.activity === 'provider_limit';
+    const hookAt = Number(hook.last_hook_event_at || now);
+    observations.push({
+      source: 'hook',
+      kind: 'provider_limit',
+      value: { kind: limited ? 'provider_limit' : 'none', detail: limited ? hook.detail : '', options: [] },
+      observedAt: hookAt,
+      expiresAt: limited ? hook.until || hookAt + HOOK_STATE_TTL_MS : 0,
+      fingerprint: `hook-provider-limit:${hook.activity}:${hookAt}`,
+    });
   }
 
   const snapshot = sessionStateTracker.observe(trackerId, observations);
