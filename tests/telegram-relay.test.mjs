@@ -8,6 +8,9 @@ import { buildSentStore, listSessionsFromRegistry, TelegramRelayLoop } from '../
 import { buildBindingStore, claudeTranscriptPath } from '../modules/telegram/binding.mjs';
 import { TelegramSender } from '../modules/telegram/sender.mjs';
 import { recordHookPayload } from '../modules/agent/hook-events.mjs';
+import { observeClaudePane } from '../modules/session-state/providers/claude.mjs';
+import { observeCodexPane } from '../modules/session-state/providers/codex.mjs';
+import { createSessionStateTracker } from '../modules/session-state/tracker.mjs';
 
 async function withTempDir(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'dueno-telegram-relay-'));
@@ -1255,6 +1258,44 @@ describe('telegram relay loop', () => {
   });
   const unknownScreen = canonicalState('blocked', {
     interaction: { kind: 'unknown_blocking', detail: 'Unknown session screen', options: [], fingerprint: 'unknown-1' },
+  });
+
+  it('does not relay a long message in the composer as an unknown screen, but relays a real one', async () => {
+    const observe = async (observePane, panes) => {
+      const tracker = createSessionStateTracker({ now: () => 1000 });
+      const states = [];
+      for (const [index, pane] of panes.entries()) {
+        const content = await readFile(new URL(`./fixtures/session-state/panes/${pane}.pane`, import.meta.url), 'utf8');
+        const observedAt = 100 + index * 100;
+        await tracker.observe('session-123456', [
+          { source: 'process', kind: 'lifecycle', value: { lifecycle: 'running' }, observedAt, expiresAt: 0, fingerprint: 'running' },
+          ...observePane(content, { observedAt, expiresAt: 0, requireRepeat: true }),
+        ]);
+        states.push(tracker.get('session-123456'));
+      }
+      return states;
+    };
+    const claude = (...names) => names.map((name) => `claude-2-1-333-${name}`);
+    for (const [observePane, panes, expected] of [
+      [observeClaudePane, claude('idle-send-window', 'idle-wrapped-draft', 'idle-multiline-draft', 'busy-wrapped-draft', 'idle-tall-draft-viewport'), []],
+      [observeClaudePane, claude('idle-wrapped-draft', 'slash-menu'), ['Unknown session screen']],
+      [observeClaudePane, claude('idle-wrapped-draft', 'ask-user-question'), ['Which storage backend should I use?\n1. SQLite\n2. Redis\n3. Type something.']],
+      [observeCodexPane, ['codex-0-162-idle-wrapped-draft', 'codex-0-162-busy-wrapped-draft'], []],
+      [observeCodexPane, ['codex-0-162-idle-wrapped-draft', 'codex-0-162-approval'], ['Unknown session screen']],
+    ]) {
+      await withTempDir(async (stateDir) => {
+        const deliveries = [];
+        const states = await observe(observePane, panes);
+        const loop = buildLoop({
+          stateDir,
+          sessions: [session({ runtime: 'claude', tmuxSession: 'claude-session-123456' })],
+          deliveries,
+          states: { 'session-123456': states },
+        });
+        for (let tick = 0; tick < states.length; tick += 1) await loop.step();
+        assert.deepEqual(deliveries.map((delivery) => delivery.text), expected);
+      });
+    }
   });
 
   it('relays a fleet-plugin AskUserQuestion on an unknown screen only in its own blocked episode', async () => {

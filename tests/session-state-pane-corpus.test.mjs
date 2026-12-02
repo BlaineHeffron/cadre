@@ -222,7 +222,29 @@ describe('captured pane corpus', () => {
     const liveDefects = manifest.fixtures.filter((fixture) => (
       fixture.knownDefect === true && fixture.source !== 'reconstructed'
     ));
-    assert.deepEqual(liveDefects.map((fixture) => fixture.id), [], 'detector corpus defects should now be empty');
+    // A draft hides Claude's "esc to interrupt", so these panes alone cannot show the running turn.
+    // Shell mode has no ❯. The Codex approval wording is not recognised.
+    assert.deepEqual(liveDefects.map((fixture) => fixture.id), [
+      'claude-2-1-333-busy-wrapped-draft',
+      'claude-2-1-333-busy-multiline-draft',
+      'claude-2-1-333-busy-tall-draft-viewport',
+      'claude-2-1-333-shell-mode',
+      'codex-0-162-approval',
+    ]);
+  });
+});
+
+describe('composer lookalikes', () => {
+  const rule = '─'.repeat(80);
+  for (const [name, rows, provider = 'claude'] of [
+    ['an indented panel between two rules', ['● Reply', rule, '  Choose how to continue', '  Press any key', rule, '  Continue']],
+    ['a dialog under a rule with nothing above it', ['', '', rule, '  Choose how to continue', '  Press any key']],
+    ['a dialog under a rule after a reply', ['● Reply', '  more of it', rule, '  Choose how to continue', '  Press any key']],
+    ['a dialog under a rule after an echoed message and its reply', [rule, '❯ hello', '● Reply', '  a', '  b', '  c', '  d', '  e', rule, '  Choose how to continue', '  Press any key']],
+    ['a Codex list after output that ends like its status row', ['› hello', '  It shows:', '  tab to queue message', '  Choose how to continue', '› 1. First', '  2. Second', '  3. Third', '  4. Fourth'], 'codex'],
+    ['indented output without a rule', ['  Choose how to continue', '  Press any key']],
+  ]) it(`keeps ${name} blocked`, () => {
+    assert.equal(detectProviderState(provider, rows.join('\n')).state, 'unknown');
   });
 });
 

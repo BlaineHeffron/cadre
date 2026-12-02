@@ -17,7 +17,7 @@ const STATES = {
   ACTIVE: 'active',
 };
 
-import { normalizeProviderPane, stripCodexIndent } from './pane-view.mjs';
+import { CODEX_QUEUE_HINT_RE, normalizeProviderPane, stripCodexIndent } from './pane-view.mjs';
 
 export { stripCodexIndent } from './pane-view.mjs';
 
@@ -212,7 +212,7 @@ const PROVIDER_CONFIGS = {
     promptOnlyPatterns: SHARED_PROMPT_ONLY_PATTERNS,
     promptWithTextPatterns: SHARED_PROMPT_WITH_TEXT_PATTERNS,
     inputPatterns: SHARED_INPUT_PATTERNS,
-    workingPatterns: [CODEX_WORKING_LINE_PATTERN, ...SHARED_WORKING_PATTERNS],
+    workingPatterns: [CODEX_WORKING_LINE_PATTERN, CODEX_QUEUE_HINT_RE, ...SHARED_WORKING_PATTERNS],
     promptSuppressWorkPatterns: CODEX_PROMPT_SUPPRESS_WORK_PATTERNS,
     thinkingPatterns: SHARED_THINKING_PATTERNS,
     parkedPatterns: SHARED_PARKED_PATTERNS,
@@ -333,9 +333,9 @@ export function detectProviderState(provider, content) {
     return { state: STATES.WORKING, needsInput: false, inputType: null, detail: 'Working' };
   }
 
-  // Queued pastes can make Claude's composer taller than the pane, pushing ❯ and the spinner
-  // off-screen. That is pending input, not a dialog an operator must answer.
-  if (/^\[Pasted text #\d+/.test(lastLine)) {
+  // A draft or queued pastes can make Claude's composer taller than the pane, pushing ❯ and the
+  // spinner off-screen. That is pending input, not a dialog an operator must answer.
+  if (view.composerOverflow) {
     return { state: STATES.ACTIVE, needsInput: false, inputType: null, detail: 'Composer holds queued input' };
   }
 
