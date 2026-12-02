@@ -42,4 +42,22 @@ describe('ui-ux-grading-loop scorecard.py', () => {
       + 'typography\t6.00\t7.00\t-1.00\tno\t\n');
     assert.match(stdout, /left out of the bar \(gaps\): \['gappy'\]/);
   });
+
+  it('flags a render that alone sets the bar', async () => {
+    const run = await mkdtemp(join(tmpdir(), 'uiux-run-'));
+    await put(run, 'captures/r0/overview-390.png');
+    await put(run, 'calibration/competitors/render/overview-390.png');
+    await put(run, 'calibration/competitors/gappy/overview-1440.png');
+    await put(run, 'calibration/sources.tsv', 'name\twidth\tfile\tsource_url\tkind\tnotes\n'
+      + 'render\t390\tf\tu\tmarketing-render\tn\n');
+    await put(run, 'keys/r0-key.tsv', 'A\ttarget\nB\trender\nC\tgappy\n');
+    await put(run, 'rounds/r0/scores-opus.tsv', 'site\tcategory\tscore\treason\n'
+      + 'A\tbrand_polish\t6\tr\nB\tbrand_polish\t9\tr\nC\tbrand_polish\t10\tr\n');
+    await put(run, 'scorecard.py', scorecard);
+
+    execFileSync('python3', ['-I', 'scorecard.py', '0'], { cwd: run, encoding: 'utf8' });
+
+    assert.equal(await readFile(join(run, 'rounds/r0/scorecard.tsv'), 'utf8'),
+      'category\ttarget\tbar\tgap\tpass\trender\nbrand_polish\t6.00\t9.00\t-3.00\tno\trender\n');
+  });
 });
