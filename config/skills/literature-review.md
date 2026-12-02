@@ -49,16 +49,22 @@ For each claim the review makes, write one row in `claim-ledger.csv`: `claim_id,
 
 ## 4. Citation edges
 
-Build the graph among bibliography entries from complete lists, then run the two checks it enables.
+Build the graph among bibliography entries from the fullest lists the sources give, recording how complete each is, then run the two checks it enables. A call that returns `total: null`, or a lookup that errors, did not answer: retry it one call at a time, and never record it as zero.
 
-1. For each entry with a DOI, call `get_references` with `source: "openalex"` and `limit: 10000`. The tool pages the source and returns `{source, total, results}`. The list is **complete** when `results.length === total`, `total > 0`, and `total` is within 10% of Crossref's `reference-count` for the DOI (`https://api.crossref.org/works/{doi}`) when Crossref has one; a small shortfall is references the source could not resolve. Otherwise try the default source (Semantic Scholar) and keep it only if complete; drop any "reference" dated after the citing work, which is a source error. paper-search's `crossref` source returns no reference lists.
-2. For each entry, call `get_citations` the same way. Citing lists of popular works are long; `limit` up to 10000 still counts as complete only when `results.length === total`.
-3. Write `citation-coverage.csv`: `citation_key,doi,crossref_refs,refs_source,refs_total,refs_returned,cites_source,cites_total,cites_returned,retrieved,note`. Entries with no lists (datasets, software, books without a DOI record) get a note saying so.
-4. Match list items to bibliography entries by DOI, case-folded and without the `https://doi.org/` prefix. Write `citation-edges.csv`: `citing_key,cited_key,found_in,source,retrieved`, one row per pair, where `found_in` is `references`, `citations` or `both`. An edge seen from only one side when both lists are complete is a source disagreement: keep the edge and note it in `citation-coverage.csv`.
-5. **Missing but often cited**: count, across all complete reference lists, each DOI not in the bibliography. Each one cited by two or more entries, most-cited first and at most 30, gets a line in the search log with its count and title: added to the bibliography, or why not.
-6. **Bridging**: for each pair among the closest prior work named in the gap statement, call `get_citations` with `id` one, `also_cites` the other (OpenAlex only; add `query` to narrow). Screen every result that is not in the bibliography and log it like a search.
+1. For each entry with a Crossref record, call `get_references` with `source: "openalex"` and `limit: 10000`; it pages the source and returns `{source, total, results}`. Skip DataCite DOIs here and in step 2: datasets and software have no lists, and a source can answer with the companion article's. Give the list a `refs_status`:
+   - **complete**: `results.length === total`, `total > 0`, and `total` within 10% or 2 of Crossref's `reference-count` (`https://api.crossref.org/works/{doi}`).
+   - **unchecked**: as complete, but Crossref's `reference-count` is 0 (the publisher deposited none), so there is nothing to check against.
+   - Otherwise call again with `source: "semantic_scholar"`, which can report a `total` and withhold the list, and keep that list if it is complete. Failing both, keep the longer list as **partial**: its edges are a lower bound.
+   - **none**: no list from either source.
 
-Report in the search log: edge count, how many entries had complete reference lists and complete citation lists, and the date.
+   Judge completeness first, then drop any item whose `year` is after the citing work's, from any source.
+2. For each entry, call `get_citations` with `source: "openalex"` and `limit: 10000`. Set `cites_status` complete when `results.length === total`; zero citations is complete. The citing side comes from the same index inverted, so it does not repair a partial reference list.
+3. Write `citation-coverage.csv`: `citation_key,doi,crossref_refs,refs_source,refs_total,refs_returned,refs_status,cites_source,cites_total,cites_returned,cites_status,retrieved,note`. Datasets and software get `none` with a note.
+4. Match list items to bibliography entries by DOI, case-folded and without the `https://doi.org/` prefix. Write `citation-edges.csv`: `citing_key,cited_key,found_in,source,retrieved`, one row per pair, where `found_in` is `references`, `citations` or `both`, and `source` names each source that gave the edge, joined by `+`.
+5. **Missing but often cited**: across all reference lists, count each cited work not in the bibliography, keyed by DOI, else by the source's record id. Each one cited by two or more entries, most-cited first and at most 30, gets a line in the search log with its count and title: added to the bibliography, a version of an entry (preprint, translation, erratum), or why not.
+6. **Bridging**, once the gap statement (§5) names the closest prior work: for each pair of those works, call `get_citations` with `id` one and `also_cites` the other (OpenAlex only; add `query` to narrow). Screen every result that is not in the bibliography or a version of an entry, and log it like a search.
+
+Report in the search log: edge count, entries per `refs_status` and `cites_status`, the entries whose edges are a lower bound, and the date.
 
 ## 5. Gap statement
 
@@ -76,7 +82,7 @@ End the review with "What this review does not cover": sources read from abstrac
 
 The checker reads the files, not the author's account of them, and reports findings to the author with file and line. The author fixes, records the change in the ledger's `notes`, and the checker rechecks. The checker must:
 
-- **Run its own searches**, designed from the review's question without reading the author's queries first, under at least two vocabularies the author's log does not use. Every relevant result missing from the bibliography is a finding; the author reruns a version of the checker's query and logs it.
+- **Run its own searches**: first blind, designed from the review's question alone; then compare with the author's log and add searches until at least two vocabularies are ones the log does not use. Every relevant result missing from the bibliography is a finding; the author reruns a version of the checker's query and logs it.
 - Rerun the bridging queries and the missing-but-often-cited count from the edge file.
 - Resolve a sample of at least ten DOIs, plus every dataset and software DOI, in the right registry.
 - Open the cited location for every established or contested claim and every number in the review; a claim found in another section, or only in a cited reference, is a finding.
