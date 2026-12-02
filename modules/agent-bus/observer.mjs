@@ -3,6 +3,7 @@ import { buildHookSessionPaths, createHookEventRetention, knownSessions, readHoo
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
 import { shouldSuppressSideEffectLoops } from '../platform/side-effect-loops.mjs';
+import { HOOK_STATE_TTL_MS, readHookDerivedState } from '../session-state/providers/hook.mjs';
 
 const RECOVERY_GRACE_MS = 2000;
 // A worker submits a follow-up it was sent well within this; lost keystrokes stop holding results after it.
@@ -135,8 +136,35 @@ export function createAgentBusObserver({ app, store, wsManager, deliveryInFlight
     }));
   }
 
+  // A session whose turn stopped on a provider limit reports it, as its own result, to each open room it is on
+  // (participants and owner), once per block: not again until it has posted something else there.
+  async function reportProviderLimits() {
+    const rooms = store.listThreads({ status: 'open' }).filter((thread) => !thread.metadata?.dm);
+    await Promise.allSettled([...knownSessions()].map(async (session) => {
+      const from = { kind: session.provider, sessionId: session.id };
+      const on = rooms.filter((thread) => thread.participants?.some((item) => item.kind === from.kind && item.sessionId === from.sessionId));
+      if (!on.length) return;
+      const hook = await readHookDerivedState({ workDir: session.workDir, provider: from.kind, sessionId: from.sessionId });
+      // Only a block still in force (as sessions/index.mjs holds it) is reported, so a stale record never is.
+      const until = hook.until || Number(hook.last_hook_event_at) + HOOK_STATE_TTL_MS;
+      if (hook.activity !== 'provider_limit' || until <= Date.now()) return;
+      for (const thread of on) {
+        const latest = store.getThread(thread.id).messages
+          .findLast((message) => message.from?.kind === from.kind && message.from?.sessionId === from.sessionId);
+        if (latest?.metadata?.providerLimit) continue;
+        await app.agentBusLifecycle.send({ threadId: thread.id, from, type: 'result', deliveryMode: 'enqueue',
+          idempotencyKey: `provider-limit:${from.kind}:${from.sessionId}:${hook.last_hook_event_at}`, metadata: { providerLimit: true },
+          summary: `blocked · ${from.kind}:${from.sessionId} provider limit${hook.until ? ` until ${new Date(hook.until).toISOString()}` : ''}`.slice(0, 200),
+          body: `Cadre: ${from.kind}:${from.sessionId} stopped. ${hook.detail}\n`
+            + (hook.until ? 'Room messages to it are held until then and delivered when it resets; they resume it.'
+              : 'The provider gave no reset time; room messages to it are held for 90 s, then delivered as a retry.') });
+      }
+    }));
+  }
+
   async function observeSessions() {
     await returnSpawnResults();
+    await reportProviderLimits();
     await recoverQueuedDeliveries();
   }
 

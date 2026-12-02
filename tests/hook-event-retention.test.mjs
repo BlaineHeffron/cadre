@@ -152,7 +152,7 @@ it('observer delays the first sweep and honors side-effect suppression', async (
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
   createAgentBusObserver({
     app: { addHook(_name, fn) { close = fn; }, log: { warn(fields) { warnings.push(fields); } } },
-    store: { listDeliveries() { ticks++; return []; } },
+    store: { listDeliveries() { ticks++; return []; }, listThreads() { return []; } },
     deliveryInFlight: new Set(), observerIntervalMs: 1000,
     broadcastAlert() {},
   });

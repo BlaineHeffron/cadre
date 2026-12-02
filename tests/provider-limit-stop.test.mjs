@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { readHookEventsSince, recordHookPayload, registerHookSessionRegistry } from '../modules/agent/hook-events.mjs';
+import { readHookDerivedState } from '../modules/session-state/providers/hook.mjs';
+import { createAgentBusHarness } from './helpers/agent-bus-test-harness.mjs';
+
+// Captured: agy's CLI log (~/.gemini/antigravity-cli/log, 2026-12-01, session 660f9043) logged this error when the
+// turn stopped; the pane showed the same text. Inferred: agy hands it to the Stop hook as `error` with
+// terminationReason ERROR, per the Stop hook contract in the agy binary ("error": Present if stopped due to error).
+const AGY_QUOTA = 'generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. '
+  + 'Please upgrade your subscription to increase your limits. Resets in 37m47s.: RESOURCE_EXHAUSTED (code 429): '
+  + 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 37m47s.';
+// Captured from the same session's transcript: a 503 agy retried, the kind of error that is not a limit.
+const AGY_UNAVAILABLE = 'transport error (Unavailable, HTTP 503): The service is currently unavailable.';
+// Claude Code 2.1.334's StopFailure hook input: error is one of its API error types, last_assistant_message the error shown.
+const CLAUDE_LIMIT = { hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: "You've hit your limit · resets 3pm (America/New_York)" };
+
+const settle = async (done) => { for (let i = 0; i < 200 && !done(); i++) await delay(20); return done(); };
+const logEvent = resolve('scripts/agent-hooks/log-event.mjs');
+
+async function setup(t) {
+  const h = await createAgentBusHarness({ pollMs: 20 });
+  await mkdir(join(h.stateDir, '.git'), { recursive: true });
+  const sessions = { agy: new Map(), claude: new Map() };
+  const unregister = Object.entries(sessions).map(([kind, map]) => registerHookSessionRegistry(kind, () => map));
+  t.after(async () => { unregister.forEach((fn) => fn()); await h.cleanup(); });
+  const transcriptPath = join(h.stateDir, 'transcript_full.jsonl');
+  // The real agy path: the workspace hook runs log-event.mjs with agy's camelCase payload on stdin.
+  const agy = (sessionId, payload) => new Promise((done, fail) => {
+    const child = execFile(process.execPath, [logEvent, '--provider', 'agy'], { env: { PATH: process.env.PATH,
+      ...(process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {}), DUENO_SESSION_ID: sessionId, DUENO_SESSION_WORK_DIR: h.stateDir } }, (error) => (error ? fail(error) : done()));
+    child.stdin.end(JSON.stringify({ conversationId: `conv-${sessionId}`, transcriptPath, cwd: h.stateDir, modelName: 'gemini-4-neon-high',
+      hookEventName: 'Stop', lastUserInput: 'room message', fullyIdle: true, ...payload }));
+  });
+  const add = (kind, id, metadata = {}) => { h.sessionCatalog[kind].add(id); sessions[kind].set(id, { workDir: h.stateDir, metadata }); };
+  const notices = (sessionId) => h.store.listMessages().filter((message) => message.from.sessionId === sessionId && message.metadata.providerLimit);
+  return { h, agy, add, notices, transcriptPath };
+}
+
+test('an agy quota stop reaches its room and owner once per block; ordinary and non-limit stops do not', async (t) => {
+  const { h, agy, add, notices, transcriptPath } = await setup(t);
+  const owner = { kind: 'codex', sessionId: 'codex-1' };
+  const reviewer = { kind: 'claude', sessionId: 'claude-1' };
+  add('agy', 'agy-q');
+  add('agy', 'agy-ok');
+  const room = await h.store.createThread({ title: 'Collab', createdBy: owner, participants: [{ kind: 'agy', sessionId: 'agy-q' }, reviewer] });
+  await h.store.createThread({ title: 'Other', createdBy: owner, participants: [{ kind: 'agy', sessionId: 'agy-ok' }, reviewer] });
+
+  // A normal reply that quotes the quota text, and an error that is not a limit, stay ordinary turn ends.
+  await writeFile(transcriptPath, `${JSON.stringify({ type: 'USER_INPUT', content: 'x' })}\n${JSON.stringify({ type: 'PLANNER_RESPONSE', content: `agy printed: ${AGY_QUOTA}` })}\n`);
+  await agy('agy-ok', { terminationReason: 'NO_TOOL_CALL' });
+  await agy('agy-ok', { terminationReason: 'ERROR', error: AGY_UNAVAILABLE });
+  const okFile = { workDir: h.stateDir, provider: 'agy', sessionId: 'agy-ok' };
+  assert.equal((await readHookDerivedState(okFile)).activity, 'prompt_ready');
+
+  const stoppedAt = Date.now();
+  await agy('agy-q', { terminationReason: 'ERROR', error: AGY_QUOTA });
+  const hook = await readHookDerivedState({ workDir: h.stateDir, provider: 'agy', sessionId: 'agy-q' });
+  assert.equal(hook.activity, 'provider_limit');
+  assert.ok(Math.abs(hook.until - (stoppedAt + (37 * 60 + 47) * 1000)) < 5000);
+  assert.ok(await settle(() => notices('agy-q').length === 1));
+  const [notice] = notices('agy-q');
+  const until = new Date(hook.until).toISOString();
+  assert.equal(notice.threadId, room.id);
+  assert.equal(notice.type, 'result');
+  assert.match(notice.body, /^Cadre: agy:agy-q stopped\. Provider limit until /);
+  assert.ok(notice.body.includes(until) && notice.body.includes('Individual quota reached'));
+  assert.equal(notice.metadata.summary, `blocked · agy:agy-q provider limit until ${until}`);
+  // The reviewer and the owner (not on the roster) get it; the blocked session does not.
+  const targets = h.store.getThread(room.id).deliveries.filter((item) => item.messageId === notice.id).map((item) => item.target.sessionId);
+  assert.deepEqual(targets.sort(), ['claude-1', 'codex-1']);
+  assert.ok(await settle(() => h.injected.codex.some((text) => text.includes('Individual quota reached'))));
+
+  // A held delivery that fails on the limit again in the same block posts no second notice.
+  await agy('agy-q', { terminationReason: 'ERROR', error: AGY_QUOTA.replaceAll('37m47s', '37m33s') });
+  await delay(200);
+  assert.equal(notices('agy-q').length, 1);
+  assert.equal(notices('agy-ok').length, 0);
+  assert.equal(h.store.listMessages().filter((message) => message.from.sessionId === 'agy-ok').length, 0);
+});
+
+test('a Claude usage-limit StopFailure reaches its room, and a returnResults agy child tells its spawner', async (t) => {
+  const { h, agy, add, notices } = await setup(t);
+  const spawner = { kind: 'codex', sessionId: 'codex-1' };
+  add('claude', 'claude-q');
+  add('agy', 'agy-child', { spawnedBy: spawner });
+  await h.store.createThread({ title: 'Collab', createdBy: spawner, participants: [{ kind: 'claude', sessionId: 'claude-q' }] });
+
+  await recordHookPayload({ session_id: 'cli-q', cwd: h.stateDir, ...CLAUDE_LIMIT }, { provider: 'claude', duenoSessionId: 'claude-q', workDir: h.stateDir });
+  const [stop] = (await readHookEventsSince({ workDir: h.stateDir, provider: 'claude', sessionId: 'claude-q' })).events;
+  assert.deepEqual([stop.eventName, stop.lastAssistantMessage], ['Stop', CLAUDE_LIMIT.last_assistant_message]);
+  assert.ok(await settle(() => notices('claude-q').length === 1));
+  assert.match(notices('claude-q')[0].body, /Provider limit: You've hit your limit · resets 3pm/);
+  assert.match(notices('claude-q')[0].body, /no reset time/);
+
+  await agy('agy-child', { lastUserInput: 'task', invocationNum: 0, hookEventName: 'PreInvocation' });
+  await agy('agy-child', { terminationReason: 'ERROR', error: AGY_QUOTA });
+  assert.ok(await settle(() => h.store.listMessages().some((message) => message.metadata.dm && message.type === 'result'
+    && message.from.sessionId === 'agy-child' && message.body.includes('Individual quota reached'))));
+});

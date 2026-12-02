@@ -14,7 +14,7 @@ import { saveImageToWorkspace, buildAgentImagePrompt, buildImageAttachmentResult
 import { AttachmentStore } from '../agent/attachment-store.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { getAgentProviderPreferences } from '../agent/provider-preferences.mjs';
-import { readHookEventsSince, recordRuntimeHookEvent, registerHookSessionRegistry, removeSessionHookFiles } from '../agent/hook-events.mjs';
+import { readHookEventsSince, recordHookPayload, recordRuntimeHookEvent, registerHookSessionRegistry, removeSessionHookFiles } from '../agent/hook-events.mjs';
 import { readHookDerivedState, readHookSessionMetadata } from '../session-state/providers/hook.mjs';
 import { canonicalSessionStateId, projectCompatibility } from '../session-state/contract.mjs';
 import { isFinishedWorkEdge, nextRememberedStatus } from '../session-state/attention-edge.mjs';
@@ -615,8 +615,11 @@ function latestPaneExecution(id) {
   return latestFreshPaneExecution(explained?.observations || [], Date.now());
 }
 
+// The last transcript record seen per Pi session, so each error stop is recorded once.
+const piTranscriptStops = new Map();
+
 function hookExecution(activity = '') {
-  if (activity === 'prompt_ready' || activity === 'done_idle') return 'idle';
+  if (['prompt_ready', 'done_idle', 'provider_limit'].includes(activity)) return 'idle';
   if (activity === 'thinking') return 'thinking';
   if (['starting', 'working', 'tool_running', 'compacting'].includes(activity)) return 'working';
   return 'unknown';
@@ -752,11 +755,35 @@ async function observeSessionEvidence(id, meta = {}, content = '', now = Date.no
       if (sessions.has(id) && !sessions.get(id)?.transcriptPath) {
         sessions.set(id, { ...sessions.get(id), transcriptPath });
       }
-      observations.push(...await observeTranscriptFile(transcriptPath, {
-        provider: config.id,
-        now,
-      }).catch(() => []));
+      const transcript = await observeTranscriptFile(transcriptPath, { provider: config.id, now }).catch(() => []);
+      observations.push(...transcript);
+      // A Pi turn that died on an API error is its StopFailure; recorded once per new record (not on first sight).
+      const last = transcript[0]?.fingerprint;
+      const error = config.id === 'pi' && piTranscriptStops.has(id) && piTranscriptStops.get(id) !== last && transcript[0].value.error;
+      if (last) piTranscriptStops.set(id, last);
+      if (error) {
+        await recordHookPayload({ hook_event_name: 'StopFailure', error, last_assistant_message: error },
+          { provider: config.id, duenoSessionId: id, workDir: meta.workDir }).catch(() => {});
+      }
     }
+  }
+
+  // A turn stopped on a provider limit blocks the session until its reset, or for the hook TTL when the provider
+  // gave none; the next hook event clears it. Blocked holds room deliveries, which resume it once it lapses.
+  // Pi has no hook reporter; the transcript read above records its error stops in the hook slot.
+  const limitHook = hook || await readHookDerivedState({ workDir: meta.workDir || process.cwd(), provider: config.id, sessionId: id, now })
+    .catch(() => null);
+  if (limitHook?.source === 'hook') {
+    const limited = limitHook.activity === 'provider_limit';
+    const hookAt = Number(limitHook.last_hook_event_at || now);
+    observations.push({
+      source: 'hook',
+      kind: 'provider_limit',
+      value: { kind: limited ? 'provider_limit' : 'none', detail: limited ? limitHook.detail : '', options: [] },
+      observedAt: hookAt,
+      expiresAt: limited ? limitHook.until || hookAt + HOOK_STATE_TTL_MS : 0,
+      fingerprint: `hook-provider-limit:${limitHook.activity}:${hookAt}`,
+    });
   }
 
   const snapshot = sessionStateTracker.observe(trackerId, observations);

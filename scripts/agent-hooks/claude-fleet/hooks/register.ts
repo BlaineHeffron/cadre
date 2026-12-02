@@ -53,5 +53,6 @@ export const register: Register = (on) => {
   on('classic.PermissionRequest', relay).catch(passThrough);
   on('classic.Notification', relay).catch(passThrough);
   on('classic.Stop', relay).catch(passThrough);
+  on('classic.StopFailure', relay).catch(passThrough);
   on('classic.SessionEnd', relay).catch(passThrough);
 };

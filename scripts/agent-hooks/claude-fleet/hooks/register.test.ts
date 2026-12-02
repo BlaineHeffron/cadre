@@ -5,7 +5,7 @@ const ran = { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isS
 // Stands in for the engine beneath the plugin: the classic events, the session, and the reporter runs.
 function engine(on: any, runReporter: (e: any) => unknown = () => ran) {
   const runs: any[] = [];
-  for (const event of ['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd']) on(`classic.${event}`, () => ({}));
+  for (const event of ['SessionStart', 'UserPromptSubmit', 'Stop', 'StopFailure', 'SessionEnd']) on(`classic.${event}`, () => ({}));
   on('session.id', () => ({ value: 'cli-session-1' }));
   on('session.cwd', () => ({ value: '/work/repo' }));
   on('process.run', async (_$: any, e: any) => {
@@ -20,8 +20,9 @@ test('relays each classic event to the reporter, in order', async ($, on) => {
   await $.classic.SessionStart({ source: 'startup' });
   await $.classic.UserPromptSubmit({ prompt: 'hi' });
   await $.classic.Stop({ stop_hook_active: false });
+  await $.classic.StopFailure({ error: 'rate_limit' } as any);
   await $.classic.SessionEnd({ reason: 'other' });
-  expect(reported().map((r) => r.payload.hook_event_name)).toEqual(['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd']);
+  expect(reported().map((r) => r.payload.hook_event_name)).toEqual(['SessionStart', 'UserPromptSubmit', 'Stop', 'StopFailure', 'SessionEnd']);
   const [start, prompt] = reported();
   expect(prompt?.payload.prompt).toBe('hi');
   expect(start?.argv[0]).toBe('node');

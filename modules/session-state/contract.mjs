@@ -10,6 +10,7 @@ export const INTERACTIONS = Object.freeze([
   'guardrail',
   'update',
   'unknown_blocking',
+  'provider_limit',
 ]);
 export const STATUSES = Object.freeze([
   'starting',

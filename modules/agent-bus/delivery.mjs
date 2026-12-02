@@ -59,7 +59,8 @@ export function createAgentBusDelivery({ app, store, adapters, wsManager, delive
   const blockedEpisodes = new Map();
   async function trackBlockedHold(message, target, state) {
     const key = `${message.threadId}|${target.kind}:${target.sessionId}`;
-    if (state?.status !== 'blocked') return void blockedEpisodes.delete(key);
+    // A provider-limit block already told the room, with its reset; it needs no operator answer.
+    if (state?.status !== 'blocked' || state.interaction?.kind === 'provider_limit') return void blockedEpisodes.delete(key);
     const episode = blockedEpisodes.get(key);
     if (!episode) return void blockedEpisodes.set(key, { since: Date.now(), notified: false });
     if (episode.notified || Date.now() - episode.since < BLOCKED_NOTIFY_MS) return;
