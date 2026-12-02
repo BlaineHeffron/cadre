@@ -113,11 +113,7 @@ export function observeTranscriptContent(content, {
   return Object.freeze([normalizeObservation({
     source: 'transcript',
     kind: 'execution',
-    value: {
-      execution, activity: latest.activity, writtenAt: writtenAtMs,
-      // Pi records a turn that died on an API error as stopReason "error" with the provider's message.
-      ...(latest.record.message?.stopReason === 'error' ? { error: String(latest.record.message.errorMessage || '') } : {}),
-    },
+    value: { execution, activity: latest.activity, writtenAt: writtenAtMs },
     observedAt: observedAtMs,
     expiresAt: expiresAtMs,
     fingerprint: `transcript:${execution}:${digest}`,

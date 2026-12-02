@@ -79,8 +79,28 @@ test('an agy quota stop reaches its room and owner once per block; ordinary and 
   await agy('agy-q', { terminationReason: 'ERROR', error: AGY_QUOTA.replaceAll('37m47s', '37m33s') });
   await delay(200);
   assert.equal(notices('agy-q').length, 1);
+  // While blocked, a room message to it is held; once the block lapses it is injected and resumes the session.
+  h.sessionStates.agy.set('agy-q', { status: 'blocked', lifecycle: 'running', execution: 'idle',
+    interaction: { kind: 'provider_limit', detail: hook.detail, options: [], fingerprint: 'limit' }, capabilities: { canSendNow: false } });
+  await h.store.createMessage({ threadId: room.id, from: reviewer, targets: [{ kind: 'agy', sessionId: 'agy-q' }], body: 'Held for agy' });
+  await delay(200);
+  assert.equal(h.injected.agy.some((text) => text.includes('Held for agy')), false);
+  h.sessionStates.agy.set('agy-q', { state: 'waiting_for_input', needsInput: true, inputType: 'text' });
+  assert.ok(await settle(() => h.injected.agy.some((text) => text.includes('Held for agy'))));
   assert.equal(notices('agy-ok').length, 0);
   assert.equal(h.store.listMessages().filter((message) => message.from.sessionId === 'agy-ok').length, 0);
+});
+
+test('a session that resumes after its block and hits the limit again reports the new block', async (t) => {
+  const { h, agy, add, notices } = await setup(t);
+  add('agy', 'agy-q');
+  await h.store.createThread({ title: 'Collab', createdBy: { kind: 'codex', sessionId: 'codex-1' }, participants: [{ kind: 'agy', sessionId: 'agy-q' }] });
+  await agy('agy-q', { terminationReason: 'ERROR', error: AGY_QUOTA.replaceAll('37m47s', '1s') });
+  assert.ok(await settle(() => notices('agy-q').length === 1));
+  await delay(1500);
+  await agy('agy-q', { lastUserInput: 'resume', invocationNum: 0, hookEventName: 'PreInvocation' });
+  await agy('agy-q', { terminationReason: 'ERROR', error: AGY_QUOTA });
+  assert.ok(await settle(() => notices('agy-q').length === 2));
 });
 
 test('a Claude usage-limit StopFailure reaches its room, and a returnResults agy child tells its spawner', async (t) => {
@@ -95,7 +115,7 @@ test('a Claude usage-limit StopFailure reaches its room, and a returnResults agy
   assert.deepEqual([stop.eventName, stop.lastAssistantMessage], ['Stop', CLAUDE_LIMIT.last_assistant_message]);
   assert.ok(await settle(() => notices('claude-q').length === 1));
   assert.match(notices('claude-q')[0].body, /Provider limit: You've hit your limit · resets 3pm/);
-  assert.match(notices('claude-q')[0].body, /no reset time/);
+  assert.match(notices('claude-q')[0].body, /could not read a reset time; room messages to it are held for 90 s/);
 
   await agy('agy-child', { lastUserInput: 'task', invocationNum: 0, hookEventName: 'PreInvocation' });
   await agy('agy-child', { terminationReason: 'ERROR', error: AGY_QUOTA });

@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict';
 import { after, describe, it } from 'node:test';
-import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { agyHookPayload, readHookEventsSince, recordHookPayload } from '../modules/agent/hook-events.mjs';
+import { agyHookPayload, recordHookPayload } from '../modules/agent/hook-events.mjs';
 import { sessionStateTracker } from '../modules/session-state/tracker.mjs';
 
 // See tests/provider-limit-stop.test.mjs for the provenance of these stop texts.
 const AGY_QUOTA = 'transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 37m47s.';
-// Captured: a Pi transcript record (~/.pi/agent/sessions, 2026-07-25), trimmed to the fields Pi's reader uses.
-const PI_QUOTA = { type: 'message', message: { role: 'assistant', provider: 'openai', stopReason: 'error',
-  errorMessage: 'You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.' } };
 
 describe('a provider-limit stop blocks the session', () => {
   const dirs = [];
@@ -77,23 +74,5 @@ describe('a provider-limit stop blocks the session', () => {
     // An API error that is not a limit ends the turn without blocking.
     await hook({ hook_event_name: 'StopFailure', error: 'server_error', last_assistant_message: 'API Error: 500' });
     assert.notEqual((await state()).status, 'blocked');
-  });
-
-  it('records a new Pi transcript error stop as its turn end and blocks on a quota error', async () => {
-    const { id, meta, workDir, state } = await setup('pi', resolve('tests/fixtures/session-state/panes/pi-5427de06-idle.pane'));
-    meta.transcriptPath = join(workDir, 'pi.jsonl');
-    const record = (value) => appendFile(meta.transcriptPath, `${JSON.stringify(value)}\n`);
-    await record({ type: 'message', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'done' }] } });
-    // The first reads seed the last record seen: an error already there before Cadre looked is not a new stop.
-    await state();
-    assert.notEqual((await state()).status, 'blocked');
-    await record(PI_QUOTA);
-    assert.equal((await state()).status, 'blocked');
-    const hookFile = { workDir, provider: 'pi', sessionId: id };
-    const stops = (await readHookEventsSince(hookFile)).events;
-    assert.deepEqual(stops.map((event) => [event.eventName, event.lastAssistantMessage]), [['Stop', PI_QUOTA.message.errorMessage]]);
-    await state();
-    assert.equal((await readHookEventsSince(hookFile)).events.length, 1);
-    assert.ok(JSON.parse(await readFile(join(workDir, '.agent_bus/hooks/state/pi-pi-limited.json'), 'utf8')).hook.detail.includes('exceeded your current quota'));
   });
 });

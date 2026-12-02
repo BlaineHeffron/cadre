@@ -137,7 +137,7 @@ export function createAgentBusObserver({ app, store, wsManager, deliveryInFlight
   }
 
   // A session whose turn stopped on a provider limit reports it, as its own result, to each open room it is on
-  // (participants and owner), once per block: not again until it has posted something else there.
+  // (participants and owner), once per block: a stop while the block it last reported is still in force adds none.
   async function reportProviderLimits() {
     const rooms = store.listThreads({ status: 'open' }).filter((thread) => !thread.metadata?.dm);
     await Promise.allSettled([...knownSessions()].map(async (session) => {
@@ -146,18 +146,19 @@ export function createAgentBusObserver({ app, store, wsManager, deliveryInFlight
       if (!on.length) return;
       const hook = await readHookDerivedState({ workDir: session.workDir, provider: from.kind, sessionId: from.sessionId });
       // Only a block still in force (as sessions/index.mjs holds it) is reported, so a stale record never is.
-      const until = hook.until || Number(hook.last_hook_event_at) + HOOK_STATE_TTL_MS;
-      if (hook.activity !== 'provider_limit' || until <= Date.now()) return;
+      const stoppedAt = Number(hook.last_hook_event_at);
+      const blockedUntil = hook.until || stoppedAt + HOOK_STATE_TTL_MS;
+      if (hook.activity !== 'provider_limit' || blockedUntil <= Date.now()) return;
       for (const thread of on) {
-        const latest = store.getThread(thread.id).messages
-          .findLast((message) => message.from?.kind === from.kind && message.from?.sessionId === from.sessionId);
-        if (latest?.metadata?.providerLimit) continue;
+        const reported = store.getThread(thread.id).messages.findLast((message) => message.metadata?.providerLimit
+          && message.from?.kind === from.kind && message.from?.sessionId === from.sessionId);
+        if (reported?.metadata.providerLimit.blockedUntil > stoppedAt) continue;
         await app.agentBusLifecycle.send({ threadId: thread.id, from, type: 'result', deliveryMode: 'enqueue',
-          idempotencyKey: `provider-limit:${from.kind}:${from.sessionId}:${hook.last_hook_event_at}`, metadata: { providerLimit: true },
+          idempotencyKey: `provider-limit:${from.kind}:${from.sessionId}:${hook.last_hook_event_at}`, metadata: { providerLimit: { stoppedAt, blockedUntil } },
           summary: `blocked · ${from.kind}:${from.sessionId} provider limit${hook.until ? ` until ${new Date(hook.until).toISOString()}` : ''}`.slice(0, 200),
           body: `Cadre: ${from.kind}:${from.sessionId} stopped. ${hook.detail}\n`
             + (hook.until ? 'Room messages to it are held until then and delivered when it resets; they resume it.'
-              : 'The provider gave no reset time; room messages to it are held for 90 s, then delivered as a retry.') });
+              : `Cadre could not read a reset time; room messages to it are held for ${HOOK_STATE_TTL_MS / 1000} s, then delivered as a retry.`) });
       }
     }));
   }
