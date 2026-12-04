@@ -47,6 +47,20 @@ describe('agent session nav', () => {
     assert.equal(sessions[0].model, 'gpt-5.5');
   });
 
+  it('sorts by latest activity: newest completed turn, else creation time', async () => {
+    const { buildUnifiedAgentSessions, sortAgentSessions, sessionActivityAt } = await import('../public/app/agent-session-nav.mjs');
+    const sessions = buildUnifiedAgentSessions({ claudeSessions: [
+      // created is seconds or ms; completedTurnAt is ms. state.updatedAt is ignored (it moves every state change).
+      { id: 'new-idle', created: 3000, state: { completedTurnAt: 0, updatedAt: 9e12 } },
+      { id: 'old-active', created: 1000, state: { completedTurnAt: 5_000_000 } },
+      { id: 'mid', created: 2_000_000_000_000, state: {} },
+    ] });
+    assert.deepEqual(sessions.map((s) => s.id), ['mid', 'new-idle', 'old-active']);
+    assert.equal(sessionActivityAt(sessions[1]), 3_000_000);
+    assert.deepEqual(sortAgentSessions(sessions).map((s) => s.id), ['mid', 'old-active', 'new-idle']);
+    assert.deepEqual(sortAgentSessions(sessions, 'created').map((s) => s.id), ['mid', 'new-idle', 'old-active']);
+  });
+
   it('omits process-only sessions from the unified agent list', async () => {
     const { buildUnifiedAgentSessions } = await import('../public/app/agent-session-nav.mjs');
     const codexSessions = [

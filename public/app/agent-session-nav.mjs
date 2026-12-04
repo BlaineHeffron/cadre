@@ -27,6 +27,29 @@ export function sessionCreatedAt(session) {
   return value > 1e12 ? value : value * 1000;
 }
 
+// A session's last real activity: its newest completed turn, else its start. state.updatedAt is
+// left out because it moves with every state change, which would reshuffle the list mid-turn.
+export function sessionActivityAt(session) {
+  return Math.max(Number(session?.state?.completedTurnAt) || 0, sessionCreatedAt(session));
+}
+
+const AGENT_SORT_KEY = 'dueno_agents_sort';
+export const AGENT_SORTS = [{ id: 'latest', label: 'Latest' }, { id: 'created', label: 'Newest' }];
+
+export function readAgentSort() {
+  try { return localStorage.getItem(AGENT_SORT_KEY) === 'created' ? 'created' : 'latest'; } catch { return 'latest'; }
+}
+
+export function saveAgentSort(sort) {
+  try { localStorage.setItem(AGENT_SORT_KEY, sort); } catch { /* Device storage may be unavailable. */ }
+}
+
+// 'latest' orders by last activity; ties (and 'created') keep the newest-created-first order.
+export function sortAgentSessions(sessions, sort = 'latest') {
+  if (sort !== 'latest') return sessions;
+  return sessions.slice().sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
+}
+
 export function buildUnifiedAgentSessions({ claudeSessions = [], codexSessions = [], deepseekSessions = [], piSessions = [], agySessions = [], provider = 'all' } = {}) {
   const sessionMap = new Map();
   for (const session of [

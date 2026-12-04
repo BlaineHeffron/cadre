@@ -2094,8 +2094,13 @@ input[type="checkbox"]:not(.switch) {
 }
 
 .agents-desktop-provider {
-  width: 132px;
+  width: 124px;
   min-width: 110px;
+}
+
+.agents-sort {
+  flex: 0 0 auto;
+  width: 84px;
 }
 
 .agents-toolbar-selected {
