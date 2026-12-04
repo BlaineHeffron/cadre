@@ -8,6 +8,10 @@ import {
   buildUnifiedAgentSessions,
   loadUnifiedAgentSessions,
   normalizeProvider,
+  AGENT_SORTS,
+  readAgentSort,
+  saveAgentSort,
+  sortAgentSessions,
 } from '../app/agent-session-nav.mjs';
 import {
   addToast,
@@ -286,6 +290,7 @@ export function AgentsPage({ focus = '' } = {}) {
   const providerFilter = useMemo(() => signal('all'), []);
   const textFilter = useMemo(() => signal(''), []);
   const stateFilters = useMemo(() => signal([]), []);
+  const sortOrder = useMemo(() => signal(readAgentSort()), []);
   const previewKeys = useMemo(() => signal([]), []);
   const selectedSessionKeys = useMemo(() => signal([]), []);
   // The rail shows its bulk-select checkboxes only in select mode (or while something is selected).
@@ -464,13 +469,21 @@ export function AgentsPage({ focus = '' } = {}) {
 
   // Only the empty state's own New session should outrank the header's.
   const emptyStateShown = !loading.value && !loadError.value && allSessions.length === 0;
-  const visibleSessions = allSessions.filter((session) => {
+  const visibleSessions = sortAgentSessions(allSessions.filter((session) => {
     if (providerFilter.value !== 'all' && session._provider !== providerFilter.value) return false;
     const query = normalizedText(textFilter.value);
     if (query && !sessionSearchHaystack(session).includes(query)) return false;
     if (stateFilters.value.length > 0 && !stateFilters.value.includes(sessionStateFilter(session))) return false;
     return true;
-  });
+  }), sortOrder.value);
+  const sortSelect = html`
+    <select
+      class="input agents-sort"
+      aria-label="Sort agents"
+      value=${sortOrder.value}
+      onInput=${e => { sortOrder.value = e.target.value; saveAgentSort(e.target.value); }}>
+      ${AGENT_SORTS.map((option) => html`<option value=${option.id}>${option.label}</option>`)}
+    </select>`;
   // When every listed session shares one provider, the rail heading names it once instead of every row.
   const railProviders = new Set(visibleSessions.map((session) => session._provider));
   const railProvider = railProviders.size === 1 ? [...railProviders][0] : null;
@@ -677,6 +690,7 @@ export function AgentsPage({ focus = '' } = {}) {
               <option value=${option.id}>${option.label}</option>
             `)}
           </select>
+          ${sortSelect}
           <details class="agents-filter-menu">
             <summary class="btn">Filters${stateFilters.value.length ? ` (${stateFilters.value.length})` : ''}</summary>
             <div class="agents-filter-popover">
@@ -766,6 +780,7 @@ export function AgentsPage({ focus = '' } = {}) {
             <option value=${option.id}>${option.label}</option>
           `)}
         </select>
+        ${sortSelect}
       </div>
       `}
 
