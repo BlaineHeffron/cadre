@@ -441,8 +441,11 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
       && participantKey(item) !== participantKey(from)
       && (adapters[item.kind].addressed?.(app, item.sessionId, { from, body, parent }) ?? true)).map(participantRef);
     const owner = snapshot.thread.createdBy;
-    if (resolvedType === 'result' && adapters[owner?.kind] && !threadHasParticipant(snapshot.thread, owner)
-      && participantKey(owner) !== participantKey(from)) targets.push(participantRef(owner));
+    // The owner is not a participant; it receives results and replies to its own messages in this room.
+    const ownerOutside = adapters[owner?.kind] && !threadHasParticipant(snapshot.thread, owner) && participantKey(owner) !== participantKey(from);
+    const repliesToOwner = ownerOutside && parent?.threadId === threadId && participantKey(parent.from) === participantKey(owner);
+    if (ownerOutside && (resolvedType === 'result' || repliesToOwner)) targets.push(participantRef(owner));
+    const ownerMissed = ownerOutside && resolvedType !== 'result' && !repliesToOwner && body.includes(owner.sessionId);
     const record = await store.createMessage({ threadId, from: participantRef(from), targets, type: resolvedType, body,
       replyTo, idempotencyKey, metadata: { ...(metadata || {}), ...(summary !== undefined ? { summary } : {}), ...(snapshot.thread.metadata?.dm ? { dm: true } : {}) } });
     broadcast(wsManager, `agent-bus:thread:${threadId}`, 'message_created', { message: record.message, deliveries: record.deliveries });
@@ -451,7 +454,8 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
       catch (err) { return failDelivery(record.message, delivery, err); }
     }));
     return { statusCode: 200, payload: { message: record.message,
-      deliveries: record.deliveries.map((item) => store.getDelivery(item.id) || item) } };
+      deliveries: record.deliveries.map((item) => store.getDelivery(item.id) || item),
+      ...(ownerMissed ? { warning: 'owner not a recipient; use type=result, reply_to an owner message, or agent_dm' } : {}) } };
   }
 
   app.post('/api/agent-bus/messages', { schema: { body: bodySchema({ threadId: string(ID_MAX, 1), from: agentRef,

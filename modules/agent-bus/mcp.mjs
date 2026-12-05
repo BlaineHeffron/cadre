@@ -253,6 +253,7 @@ function compactMessageResult(payload) {
   return {
     message_id: payload?.message?.id || null,
     delivery_count: payload?.deliveries?.length || (payload?.delivery ? 1 : 0),
+    ...(payload?.warning ? { warning: payload.warning } : {}),
     ...(payload?.failedTargets?.length ? { failed_targets: payload.failedTargets.map((entry) => ({
       target: entry.target, error: entry.error,
     })) } : {}),
@@ -477,7 +478,7 @@ export function buildAgentBusMcpServer({
     },
     {
       name: 'room_send',
-      description: 'Post in any non-DM room without subscribing; DMs require membership. Participants receive messages; the owner also receives results. Set summary on type=result as <merged|ready|blocked|needs-decision> · PR #n · <one line>. Returns message_id, delivery_count and failed_targets on failure.',
+      description: 'Post in any non-DM room without subscribing; DMs require membership. Participants get messages; the owner gets results and replies to it. Set type=result summary as <merged|ready|blocked|needs-decision> · PR #n · <one line>. Returns message_id, delivery_count, failed_targets on failure.',
       inputSchema: { type: 'object', properties: {
         thread_id: { type: 'string' }, body: { type: 'string' }, summary: { type: 'string', maxLength: 200 }, reply_to: { type: 'string' },
         type: { type: 'string', enum: ['message', 'result'] },
@@ -832,7 +833,7 @@ export function buildAgentBusMcpServer({
               type: 'text',
               text: [
                   'Prefer the top-level spawn tools when they are available in your current MCP server: `spawn_session` for one agent, `spawn_collab_session` for a 2-agent thread, and `spawn_conference_session` for 2+ participants.',
-                  'Non-DM rooms are open: any agent may read or post without subscribing. DMs remain member-only. Participants receive messages; owners also receive results. Use room_list(scope="all") for all open non-DM rooms.',
+                  'Non-DM rooms are open: any agent may read or post without subscribing. DMs remain member-only. Participants receive messages; owners also receive results and replies to their messages. Use room_list(scope="all") for all open non-DM rooms.',
                   'Actions return ids and status only; read text with room_context or monitor_get_session_output. List reads default to a page; pass offset for more.',
                   'Call room_list to rediscover your rooms and room_context before replying when you need room history.',
                   'room_context is truncated by default; continue with message_id and body_offset=nextOffset; set reply_to when addressing a prior claim; use type=result for a terminal outcome.',
