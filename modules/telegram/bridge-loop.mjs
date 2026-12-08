@@ -393,11 +393,12 @@ export class TelegramBridgeLoop {
     const routes = await readJsonFile(this.routesPath(), {});
     const resolved = this.resolveSession({ threadId, messageId, replyToMessageId, sessions, topics, messages, routes });
     if (!resolved) {
-      if (this.isAmbiguousThread({ threadId, sessions, topics })) {
-        await this.sender.sendMessage(
-          'Multiple live sessions share this topic. Reply to a specific agent message.',
-          { threadId },
-        ).catch((error) => {
+      const hint = this.isAmbiguousThread({ threadId, sessions, topics })
+        ? 'Multiple live sessions share this topic. Reply to a specific agent message.'
+        : Object.values(topics).some((topic) => Number(topic?.thread_id) === threadId && topic.scope_type !== 'queue')
+          ? 'Not delivered: this session has ended.' : '';
+      if (hint) {
+        await this.sender.sendMessage(hint, { threadId }).catch((error) => {
           this.logger?.warn?.(`telegram bridge routing hint failed: ${error.message || error}`);
         });
       }
@@ -711,6 +712,16 @@ export class TelegramBridgeLoop {
     }
 
     return null;
+  }
+
+  // Posts a one-line notice to the topic of a closed room (`thread:<id>`) or deleted session (`session:<id>`).
+  async noticeTopicEnded(topicKey) {
+    const threadId = (await readJsonFile(this.topicsPath(), {}))[topicKey]?.thread_id;
+    if (!threadId) return;
+    const scope = topicKey.startsWith('thread:') ? 'room' : 'session';
+    await this.sender.sendMessage(`This ${scope} has ended.`, { threadId }).catch((error) => {
+      this.logger?.warn?.(`telegram ended notice failed: ${error.message || error}`);
+    });
   }
 
   isAmbiguousThread({ threadId, sessions, topics }) {

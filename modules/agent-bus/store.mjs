@@ -280,6 +280,7 @@ export class AgentBusStore {
       throw Object.assign(new Error('Managed task rooms remain open while task history is retained'), { code: 'task_retained', statusCode: 409 });
     }
 
+    const wasOpen = thread.status === 'open';
     thread.status = 'closed';
     thread.updatedAt = Date.now();
     // Close and terminalize undelivered work in the same persisted snapshot.
@@ -295,6 +296,7 @@ export class AgentBusStore {
 
     await this.persist();
     await this.appendEvent('thread.updated', { threadId: thread.id });
+    if (wasOpen) this.onThreadClosed?.(clone(thread));
     return clone(thread);
   }
 
