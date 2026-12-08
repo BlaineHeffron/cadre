@@ -552,6 +552,20 @@ describe('telegram sender API and state', () => {
     });
   });
 
+  it('caps the send wait on a long 429 and then fails', async () => {
+    await withTempState(async (stateDir) => {
+      const sleeps = [];
+      const sender = new TelegramSender({
+        stateDir,
+        sleep: async (ms) => sleeps.push(ms),
+        fetchImpl: async () => response({ ok: false, description: 'Too Many Requests', parameters: { retry_after: 9000 } }, 429),
+      });
+
+      await assert.rejects(() => sender.sendMessage('hello', { threadId: 5 }), /sendMessage failed: Too Many Requests/);
+      assert.deepEqual(sleeps, [30_000, 30_000]);
+    });
+  });
+
   it('retries Telegram POST requests after 5xx and network failures', async () => {
     await withTempState(async (stateDir) => {
       const sleeps = [];
