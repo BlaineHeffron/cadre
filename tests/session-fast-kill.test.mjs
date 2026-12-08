@@ -78,6 +78,9 @@ async function runKill(t, { scoped = false, scopeStopFails = false } = {}) {
       await app.register(codexSessionsPlugin, { credentialStore, wsManager: { broadcast() {}, onChannel() {}, channels: new Map() } });
       await app.ready();
       const response = await app.inject({ method: 'DELETE', url: '/api/codex/sessions/' + id });
+      // Ordering assertion, before any other await: the response arrives while bulk worktree cleanup remains
+      // outstanding. Later awaits (the scoped path's systemctl round trip) can outlast the removal itself.
+      await stat(worktree);
       if (scopeStopFails) {
         assert.equal(response.statusCode, 409, response.body);
         assert.equal(response.json().reason, 'agent_scope_lookup_failed');
@@ -101,8 +104,6 @@ async function runKill(t, { scoped = false, scopeStopFails = false } = {}) {
       } else {
         assert.ok(!residual || residual.state === 'Z');
       }
-      // Ordering assertion: the response arrives while bulk worktree cleanup remains outstanding.
-      await stat(worktree);
       for (let i = 0; i < 200; i++) {
         if (!(await stat(worktree).then(() => true, () => false))) break;
         await new Promise((resolve) => setTimeout(resolve, 25));
