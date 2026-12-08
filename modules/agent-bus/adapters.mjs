@@ -185,6 +185,20 @@ function buildAdapter({ kind, detailPath, inputPath }) {
 
       return payload || { ok: true };
     },
+
+    // Relaunches the session's conversation, on `model` when given.
+    async restartSession(app, sessionId, { model } = {}) {
+      const { res, payload } = await injectJson(app, {
+        method: 'POST',
+        url: `/api/${kind}/sessions/${encodeURIComponent(sessionId)}/restart`,
+        payload: { model },
+      });
+      if (res.statusCode >= 400) {
+        throw Object.assign(new Error(payload?.error || `Session restart failed for ${kind}:${sessionId}`),
+          { statusCode: res.statusCode, code: payload?.code || null });
+      }
+      return payload || { ok: true };
+    },
   };
 }
 

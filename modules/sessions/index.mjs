@@ -2854,11 +2854,14 @@ async function sessionsPlugin(app, {
       // Everything Resume checks that does not need the process stopped, so a session is never
       // killed only to fail to come back.
       await checkResumable(id);
+      // A model in the body relaunches the same conversation on that model (the Fable-to-Opus fallback).
+      const model = req.body?.model ? await config.assertModel(String(req.body.model), { provider: sessions.get(id)?.provider }) : '';
       const result = await terminateSessionRuntime(id, sessions.get(id));
       if (!result.ok) {
         return reply.code(409).send({ error: result.error || result.reason, code: result.reason || 'termination_failed', residual: result.residual || [], stopped });
       }
       stopped = true;
+      if (model) sessions.set(id, { ...sessions.get(id), model });
       const resumed = await resumeSession(id, {
         loopRegistrationPolicy: operatorResumeLoopRegistrationPolicy(req.duenoAuth?.principal, sessions.get(id)?.metadata),
       });

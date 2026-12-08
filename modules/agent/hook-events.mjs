@@ -283,7 +283,7 @@ export async function recordHookPayload(payload = {}, {
     };
     const derivedHookState = {
       ...deriveHookState({ provider: event.provider, eventName, payload, at: loggedAt }),
-      ...(failed ? providerLimitStop(payload.error, lastAssistantMessage, loggedAt) : null),
+      ...(failed ? { error: normalizeText(payload.error), detail: lastAssistantMessage.trim(), ...providerLimitStop(payload.error, lastAssistantMessage, loggedAt) } : null),
     };
     let mergedState = mergeSessionMetadata(priorState, event);
     mergedState = mergeStateSlot(mergedState, 'hook', derivedHookState);

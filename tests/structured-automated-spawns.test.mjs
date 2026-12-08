@@ -26,7 +26,7 @@ writeFileSync(join(bin, 'tmux'), [
   `  load-buffer) [ -f '${join(root, 'pane')}' ] && { cat '${join(root, 'pane')}'; cat; } >> '${join(root, 'typed')}' ;;`,
   `  send-keys) [ -f '${join(root, 'pane')}' ] && printf '✶ Cascading… (3s · esc to interrupt)\\n' > '${join(root, 'pane')}' ;;`,
   // A test may mark a session ended until it is started again, so it can be resumed.
-  `  has-session) [ -f '${join(root, 'ended-')}'"$3" ] && exit 1 ;;`,
+  `  has-session) [ -f '${join(root, 'ended-')}'"$3" ] && { echo "can't find session: $3" >&2; exit 1; } ;;`,
   'esac',
   'exit 0',
   '',
@@ -742,6 +742,29 @@ describe('structured automated spawns', () => {
       await app.close();
       for (const name of ['live-tmux', 'live-pane', 'pane', 'typed']) rmSync(file(name), { force: true });
     }
+  });
+
+  it('restarts a tmux Claude session on the model in the body, and refuses an unknown model before stopping it', async () => {
+    delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
+    const { app, request } = await buildApp();
+    try {
+      const created = await request('POST', '/api/claude/sessions', { principal: 'ui', payload: { workDir, mcpProfile: 'default', model: 'claude-fable-5-2' } });
+      assert.equal(created.statusCode, 200, created.body);
+      const { id } = created.json();
+      const launch = () => readFileSync(join(root, 'launch-command'), 'utf8');
+      assert.match(launch(), /'--model' 'claude-fable-5-2'/);
+      const bad = await request('POST', `/api/claude/sessions/${id}/restart`, { principal: 'ui', payload: { model: 'no-such-model' } });
+      assert.ok(bad.statusCode >= 400);
+      assert.equal(bad.json().stopped, false);
+      assert.match(bad.json().error, /^Unsupported Claude model "no-such-model"/);
+      assert.match(launch(), /'--model' 'claude-fable-5-2'/);
+      writeFileSync(join(root, `ended-claude-${id}`), '');
+      const restarted = await request('POST', `/api/claude/sessions/${id}/restart`, { principal: 'ui', payload: { model: 'claude-opus-5-5' } });
+      assert.equal(restarted.statusCode, 200, restarted.body);
+      assert.match(launch(), /'--resume'/);
+      assert.match(launch(), /'--model' 'claude-opus-5-5'/);
+      assert.equal((await request('GET', `/api/claude/sessions/${id}`)).json().model, 'claude-opus-5-5');
+    } finally { await app.close(); }
   });
 
   it('warns instead of failing when a structured Claude spawn asks for Code Mode, and spawn_session keeps such a spawn on tmux', async () => {

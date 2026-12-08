@@ -247,7 +247,9 @@ export async function readHookDerivedState({ workDir = '', provider = '', sessio
       last_hook_event_at: hook.last_hook_event_at,
       last_event_name: normalizeText(hook.last_event_name),
       source: normalizeText(hook.source),
-      // A turn stopped on a provider limit (see providerLimitStop): what blocks it, and until when (0: unknown).
+      // A failed turn: its API error (Claude's StopFailure type, agy's error text) and stop text; on a provider limit
+      // (see providerLimitStop) what blocks it, and until when (0: unknown).
+      error: normalizeText(hook.error),
       detail: normalizeText(hook.detail),
       until: Number(hook.until) || 0,
     };
