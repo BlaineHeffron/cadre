@@ -40,6 +40,12 @@ test('phone Agents page leads with sessions, keeps bulk actions folded until use
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  // Crossing a breakpoint changes --control-h and --fs-sm, which .btn's `transition: all` animates for 150ms,
+  // so separately read boxes would come from different frames. Measure once the new size has landed and settled.
+  const resize = async (width) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.waitForFunction((w) => innerWidth === w && !document.getAnimations().some((a) => a instanceof CSSTransition), width);
+  };
   await page.goto(`${origin}/fixture`);
 
   const cards = page.locator('.session-card');
@@ -57,13 +63,13 @@ test('phone Agents page leads with sessions, keeps bulk actions folded until use
   assert.equal(await path.innerText(), 'me/repo');
   assert.deepEqual(await path.evaluate((el) => [getComputedStyle(el).fontSize, getComputedStyle(el).color, getComputedStyle(el).fontFamily === getComputedStyle(document.body).fontFamily]), ['14px', 'rgb(236, 235, 231)', true]);
   // At two columns the heading spans the row, so cards side by side line up.
-  await page.setViewportSize({ width: 960, height: 844 });
+  await resize(960);
   const [left, right] = await Promise.all([0, 1].map((i) => cards.nth(i).boundingBox()));
   assert.ok(right.x > left.x && Math.abs(right.y - left.y) < 0.5, `cards at y=${left.y} and y=${right.y}`);
   // Wider than a phone, a card keeps its actions on their own row under the meta lines.
   const wideOpen = await cards.first().getByRole('button', { name: 'Open', exact: true }).boundingBox();
   assert.ok(wideOpen.x < left.x + left.width / 2, `Open at x=${wideOpen.x} in a card from ${left.x}`);
-  await page.setViewportSize({ width: 390, height: 844 });
+  await resize(390);
   // The card meta wraps instead of widening the page.
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390), 'no horizontal scroll at 390px');
   assert.equal(await page.getByRole('textbox', { name: 'Search agents' }).isVisible(), true);
