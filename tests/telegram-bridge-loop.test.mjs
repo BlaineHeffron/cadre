@@ -876,6 +876,41 @@ describe('telegram bridge inbound loop', () => {
     });
   });
 
+  it('logs a hung update and keeps processing the next one', async () => {
+    await withTempState(async (stateDir) => {
+      await writeFile(join(stateDir, 'topics.json'), JSON.stringify({
+        'session:session-123456': { thread_id: 177, session_id: 'session-123456', backend: 'codex' },
+      }));
+      const inputs = [];
+      const warnings = [];
+      const loop = new TelegramBridgeLoop({
+        sender: Object.assign(new TelegramSender({ stateDir, fetchImpl: async () => response({ ok: true, result: true }) }), {
+          getUpdates: async () => [
+            { update_id: 50, message: { message_id: 920, chat: { id: -100123 }, message_thread_id: 177, text: 'hang' } },
+            { update_id: 51, message: { message_id: 921, chat: { id: -100123 }, message_thread_id: 177, text: 'after hang' } },
+          ],
+        }),
+        stateDir,
+        listSessions: async () => [session()],
+        sendSessionInput: (input) => {
+          if (input.text === 'hang') return new Promise(() => {});
+          inputs.push(input);
+          return Promise.resolve({ ok: true });
+        },
+        updateTimeoutMs: 20,
+        now: () => 5000,
+        logger: { warn: (message) => warnings.push(message) },
+      });
+
+      await loop.pollOnce();
+
+      assert.deepEqual(inputs.map((input) => input.text), ['after hang']);
+      assert.equal(loop.status().offset, 52);
+      assert.deepEqual(warnings, ['telegram bridge update 50 stalled after 20ms; continuing']);
+      assert.equal(loop.status().lastIgnoredUpdate.reason, 'stalled');
+    });
+  });
+
   it('reports rejected session input in the topic instead of retrying it', async () => {
     await withTempState(async (stateDir) => {
       await writeFile(join(stateDir, 'topics.json'), JSON.stringify({
