@@ -32,7 +32,7 @@ import { githubAgentsPlugin } from './modules/integrations/github-agents-plugin.
 import { buildGithubAgentRepoStore } from './modules/integrations/github-agents.mjs';
 import { cloudSessionsPlugin } from './modules/integrations/cloud-sessions-plugin.mjs';
 import { scheduledAgentsPlugin } from './modules/integrations/scheduled-agents-plugin.mjs';
-import { buildScheduledAgentStore, listEnabledAgentBackendKinds, lookupSessionStateVia } from './modules/integrations/scheduled-agents.mjs';
+import { buildScheduledAgentStore, closeSessionVia, listEnabledAgentBackendKinds, lookupSessionStateVia } from './modules/integrations/scheduled-agents.mjs';
 import { audioPlugin } from './modules/audio/index.mjs';
 import { quickCapturePlugin } from './modules/integrations/quick-capture.mjs';
 import { pushPlugin } from './modules/platform/push.mjs';
@@ -214,6 +214,7 @@ await app.register(scheduledAgentsPlugin, {
   rootConfig: config,
   sessionLauncher: launchScheduledAgentSession,
   lookupSessionState: lookupScheduledAgentSessionState,
+  closeSession: closeScheduledAgentSession,
   listLedger: () => githubAgentRepoStore.listLedger(1000),
 });
 
@@ -355,6 +356,10 @@ async function launchScheduledAgentSession({
 
 function lookupScheduledAgentSessionState(sessionId, targetKind = '') {
   return lookupSessionStateVia(internalRequest, sessionId, targetKind);
+}
+
+function closeScheduledAgentSession(entry) {
+  return closeSessionVia(internalRequest, (id) => getInProcessMonitorMcpServer().handleToolCall('monitor_terminate_session', { session_id: id }), entry);
 }
 
 const telegramBusThreads = new BusThreadIndex();

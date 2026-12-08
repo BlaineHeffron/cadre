@@ -910,12 +910,13 @@ function buildSkillsUpstreamLauncher({
     const deferredCount = Math.max(0, groups.length - selected.length);
     const pending = groups.slice(maxFanout);
     const create = createWorktree || defaultCreateSkillsUpstreamWorktree;
-    let first = null;
+    const sessions = [];
     for (let i = 0; i < selected.length; i += 1) {
       const group = selected[i];
       let workDir = input.workDir;
+      let worktree;
       try {
-        const worktree = await create({
+        worktree = await create({
           repoPath: input.workDir,
           baseDir: worktreeBaseDir,
           displayName: skillsUpstreamDisplayName(group),
@@ -939,12 +940,16 @@ function buildSkillsUpstreamLauncher({
         displayName: `skill-sync ${group.locals.join('+')}`,
         parentThreadId: input.parentThreadId || null,
       });
-      if (!first) first = session;
+      sessions.push({
+        session,
+        ...(workDir !== input.workDir ? { worktreePath: workDir, repoPath: input.workDir, branch: normalizeText(worktree?.branch) } : {}),
+      });
     }
     // Upstreams with undispatched groups stay pending: the gate relaunches for them a day later.
     const pendingUpstreamRepos = [...new Set(pending.map((group) => group.repo))];
     return {
-      ...(first || { id: null }),
+      ...(sessions[0]?.session || { id: null }),
+      sessions,
       metadata: { pendingUpstreamRepos },
       ...(pendingUpstreamRepos.length > 0 ? { nextRunAtEpochMs: (typeof now === 'function' ? now() : Date.now()) + DAY_MS } : {}),
     };
@@ -1026,7 +1031,7 @@ function buildArchitectureWatchPrompt(repoPath, worktreePath) {
 function buildArchitectureWatchLauncher({ inner, repoPaths = [], listOpenPrBranches, createWorktree, worktreeBaseDir, now, logger } = {}) {
   return async (input = {}) => {
     if (input.taskId !== ARCHITECTURE_WATCH_TASK_ID) return inner(input);
-    let first = null;
+    const sessions = [];
     for (const [i, repoPath] of repoPaths.filter((path) => !isLiveFleetCheckout(path)).entries()) {
       try {
         // An unreadable PR list throws into the catch, skipping the repo: never risk a second PR.
@@ -1045,12 +1050,12 @@ function buildArchitectureWatchLauncher({ inner, repoPaths = [], listOpenPrBranc
           prompt: buildArchitectureWatchPrompt(repoPath, worktree.worktreePath), workDir: worktree.worktreePath, provider: input.provider, model: input.model,
           displayName: `architecture ${safeWorktreeName(repoPath)}`, parentThreadId: input.parentThreadId || null,
         });
-        first ||= session;
+        sessions.push({ session });
       } catch (error) {
         if (logger?.warn) logger.warn({ err: error, repoPath }, 'Architecture watch launch failed');
       }
     }
-    return first || { skip: true, action: 'skippedNoDispatch' };
+    return sessions.length ? { ...sessions[0].session, sessions } : { skip: true, action: 'skippedNoDispatch' };
   };
 }
 
@@ -1255,7 +1260,7 @@ function buildRepoQualityLauncher({
 
     const lastTickOk = tickCodes.length === targets.length && tickCodes.every((code) => code === 0 || code === 1);
     const metadata = { lastTickOk };
-    let first = null;
+    const sessions = [];
     for (const item of selected) {
       const session = await inner({
         prompt: buildRepoQualityFixPrompt({
@@ -1273,16 +1278,16 @@ function buildRepoQualityLauncher({
         displayName: `quality-fix ${safeWorktreeName(item.repoPath)}${item.section === 'default' ? '' : ` ${safeWorktreeName(item.section)}`}`,
         parentThreadId: input.parentThreadId || null,
       });
-      if (!first) first = session;
+      sessions.push({ session });
     }
-    if (!first) {
+    if (!sessions.length) {
       return {
         skip: true,
         action: lastTickOk ? 'measuredNoDispatch' : 'checkFailed',
         metadata,
       };
     }
-    return { ...first, metadata };
+    return { ...sessions[0].session, sessions, metadata };
   };
 }
 
@@ -1340,6 +1345,8 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
     store,
     sessionLauncher,
     lookupSessionState: opts.lookupSessionState,
+    closeSession: opts.closeSession,
+    removeWorktree: opts.removeWorktree || removeAgentSessionWorktree,
     shouldLaunchTask: opts.shouldLaunchTask || buildShouldLaunchDispatcher({
       rootConfig,
       gitRunner: opts.gitRunner,
@@ -1357,6 +1364,8 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
     sessionLauncher,
     lookupSessionState: opts.lookupSessionState,
     shouldLaunchTask: stepDeps.shouldLaunchTask,
+    closeSession: stepDeps.closeSession,
+    removeWorktree: stepDeps.removeWorktree,
     now,
     logger: opts.log || app.log,
   });

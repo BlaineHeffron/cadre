@@ -6,13 +6,14 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { createAgentSessionWorktree } from '../modules/fleet/git-worktree.mjs';
+import { createAgentSessionWorktree, removeAgentSessionWorktree } from '../modules/fleet/git-worktree.mjs';
 import { updateAgentProviderPreferences } from '../modules/agent/provider-preferences.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
 import { shouldSuppressSideEffectLoops } from '../modules/platform/side-effect-loops.mjs';
 import { defaultSkillsUpstreamRepoPath, scheduledAgentsPlugin } from '../modules/integrations/scheduled-agents-plugin.mjs';
 import {
   buildScheduledAgentStore,
+  closeSessionVia,
   lookupSessionStateVia,
   SchedulerLoop,
   stepDue,
@@ -525,6 +526,68 @@ describe('scheduled agents', () => {
     assert.equal(second.skippedOverlap, 1);
     assert.equal(firstResult.spawned, 1);
     assert.equal(launches.length, 1);
+  });
+
+  it('ends a scheduled run once transcript- or protocol-idle for the dwell and keeps working, blocked, hook-idle, held, failed and room runs open', async () => {
+    const store = memoryStore({ now: () => 1000 });
+    const runs = ['done', 'protocol', 'working', 'blocked', 'hookidle', 'held', 'failed', 'refused', 'room'];
+    for (const id of runs) {
+      await store.register(baseTask({ id: `sched_${id}`, intervalSeconds: 3600, nextRunAtEpochMs: 1000, ...(id === 'room' ? { parentThreadId: 'thr_1' } : {}) }));
+    }
+    const idle = { status: 'ready', lifecycle: 'running', execution: 'idle', executionSource: 'transcript', interaction: { kind: 'free_text' }, capabilities: {} };
+    const states = {
+      sess_working: { ...idle, status: 'working', execution: 'working' },
+      sess_blocked: { ...idle, status: 'blocked', interaction: { kind: 'permission' }, capabilities: { needsAttention: true } },
+      sess_hookidle: { ...idle, executionSource: 'hook' },
+      sess_protocol: { ...idle, executionSource: 'protocol' },
+    };
+    const terminate = { sess_held: 'held', sess_failed: 'failed', sess_refused: 'refused', sess_done: 'terminated', sess_protocol: 'terminated' };
+    const lookups = [];
+    const closed = [];
+    const warnings = [];
+    const deps = {
+      store,
+      idleSessionGraceMs: 60_000,
+      logger: { warn: (fields, message) => warnings.push(message) },
+      sessionLauncher: async (input) => ({ participants: [{ kind: 'claude', session_id: `sess_${input.taskId.slice(6)}` }] }),
+      lookupSessionState: async (id, kind) => { lookups.push([id, kind]); return states[id] || idle; },
+      closeSession: async ({ id }) => { closed.push(id); return terminate[id]; },
+    };
+    const open = async (id) => (await store.get(`sched_${id}`)).metadata.openSessions?.map((entry) => entry.id);
+
+    assert.equal((await stepDue(1000, deps)).spawned, runs.length);
+    assert.deepEqual((await store.get('sched_done')).metadata.openSessions, [{ id: 'sess_done', kind: 'claude' }]);
+    assert.equal(await open('room'), undefined, 'a run that joins a room is not tracked');
+
+    await stepDue(2000, deps);
+    assert.equal((await store.get('sched_done')).metadata.openSessions[0].idleSince, 2000);
+    await stepDue(50_000, deps);
+    assert.deepEqual(closed, [], 'idle is held for the dwell before closing');
+
+    await stepDue(70_000, deps);
+    assert.deepEqual(closed.sort(), ['sess_done', 'sess_failed', 'sess_held', 'sess_protocol', 'sess_refused']);
+    assert.ok(lookups.every(([, kind]) => kind === 'claude'));
+    assert.deepEqual(await open('done'), []);
+    assert.deepEqual(await open('protocol'), [], 'a structured run idle by protocol is closed');
+    assert.deepEqual(await open('refused'), [], 'a refused close is not retried');
+    for (const id of ['working', 'blocked', 'hookidle', 'held', 'failed']) assert.deepEqual(await open(id), [`sess_${id}`]);
+    assert.ok(warnings.includes('Scheduled agent session close failed'));
+    assert.ok(warnings.includes('Scheduled agent session close refused; no longer tracked'));
+  });
+
+  it('keeps a session named by an open queue item and maps the terminate result', async () => {
+    const terminated = [];
+    const close = (items, status = 'terminated') => closeSessionVia(
+      async (url) => { assert.equal(url, '/api/command-center/work-queue?status=open'); return { items }; },
+      async (id) => { terminated.push(id); return { session_id: id, status }; },
+      { id: 'sess_run' },
+    );
+    assert.equal(await close([{ sessionId: 'sess_run' }]), 'held');
+    assert.equal(await close([{ sessionId: '', requestedBy: { sessionId: 'sess_run' } }]), 'held');
+    assert.deepEqual(terminated, []);
+    assert.equal(await close([{ sessionId: 'sess_other', requestedBy: { sessionId: 'sess_other' } }]), 'terminated');
+    assert.equal(await close([], 'failed'), 'failed');
+    assert.deepEqual(terminated, ['sess_run', 'sess_run']);
   });
 
   it('launches the next tick when the prior session is idle at a free-text prompt', async () => {
@@ -2505,6 +2568,94 @@ describe('architecture watch', () => {
     }
   });
 
+  it('ends finished skill-sync sessions and removes their merged worktrees, keeping unpushed work', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cadre-skill-sync-'));
+    const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    try {
+      const repo = join(root, 'fleet');
+      await mkdir(repo);
+      git(root, 'init', '--bare', '-b', 'main', 'fleet.git');
+      git(repo, 'init', '-b', 'main');
+      git(repo, 'config', 'user.email', 'test@example.invalid');
+      git(repo, 'config', 'user.name', 'Test');
+      await writeFile(join(repo, 'README.md'), 'root\n');
+      git(repo, 'add', 'README.md');
+      git(repo, 'commit', '-m', 'initial');
+      git(repo, 'remote', 'add', 'origin', join(root, 'fleet.git'));
+      git(repo, 'push', '-q', 'origin', 'main');
+      let nowMs = 10_000;
+      const worktrees = [];
+      const closed = [];
+      const removals = [];
+      const app = await buildScheduledRoutesApp({
+        now: () => nowMs,
+        rootConfig: {
+          skillsUpstream: { repoPath: repo, intervalSeconds: 604800 },
+          fleet: { repoPaths: {} },
+          githubAgents: { repoPaths: {} },
+        },
+        lsRemoteRunner: async (upstream) => `${upstream}_sha`,
+        readUpstreamManifest: async () => 'merged\ta/skills\tmerged/SKILL.md\t1\nunpushed\tb/skills\tunpushed/SKILL.md\t1',
+        detectSkillsUpstream: async () => ({
+          changed: [
+            { local: 'merged', repo: 'a/skills', path: 'merged/SKILL.md', headSha: 'a' },
+            { local: 'unpushed', repo: 'b/skills', path: 'unpushed/SKILL.md', headSha: 'b' },
+          ],
+        }),
+        listOpenPrBranches: async () => [],
+        createSkillsUpstreamWorktree: async (input) => {
+          const worktree = await createAgentSessionWorktree({ ...input, baseDir: join(root, 'wt'), branchPrefix: 'dueno-fleet/skill-sync' });
+          worktrees.push(worktree);
+          return worktree;
+        },
+        sessionLauncher: async (input) => ({ participants: [{ kind: 'claude', session_id: input.displayName.replace(/\W+/g, '_') }] }),
+        lookupSessionState: async () => ({ lifecycle: 'running', execution: 'idle', executionSource: 'transcript', interaction: { kind: 'free_text' }, capabilities: {} }),
+        closeSession: async ({ id }) => { closed.push(id); return 'terminated'; },
+        removeWorktree: async (input) => { removals.push(input); return removeAgentSessionWorktree(input); },
+      });
+      await app.inject({ method: 'POST', url: '/api/fleet/skills-upstream/setup' });
+      nowMs = 20_000;
+      const run = await app.inject({ method: 'POST', url: '/api/fleet/skills-upstream/run-now' });
+      assert.equal(run.json().step.spawned, 1);
+      const [merged, unpushed] = worktrees;
+      for (const [worktree, name] of [[merged, 'merged'], [unpushed, 'unpushed']]) {
+        await writeFile(join(worktree.worktreePath, `${name}.txt`), `${name}\n`);
+        git(worktree.worktreePath, 'add', `${name}.txt`);
+        git(worktree.worktreePath, 'commit', '-m', name);
+      }
+      git(merged.worktreePath, 'push', '-q', 'origin', 'HEAD:main');
+
+      for (nowMs of [200_000, 300_000]) await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' });
+      const task = (await app.inject({ method: 'GET', url: '/api/agents/scheduled' })).json().tasks.find((entry) => entry.id === 'sched_skills_upstream_watch');
+      await app.close();
+
+      assert.deepEqual(closed, ['skill_sync_merged', 'skill_sync_unpushed']);
+      assert.ok(removals.every((removal) => removal.keepUnpushed === true && removal.repoPath === repo));
+      assert.equal(existsSync(merged.worktreePath), false);
+      assert.equal(git(repo, 'branch', '--list', merged.branch), '');
+      assert.ok(existsSync(unpushed.worktreePath), 'unpushed commits are kept');
+      assert.deepEqual(task.metadata.openSessions, []);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('records every fan-out session of an architecture watch run for closing', async () => {
+    const app = await buildScheduledRoutesApp({
+      now: () => 10 * day,
+      rootConfig: archConfig({ a: '/repo/a', b: '/repo/b' }),
+      listOpenPrBranches: async () => [],
+      createArchitectureWatchWorktree: async ({ repoPath }) => ({ worktreePath: `${repoPath}-wt` }),
+      sessionLauncher: async (input) => ({ participants: [{ kind: 'codex', session_id: `sess_${input.workDir.slice(6, 7)}` }] }),
+      closeSession: async () => 'held',
+    });
+    await app.inject({ method: 'POST', url: '/api/fleet/architecture-watch/run-now' });
+    const task = (await app.inject({ method: 'GET', url: '/api/agents/scheduled' })).json().tasks.find((entry) => entry.id === 'sched_architecture_watch_daily');
+    await app.close();
+    assert.equal(task.lastSessionId, 'sess_a');
+    assert.deepEqual(task.metadata.openSessions, [{ id: 'sess_a', kind: 'codex' }, { id: 'sess_b', kind: 'codex' }]);
+  });
+
   it('refuses the live checkout at setup and at launch', async () => {
     const store = memoryStore({ now: () => 1000 });
     const launches = [];
@@ -2605,6 +2756,8 @@ async function buildScheduledRoutesApp({
   listLedger,
   createSessionImproveWorktree,
   createArchitectureWatchWorktree,
+  closeSession,
+  removeWorktree,
   rootConfig = {
     dependencyWatch: { repoPaths: {} },
     fleet: { repoPaths: {} },
@@ -2641,6 +2794,8 @@ async function buildScheduledRoutesApp({
     createArchitectureWatchWorktree,
     sessionLauncher,
     lookupSessionState,
+    closeSession,
+    removeWorktree,
     preferences,
     log,
     loop: {
