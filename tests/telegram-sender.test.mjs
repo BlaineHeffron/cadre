@@ -574,6 +574,20 @@ describe('telegram sender API and state', () => {
     });
   });
 
+  it('caps the long-poll wait on a long 429 so the bridge can log the failure', async () => {
+    await withTempState(async (stateDir) => {
+      const sleeps = [];
+      const sender = new TelegramSender({
+        stateDir,
+        sleep: async (ms) => sleeps.push(ms),
+        fetchImpl: async () => response({ ok: false, description: 'Too Many Requests', parameters: { retry_after: 9000 } }, 429),
+      });
+
+      await assert.rejects(() => sender.getUpdates({ offset: 10, timeout: 5 }), /getUpdates failed: Too Many Requests/);
+      assert.deepEqual(sleeps, [30_000, 30_000]);
+    });
+  });
+
   it('retries long-poll GET requests after a Telegram 5xx', async () => {
     await withTempState(async (stateDir) => {
       const sleeps = [];

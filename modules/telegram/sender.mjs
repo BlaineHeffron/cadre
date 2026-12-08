@@ -13,6 +13,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_RETRY_BASE_MS = 500;
 const DEFAULT_MAX_ROUTE_RECORDS = 100_000;
 const PING_COOLDOWN_MS = 30_000;
+// getUpdates must not sit silent through a long 429; past this it fails and the bridge logs it.
+const MAX_GET_RETRY_AFTER_SEC = 30;
 const stateWriteQueues = new Map();
 const jsonFileCache = new Map();
 
@@ -313,7 +315,7 @@ export class TelegramSender {
         || Number(response?.status || 0) >= 500;
       if (retryable && attempt < attempts) {
         await this.sleep(retryAfterSec > 0
-          ? Math.max(retryAfterSec, 1) * 1000
+          ? Math.min(Math.max(retryAfterSec, 1), MAX_GET_RETRY_AFTER_SEC) * 1000
           : Math.min(this.retryBaseMs * (2 ** (attempt - 1)), 5000));
         continue;
       }

@@ -318,7 +318,8 @@ export class TelegramBridgeLoop {
       const updateId = Number(update.update_id);
       try {
         // Session input and discovery go through internal HTTP with no deadline; a hung step finishes
-        // in the background instead of stopping getUpdates. It is not retried, so input is never doubled.
+        // in the background instead of stopping getUpdates. It is not retried, so it can land late and
+        // out of order, but Telegram does not redeliver it.
         const handling = this.handleUpdate(update);
         let timer;
         const stalled = new Promise((resolve) => { timer = setTimeout(resolve, this.updateTimeoutMs, 'stalled'); });
