@@ -522,7 +522,8 @@ export async function stepDue(nowMs = Date.now(), {
       tasks.push(await recordLauncherSkip({ store, task, session, claimMetadata, nowMs }));
       continue;
     }
-    if (task.type === 'spawn' && typeof closeSession === 'function') {
+    // A run that joins a room stays as a participant; only standalone runs are closed.
+    if (task.type === 'spawn' && !task.parentThreadId && typeof closeSession === 'function') {
       claimMetadata.openSessions = [...(claimMetadata.openSessions || []), ...launchedSessions(session)];
     }
     const status = task.maxIterations > 0 && nextIteration >= task.maxIterations
@@ -736,35 +737,71 @@ function launchedSessions(result) {
   });
 }
 
-// A scheduled run is one-shot: once its session finishes (idle past the spawn grace, or ended), end it and
-// remove its worktree, keeping unpushed work. Sessions still working, blocked on a prompt, or kept by
-// closeSession (an open human queue item) stay open until a later tick.
+// Ends a scheduled run's session through `terminate` unless an open human queue item names it.
+// Returns 'held' or the terminate status (terminated, already_gone, not_found, refused, failed).
+export async function closeSessionVia(request, terminate, { id } = {}) {
+  const queue = await request('/api/command-center/work-queue?status=open');
+  if ((queue?.items || []).some((item) => item.sessionId === id || item.requestedBy?.sessionId === id)) return 'held';
+  return (await terminate(id))?.status || 'failed';
+}
+
+// Terminating kills work, so unlike the launch check this trusts only a transcript-idle read (as
+// sessions/auto-close.mjs does), held for the dwell, with no prompt or attention pending.
+function transcriptIdle(state) {
+  return normalizeText(state?.execution) === 'idle'
+    && normalizeText(state?.executionSource) === 'transcript'
+    && ['', 'none', 'free_text'].includes(normalizeText(state?.interaction?.kind))
+    && !state?.capabilities?.needsAttention;
+}
+
+// A scheduled run is one-shot: once its session has ended or stayed transcript-idle for the dwell, end it
+// and remove its worktree, keeping unpushed work. Working, blocked and queue-held sessions stay open.
 async function closeFinishedSessions(all, { store, lookupSessionState, closeSession, removeWorktree, nowMs, idleSessionGraceMs, logger }) {
   for (const task of all) {
     const open = task.type === 'spawn' && Array.isArray(task.metadata?.openSessions) ? task.metadata.openSessions : [];
-    const kept = [];
+    const changes = new Map(); // id -> replacement entry, or null to stop tracking it
     for (const entry of open) {
       try {
         const state = typeof lookupSessionState === 'function' ? await lookupSessionState(entry.id, entry.kind) : { state: 'unknown' };
-        const finished = !sessionBlocksNextRun(state, { nowMs, idleSessionGraceMs, task })
-          && !state?.capabilities?.needsAttention
-          && await closeSession(entry);
-        if (!finished) {
-          kept.push(entry);
+        const ended = isTerminalSessionState(state);
+        const idle = !ended && transcriptIdle(state);
+        if (!ended && !idle) {
+          if (entry.idleSince) changes.set(entry.id, { ...entry, idleSince: 0 });
+          continue;
+        }
+        if (idle && !entry.idleSince) {
+          changes.set(entry.id, { ...entry, idleSince: nowMs });
+          continue;
+        }
+        if (idle && nowMs - entry.idleSince < idleSessionGraceMs) continue;
+        const status = await closeSession(entry);
+        if (status === 'held') continue;
+        if (status === 'refused') {
+          logger?.warn?.({ taskId: task.id, sessionId: entry.id }, 'Scheduled agent session close refused; no longer tracked');
+          changes.set(entry.id, null);
+          continue;
+        }
+        // not_found right after a live read may be a swallowed list error, not a closed session.
+        if (!['terminated', 'already_gone'].includes(status) && !(status === 'not_found' && ended)) {
+          logger?.warn?.({ taskId: task.id, sessionId: entry.id, status }, 'Scheduled agent session close failed');
           continue;
         }
         if (entry.worktreePath) {
           const removed = await removeWorktree({ repoPath: entry.repoPath, worktreePath: entry.worktreePath, branch: entry.branch, keepUnpushed: true });
           if (removed?.kept) logger?.warn?.({ taskId: task.id, path: entry.worktreePath, reason: removed.reason }, 'Scheduled agent worktree kept');
         }
+        changes.set(entry.id, null);
       } catch (error) {
-        kept.push(entry);
         logger?.warn?.({ taskId: task.id, sessionId: entry.id, err: error?.message }, 'Scheduled agent session close failed');
       }
     }
-    if (kept.length !== open.length) {
-      await store.update(task.id, { metadata: { ...task.metadata, openSessions: kept }, updatedAt: nowMs });
-    }
+    if (!changes.size) continue;
+    // Re-read: a launch may have recorded new sessions while this pass awaited.
+    const current = await store.get(task.id);
+    if (!current) continue;
+    const openSessions = (current.metadata?.openSessions || [])
+      .flatMap((entry) => (changes.has(entry.id) ? [changes.get(entry.id)].filter(Boolean) : [entry]));
+    await store.update(task.id, { metadata: { ...current.metadata, openSessions }, updatedAt: nowMs });
   }
 }
 

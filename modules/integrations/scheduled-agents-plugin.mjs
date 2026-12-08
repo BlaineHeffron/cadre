@@ -1031,7 +1031,7 @@ function buildArchitectureWatchPrompt(repoPath, worktreePath) {
 function buildArchitectureWatchLauncher({ inner, repoPaths = [], listOpenPrBranches, createWorktree, worktreeBaseDir, now, logger } = {}) {
   return async (input = {}) => {
     if (input.taskId !== ARCHITECTURE_WATCH_TASK_ID) return inner(input);
-    let first = null;
+    const sessions = [];
     for (const [i, repoPath] of repoPaths.filter((path) => !isLiveFleetCheckout(path)).entries()) {
       try {
         // An unreadable PR list throws into the catch, skipping the repo: never risk a second PR.
@@ -1050,12 +1050,12 @@ function buildArchitectureWatchLauncher({ inner, repoPaths = [], listOpenPrBranc
           prompt: buildArchitectureWatchPrompt(repoPath, worktree.worktreePath), workDir: worktree.worktreePath, provider: input.provider, model: input.model,
           displayName: `architecture ${safeWorktreeName(repoPath)}`, parentThreadId: input.parentThreadId || null,
         });
-        first ||= session;
+        sessions.push({ session });
       } catch (error) {
         if (logger?.warn) logger.warn({ err: error, repoPath }, 'Architecture watch launch failed');
       }
     }
-    return first || { skip: true, action: 'skippedNoDispatch' };
+    return sessions.length ? { ...sessions[0].session, sessions } : { skip: true, action: 'skippedNoDispatch' };
   };
 }
 
@@ -1260,7 +1260,7 @@ function buildRepoQualityLauncher({
 
     const lastTickOk = tickCodes.length === targets.length && tickCodes.every((code) => code === 0 || code === 1);
     const metadata = { lastTickOk };
-    let first = null;
+    const sessions = [];
     for (const item of selected) {
       const session = await inner({
         prompt: buildRepoQualityFixPrompt({
@@ -1278,16 +1278,16 @@ function buildRepoQualityLauncher({
         displayName: `quality-fix ${safeWorktreeName(item.repoPath)}${item.section === 'default' ? '' : ` ${safeWorktreeName(item.section)}`}`,
         parentThreadId: input.parentThreadId || null,
       });
-      if (!first) first = session;
+      sessions.push({ session });
     }
-    if (!first) {
+    if (!sessions.length) {
       return {
         skip: true,
         action: lastTickOk ? 'measuredNoDispatch' : 'checkFailed',
         metadata,
       };
     }
-    return { ...first, metadata };
+    return { ...sessions[0].session, sessions, metadata };
   };
 }
 

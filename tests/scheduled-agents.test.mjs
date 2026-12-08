@@ -13,6 +13,7 @@ import { shouldSuppressSideEffectLoops } from '../modules/platform/side-effect-l
 import { defaultSkillsUpstreamRepoPath, scheduledAgentsPlugin } from '../modules/integrations/scheduled-agents-plugin.mjs';
 import {
   buildScheduledAgentStore,
+  closeSessionVia,
   lookupSessionStateVia,
   SchedulerLoop,
   stepDue,
@@ -527,41 +528,64 @@ describe('scheduled agents', () => {
     assert.equal(launches.length, 1);
   });
 
-  it('ends a finished scheduled run and keeps runs that are working, blocked or held by a queue item open', async () => {
+  it('ends a scheduled run once transcript-idle for the dwell and keeps working, blocked, hook-idle, held, failed and room runs open', async () => {
     const store = memoryStore({ now: () => 1000 });
-    for (const id of ['done', 'working', 'blocked', 'queued']) {
-      await store.register(baseTask({ id: `sched_${id}`, intervalSeconds: 3600, nextRunAtEpochMs: 1000 }));
+    const runs = ['done', 'working', 'blocked', 'hookidle', 'held', 'failed', 'refused', 'room'];
+    for (const id of runs) {
+      await store.register(baseTask({ id: `sched_${id}`, intervalSeconds: 3600, nextRunAtEpochMs: 1000, ...(id === 'room' ? { parentThreadId: 'thr_1' } : {}) }));
     }
     const idle = { status: 'ready', lifecycle: 'running', execution: 'idle', executionSource: 'transcript', interaction: { kind: 'free_text' }, capabilities: {} };
     const states = {
-      sess_done: idle,
       sess_working: { ...idle, status: 'working', execution: 'working' },
       sess_blocked: { ...idle, status: 'blocked', interaction: { kind: 'permission' }, capabilities: { needsAttention: true } },
-      sess_queued: idle,
+      sess_hookidle: { ...idle, executionSource: 'hook' },
     };
+    const terminate = { sess_held: 'held', sess_failed: 'failed', sess_refused: 'refused', sess_done: 'terminated' };
     const lookups = [];
     const closed = [];
+    const warnings = [];
     const deps = {
       store,
       idleSessionGraceMs: 60_000,
+      logger: { warn: (fields, message) => warnings.push(message) },
       sessionLauncher: async (input) => ({ participants: [{ kind: 'claude', session_id: `sess_${input.taskId.slice(6)}` }] }),
-      lookupSessionState: async (id, kind) => { lookups.push([id, kind]); return states[id]; },
-      closeSession: async ({ id }) => { closed.push(id); return id !== 'sess_queued'; },
+      lookupSessionState: async (id, kind) => { lookups.push([id, kind]); return states[id] || idle; },
+      closeSession: async ({ id }) => { closed.push(id); return terminate[id]; },
     };
+    const open = async (id) => (await store.get(`sched_${id}`)).metadata.openSessions?.map((entry) => entry.id);
 
-    assert.equal((await stepDue(1000, deps)).spawned, 4);
+    assert.equal((await stepDue(1000, deps)).spawned, runs.length);
     assert.deepEqual((await store.get('sched_done')).metadata.openSessions, [{ id: 'sess_done', kind: 'claude' }]);
+    assert.equal(await open('room'), undefined, 'a run that joins a room is not tracked');
 
-    await stepDue(30_000, deps);
-    assert.deepEqual(closed, [], 'a fresh spawn reads idle until its prompt lands');
+    await stepDue(2000, deps);
+    assert.equal((await store.get('sched_done')).metadata.openSessions[0].idleSince, 2000);
+    await stepDue(50_000, deps);
+    assert.deepEqual(closed, [], 'idle is held for the dwell before closing');
 
     await stepDue(70_000, deps);
-    assert.deepEqual(closed.sort(), ['sess_done', 'sess_queued']);
+    assert.deepEqual(closed.sort(), ['sess_done', 'sess_failed', 'sess_held', 'sess_refused']);
     assert.ok(lookups.every(([, kind]) => kind === 'claude'));
-    assert.deepEqual((await store.get('sched_done')).metadata.openSessions, []);
-    for (const id of ['working', 'blocked', 'queued']) {
-      assert.deepEqual((await store.get(`sched_${id}`)).metadata.openSessions.map((entry) => entry.id), [`sess_${id}`]);
-    }
+    assert.deepEqual(await open('done'), []);
+    assert.deepEqual(await open('refused'), [], 'a refused close is not retried');
+    for (const id of ['working', 'blocked', 'hookidle', 'held', 'failed']) assert.deepEqual(await open(id), [`sess_${id}`]);
+    assert.ok(warnings.includes('Scheduled agent session close failed'));
+    assert.ok(warnings.includes('Scheduled agent session close refused; no longer tracked'));
+  });
+
+  it('keeps a session named by an open queue item and maps the terminate result', async () => {
+    const terminated = [];
+    const close = (items, status = 'terminated') => closeSessionVia(
+      async (url) => { assert.equal(url, '/api/command-center/work-queue?status=open'); return { items }; },
+      async (id) => { terminated.push(id); return { session_id: id, status }; },
+      { id: 'sess_run' },
+    );
+    assert.equal(await close([{ sessionId: 'sess_run' }]), 'held');
+    assert.equal(await close([{ sessionId: '', requestedBy: { sessionId: 'sess_run' } }]), 'held');
+    assert.deepEqual(terminated, []);
+    assert.equal(await close([{ sessionId: 'sess_other', requestedBy: { sessionId: 'sess_other' } }]), 'terminated');
+    assert.equal(await close([], 'failed'), 'failed');
+    assert.deepEqual(terminated, ['sess_run', 'sess_run']);
   });
 
   it('launches the next tick when the prior session is idle at a free-text prompt', async () => {
@@ -2584,7 +2608,7 @@ describe('architecture watch', () => {
         },
         sessionLauncher: async (input) => ({ participants: [{ kind: 'claude', session_id: input.displayName.replace(/\W+/g, '_') }] }),
         lookupSessionState: async () => ({ lifecycle: 'running', execution: 'idle', executionSource: 'transcript', interaction: { kind: 'free_text' }, capabilities: {} }),
-        closeSession: async ({ id }) => { closed.push(id); return true; },
+        closeSession: async ({ id }) => { closed.push(id); return 'terminated'; },
         removeWorktree: async (input) => { removals.push(input); return removeAgentSessionWorktree(input); },
       });
       await app.inject({ method: 'POST', url: '/api/fleet/skills-upstream/setup' });
@@ -2599,8 +2623,7 @@ describe('architecture watch', () => {
       }
       git(merged.worktreePath, 'push', '-q', 'origin', 'HEAD:main');
 
-      nowMs = 200_000;
-      await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' });
+      for (nowMs of [200_000, 300_000]) await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' });
       const task = (await app.inject({ method: 'GET', url: '/api/agents/scheduled' })).json().tasks.find((entry) => entry.id === 'sched_skills_upstream_watch');
       await app.close();
 
@@ -2613,6 +2636,22 @@ describe('architecture watch', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('records every fan-out session of an architecture watch run for closing', async () => {
+    const app = await buildScheduledRoutesApp({
+      now: () => 10 * day,
+      rootConfig: archConfig({ a: '/repo/a', b: '/repo/b' }),
+      listOpenPrBranches: async () => [],
+      createArchitectureWatchWorktree: async ({ repoPath }) => ({ worktreePath: `${repoPath}-wt` }),
+      sessionLauncher: async (input) => ({ participants: [{ kind: 'codex', session_id: `sess_${input.workDir.slice(6, 7)}` }] }),
+      closeSession: async () => 'held',
+    });
+    await app.inject({ method: 'POST', url: '/api/fleet/architecture-watch/run-now' });
+    const task = (await app.inject({ method: 'GET', url: '/api/agents/scheduled' })).json().tasks.find((entry) => entry.id === 'sched_architecture_watch_daily');
+    await app.close();
+    assert.equal(task.lastSessionId, 'sess_a');
+    assert.deepEqual(task.metadata.openSessions, [{ id: 'sess_a', kind: 'codex' }, { id: 'sess_b', kind: 'codex' }]);
   });
 
   it('refuses the live checkout at setup and at launch', async () => {
