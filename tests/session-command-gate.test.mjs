@@ -1080,10 +1080,11 @@ describe('Claude MCP reconnect through the command gate and tmux input', () => {
   const history = 'Claude Code v2.1.296\n❯ earlier prompt quoting ✘ dueno and /mcp\nPrevious response about the Dueno MCP Server, Manage MCP servers and Tools for bevy_brp\nReconnected to dueno.\n';
   const prompt = (draft = '') => `${history}────────────────────\n❯ ${draft}\n────────────────────\n  ⏵⏵ bypass permissions on`;
   const rule = '  ──────────────────────────────';
-  // Trimmed from a real Claude Code 2.1.340 /mcp capture (tmux capture-pane -p); the layout is the same since at least 2.1.336.
+  // Adapted from a real Claude Code 2.1.340 /mcp capture (tmux capture-pane -p): rows reordered, renamed and cut for the simulator;
+  // headers, spacing, row format and footers verbatim. The layout is the same since at least 2.1.336.
   const current = {
-    list: (mark, icon) => `${history}❯ /mcp\n\n${rule}\n  MCP servers\n  3 servers\n\n    claude.ai\n  ${mark(0)} ✔ claude.ai Gmail             31 tools\n\n    Project MCPs (/home/blaine/projects/cadre/.mcp.json)\n  ${mark(1)} ${icon} dueno                       43 tools\n\n    Plugin MCPs (/plugin to manage)\n  ${mark(2)} ✔ bevy_brp                    40 tools\n\n  Learn more: https://code.claude.com/docs/en/mcp\n\n  ↑/↓ to navigate · Enter to view · Esc to close`,
-    detail: (mark, note = '') => `${history}❯ /mcp\n\n${rule}\n  dueno\n  MCP server\n\n  Status:           ✔ connected\n  Auth:             ◯ not signed in\n  URL:              http://127.0.0.1:8765/mcp\n  Capabilities:     43 tools · 1 prompt\n\n${['View tools', 'Authenticate', 'Reconnect', 'Disable in this project', 'Back'].map((action, index) => `  ${mark(index)} ${action}`).join('\n')}\n${note}\n  ↑/↓ to navigate · Enter to select · Esc to go back`,
+    list: (mark, icon) => `${history}❯ /mcp\n\n${rule}\n  MCP servers\n  3 servers\n\n    Other MCPs\n  ${mark(0)} ✔ other                       12 tools\n\n    Project MCPs (/home/blaine/projects/cadre/.mcp.json)\n  ${mark(1)} ${icon} dueno                       43 tools\n\n    Plugin MCPs (/plugin to manage)\n  ${mark(2)} ✔ bevy_brp                    40 tools\n\n  Learn more: https://code.claude.com/docs/en/mcp\n\n  ↑/↓ to navigate · Enter to view · Esc to close`,
+    detail: (mark, note = '') => `${history}❯ /mcp\n\n${rule}\n  dueno\n  MCP server\n\n  Status:           ✔ connected\n  Auth:             ◯ not signed in\n  URL:              http://127.0.0.1:8765/mcp\n  Capabilities:     43 tools · 1 prompt\n\n${note}${['View tools', 'Authenticate', 'Reconnect', 'Disable in this project', 'Back'].map((action, index) => `  ${mark(index)} ${action}`).join('\n')}\n\n  ↑/↓ to navigate · Enter to select · Esc to go back`,
   };
   function reconnectPane({ healthy = false, connecting = false, absent = false, unexpected = '', draft = '', lag = 0, layout = '' } = {}) {
     let pane = prompt(draft);
@@ -1142,7 +1143,7 @@ describe('Claude MCP reconnect through the command gate and tmux input', () => {
         else if (key === 'Enter' && stage === 'detail') {
           assert.equal(actions[detailSelected], 'Reconnect', 'never View tools, authentication or Disable');
           if (unexpected === 'confirmation') pane = detail();
-          else if (layout && unexpected === 'failure') pane = current.detail((row) => detailSelected === row ? '❯' : ' ', '\n  ✘ Couldn\'t reconnect to dueno\n');
+          else if (layout && unexpected === 'failure') pane = current.detail((row) => detailSelected === row ? '❯' : ' ', '  ✘ Couldn\'t reconnect to dueno\n\n'); // real 2.1.340 failure frame, simplified: status and actions kept from the connected frame
           else if (unexpected === 'tools') show('tool');
           else {
             stage = 'prompt';
