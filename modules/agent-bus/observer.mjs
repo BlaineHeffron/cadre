@@ -1,6 +1,4 @@
 import { stat } from 'node:fs/promises';
-import { config } from '../../config.mjs';
-import { buildInternalBypassHeaders } from '../platform/auth.mjs';
 import { buildHookSessionPaths, createHookEventRetention, knownSessions, readHookEventsSince } from '../agent/hook-events.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
@@ -13,8 +11,8 @@ const FOLLOW_UP_START_MS = 2 * 60_000;
 // After a restart the hook logs replay from the start; older Stops were already returned (or are stale), so skip them.
 const SPAWN_RESULT_REPLAY_MS = 30 * 60_000;
 const FABLE_FALLBACK_MODEL = 'claude-opus-5-5';
-// Claude StopFailure error types and stop text that say the requested model cannot serve the turn.
-const MODEL_UNAVAILABLE_RE = /model_(?:unavailable|not_found)|overloaded|selected model|model .{0,60}(?:not available|unavailable|not exist)/i;
+// Claude's stop text when the requested model cannot serve the turn.
+const MODEL_UNAVAILABLE_RE = /selected model|model .{0,60}(?:not available|unavailable|not exist)/i;
 
 function terminalLookupError(err = {}) {
   const status = Number(err.statusCode || err.payload?.statusCode || 0);
@@ -22,7 +20,7 @@ function terminalLookupError(err = {}) {
     || err.payload?.state?.status === 'ended';
 }
 
-export function createAgentBusObserver({ app, store, wsManager, deliveryInFlight, observerIntervalMs, broadcast,
+export function createAgentBusObserver({ app, store, adapters, wsManager, deliveryInFlight, observerIntervalMs, broadcast,
   broadcastAlert, broadcastThreadSnapshot, broadcastThreadSummary, threadSnapshot, enrichThread, normalizeThreadSummary,
   deliverMessage, failDelivery, hookEventsRetentionDays = 7, sessionDeliveryAuditStore = null, sweepStaleRooms }) {
   const hookRetention = createHookEventRetention({
@@ -174,24 +172,27 @@ export function createAgentBusObserver({ app, store, wsManager, deliveryInFlight
 
   // A Claude session on Fable whose turn failed on a provider limit or an unavailable model restarts the same
   // conversation on Opus (so it keeps its rooms), gets its last prompt again, and tells each open room it is on.
-  // Tried once per failed stop (key: whether it fell back); a failed restart leaves the stop to the provider-limit report.
+  // Tried once per failed stop (key: whether it fell back); a failed restart or re-send leaves the stop to the provider-limit report.
   const fableFallbacks = new Map();
   async function fallBackFromFable(session, hook, rooms) {
     const key = `${session.id}:${hook.last_hook_event_at}`;
-    const unavailable = hook.error && MODEL_UNAVAILABLE_RE.test(`${hook.error} ${hook.detail}`);
-    if (fableFallbacks.has(key) || (hook.activity !== 'provider_limit' && !unavailable)) return false;
+    const unavailable = hook.error && MODEL_UNAVAILABLE_RE.test(hook.detail);
+    // Only a stop still in force on a live session: a restart must not revive an old stop or an ended session.
+    const inForce = (hook.until || Number(hook.last_hook_event_at) + HOOK_STATE_TTL_MS) > Date.now();
+    if (fableFallbacks.has(key) || (hook.activity !== 'provider_limit' && !unavailable) || !inForce
+      || (session.endedAt && !(session.resumedAt > session.endedAt))) return false;
     fableFallbacks.set(key, false);
-    const post = (action, payload) => app.inject({ method: 'POST', url: `/api/claude/sessions/${encodeURIComponent(session.id)}/${action}`,
-      payload, headers: config.auth.token ? buildInternalBypassHeaders() : {} });
-    const restarted = await post('restart', { model: FABLE_FALLBACK_MODEL });
-    if (restarted.statusCode >= 400) {
-      app.log.warn({ session: session.id, status: restarted.statusCode, body: restarted.body }, 'Fable fallback restart failed');
+    try {
+      await adapters.claude.restartSession(app, session.id, { model: FABLE_FALLBACK_MODEL });
+      const { events } = await readHookEventsSince({ workDir: session.workDir, provider: 'claude', sessionId: session.id });
+      const prompt = events.findLast((event) => event.eventName === 'UserPromptSubmit')?.prompt;
+      // The first input to the relaunched CLI waits for its startup pane, and fails if the CLI exits while starting.
+      if (prompt) await adapters.claude.injectStartupText(app, session.id, prompt);
+    } catch (err) {
+      app.log.warn({ session: session.id, err: err.message }, 'Fable fallback to Opus failed');
       return false;
     }
     fableFallbacks.set(key, true);
-    const { events } = await readHookEventsSince({ workDir: session.workDir, provider: 'claude', sessionId: session.id });
-    const prompt = events.findLast((event) => event.eventName === 'UserPromptSubmit')?.prompt;
-    if (prompt) await post('input', { text: prompt, enter: true, source: 'agent_bus' });
     for (const thread of rooms) {
       await app.agentBusLifecycle.send({ threadId: thread.id, from: { kind: 'claude', sessionId: session.id }, deliveryMode: 'enqueue',
         idempotencyKey: `fable-fallback:${key}`,

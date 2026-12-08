@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readHookEventsSince, recordHookPayload, registerHookSessionRegistry } from '../modules/agent/hook-events.mjs';
@@ -133,7 +133,8 @@ test('a Fable session stopped by a limit or an unavailable model restarts on Opu
   // Claude Code's text when the requested model cannot be used.
   const unavailable = { hook_event_name: 'StopFailure', error: 'invalid_request',
     last_assistant_message: "There's an issue with the selected model (claude-fable-5-2). It may not exist or you may not have access to it." };
-  const stops = { 'fable-limit': CLAUDE_LIMIT, 'fable-gone': unavailable, 'opus-limit': CLAUDE_LIMIT };
+  // A stop from days ago and a session that has ended are left alone.
+  const stops = { 'fable-limit': CLAUDE_LIMIT, 'fable-gone': unavailable, 'opus-limit': CLAUDE_LIMIT, 'fable-old': CLAUDE_LIMIT, 'fable-ended': CLAUDE_LIMIT };
   const room = await h.store.createThread({ title: 'Review', createdBy: { kind: 'codex', sessionId: 'codex-1' },
     participants: Object.keys(stops).map((sessionId) => ({ kind: 'claude', sessionId })) });
   for (const [id, stop] of Object.entries(stops)) {
@@ -142,16 +143,22 @@ test('a Fable session stopped by a limit or an unavailable model restarts on Opu
     await recordHookPayload({ session_id: `cli-${id}`, cwd: h.stateDir, hook_event_name: 'UserPromptSubmit', prompt: `Review for ${id}` }, options);
     await recordHookPayload({ session_id: `cli-${id}`, cwd: h.stateDir, ...stop }, options);
   }
+  const days = (n) => Date.now() - n * 86_400_000;
+  const { statePath } = await readHookDerivedState({ workDir: h.stateDir, provider: 'claude', sessionId: 'fable-old' });
+  const state = JSON.parse(await readFile(statePath, 'utf8'));
+  await writeFile(statePath, JSON.stringify({ ...state, hook: { ...state.hook, last_hook_event_at: days(3) } }));
+  sessions.claude.get('fable-ended').endedAt = days(2);
   const fallbacks = (id) => h.store.listMessages().filter((message) => message.from.sessionId === id && message.body.includes('fell back'));
   assert.ok(await settle(() => fallbacks('fable-limit').length && fallbacks('fable-gone').length && notices('opus-limit').length));
   await delay(200);
   assert.deepEqual(restarts.sort(), [['fable-gone', 'claude-opus-5-5'], ['fable-limit', 'claude-opus-5-5']]);
   assert.ok(['fable-limit', 'fable-gone'].every((id) => h.injected.claude.includes(`Review for ${id}`)));
   assert.equal(h.injected.claude.includes('Review for opus-limit'), false);
-  assert.equal(fallbacks('fable-limit').length, 1);
   assert.equal(fallbacks('fable-limit')[0].threadId, room.id);
   assert.match(fallbacks('fable-limit')[0].body, /^Cadre: claude:fable-limit fell back from claude-fable-5-2 to claude-opus-5-5: Provider limit: You've hit your limit/);
   assert.match(fallbacks('fable-gone')[0].body, /fell back from claude-fable-5-2 to claude-opus-5-5: There's an issue with the selected model/);
-  assert.deepEqual([notices('fable-limit').length, notices('fable-gone').length, fallbacks('opus-limit').length], [0, 0, 0]);
+  assert.deepEqual(['fable-limit', 'fable-gone', 'opus-limit', 'fable-old', 'fable-ended'].map((id) => fallbacks(id).length), [1, 1, 0, 0, 0]);
+  assert.equal(['old', 'ended'].some((id) => h.injected.claude.includes(`Review for fable-${id}`)), false);
+  assert.deepEqual([notices('fable-limit').length, notices('fable-gone').length], [0, 0]);
   assert.equal(notices('opus-limit').length, 1);
 });
