@@ -910,12 +910,13 @@ function buildSkillsUpstreamLauncher({
     const deferredCount = Math.max(0, groups.length - selected.length);
     const pending = groups.slice(maxFanout);
     const create = createWorktree || defaultCreateSkillsUpstreamWorktree;
-    let first = null;
+    const sessions = [];
     for (let i = 0; i < selected.length; i += 1) {
       const group = selected[i];
       let workDir = input.workDir;
+      let worktree;
       try {
-        const worktree = await create({
+        worktree = await create({
           repoPath: input.workDir,
           baseDir: worktreeBaseDir,
           displayName: skillsUpstreamDisplayName(group),
@@ -939,12 +940,16 @@ function buildSkillsUpstreamLauncher({
         displayName: `skill-sync ${group.locals.join('+')}`,
         parentThreadId: input.parentThreadId || null,
       });
-      if (!first) first = session;
+      sessions.push({
+        session,
+        ...(workDir !== input.workDir ? { worktreePath: workDir, repoPath: input.workDir, branch: normalizeText(worktree?.branch) } : {}),
+      });
     }
     // Upstreams with undispatched groups stay pending: the gate relaunches for them a day later.
     const pendingUpstreamRepos = [...new Set(pending.map((group) => group.repo))];
     return {
-      ...(first || { id: null }),
+      ...(sessions[0]?.session || { id: null }),
+      sessions,
       metadata: { pendingUpstreamRepos },
       ...(pendingUpstreamRepos.length > 0 ? { nextRunAtEpochMs: (typeof now === 'function' ? now() : Date.now()) + DAY_MS } : {}),
     };
@@ -1340,6 +1345,8 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
     store,
     sessionLauncher,
     lookupSessionState: opts.lookupSessionState,
+    closeSession: opts.closeSession,
+    removeWorktree: opts.removeWorktree || removeAgentSessionWorktree,
     shouldLaunchTask: opts.shouldLaunchTask || buildShouldLaunchDispatcher({
       rootConfig,
       gitRunner: opts.gitRunner,
@@ -1357,6 +1364,8 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
     sessionLauncher,
     lookupSessionState: opts.lookupSessionState,
     shouldLaunchTask: stepDeps.shouldLaunchTask,
+    closeSession: stepDeps.closeSession,
+    removeWorktree: stepDeps.removeWorktree,
     now,
     logger: opts.log || app.log,
   });

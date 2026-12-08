@@ -322,10 +322,15 @@ export async function stepDue(nowMs = Date.now(), {
   sessionLauncher,
   lookupSessionState,
   shouldLaunchTask,
+  closeSession,
+  removeWorktree,
   idleSessionGraceMs = DEFAULT_IDLE_SESSION_GRACE_MS,
   maxConsecutiveSkips = DEFAULT_MAX_CONSECUTIVE_SKIPS,
   logger = null,
 } = {}) {
+  if (typeof closeSession === 'function') {
+    await closeFinishedSessions(await store.list(), { store, lookupSessionState, closeSession, removeWorktree, nowMs, idleSessionGraceMs, logger });
+  }
   const tasks = [];
   const summary = {
     checked: 0,
@@ -517,6 +522,9 @@ export async function stepDue(nowMs = Date.now(), {
       tasks.push(await recordLauncherSkip({ store, task, session, claimMetadata, nowMs }));
       continue;
     }
+    if (task.type === 'spawn' && typeof closeSession === 'function') {
+      claimMetadata.openSessions = [...(claimMetadata.openSessions || []), ...launchedSessions(session)];
+    }
     const status = task.maxIterations > 0 && nextIteration >= task.maxIterations
       ? 'completed'
       : 'active';
@@ -524,7 +532,7 @@ export async function stepDue(nowMs = Date.now(), {
       currentIteration: nextIteration,
       lastSessionId: task.type === 'inject'
         ? task.targetSession.sessionId
-        : normalizeText(session?.id || session?.sessionId || session?.participants?.[0]?.session_id) || null,
+        : launchedSessionId(session) || null,
       lastSpawnAtEpochMs: nowMs,
       consecutiveSkips: 0,
       nextRunAtEpochMs: Number(session?.nextRunAtEpochMs || 0) || advanceNextRunAt(task, nowMs),
@@ -555,6 +563,8 @@ export class SchedulerLoop {
     sessionLauncher,
     lookupSessionState,
     shouldLaunchTask,
+    closeSession,
+    removeWorktree,
     now = () => Date.now(),
     logger = null,
   } = {}) {
@@ -563,6 +573,8 @@ export class SchedulerLoop {
     this.sessionLauncher = sessionLauncher;
     this.lookupSessionState = lookupSessionState;
     this.shouldLaunchTask = shouldLaunchTask;
+    this.closeSession = closeSession;
+    this.removeWorktree = removeWorktree;
     this.idleSessionGraceMs = resolveIdleSessionGraceMs(config);
     this.maxConsecutiveSkips = resolveMaxConsecutiveSkips(config);
     this.now = now;
@@ -591,6 +603,8 @@ export class SchedulerLoop {
         sessionLauncher: this.sessionLauncher,
         lookupSessionState: this.lookupSessionState,
         shouldLaunchTask: this.shouldLaunchTask,
+        closeSession: this.closeSession,
+        removeWorktree: this.removeWorktree,
         idleSessionGraceMs: this.idleSessionGraceMs,
         maxConsecutiveSkips: this.maxConsecutiveSkips,
         logger: this.logger,
@@ -708,6 +722,50 @@ function applyLauncherSessionMetadata(claimMetadata, session) {
     Object.assign(claimMetadata, stripReservedCoordinatorMetadata(normalizeMetadata(session.metadata)));
   }
   delete claimMetadata.runClaim;
+}
+
+function launchedSessionId(session) {
+  return normalizeText(session?.id || session?.sessionId || session?.participants?.[0]?.session_id);
+}
+
+// A launcher that fans out returns sessions: [{ session, worktreePath, repoPath, branch }].
+function launchedSessions(result) {
+  return (Array.isArray(result?.sessions) ? result.sessions : [{ session: result }]).flatMap(({ session, ...worktree }) => {
+    const id = launchedSessionId(session);
+    return id ? [{ id, kind: normalizeText(session?.participants?.[0]?.kind || session?.kind), ...worktree }] : [];
+  });
+}
+
+// A scheduled run is one-shot: once its session finishes (idle past the spawn grace, or ended), end it and
+// remove its worktree, keeping unpushed work. Sessions still working, blocked on a prompt, or kept by
+// closeSession (an open human queue item) stay open until a later tick.
+async function closeFinishedSessions(all, { store, lookupSessionState, closeSession, removeWorktree, nowMs, idleSessionGraceMs, logger }) {
+  for (const task of all) {
+    const open = task.type === 'spawn' && Array.isArray(task.metadata?.openSessions) ? task.metadata.openSessions : [];
+    const kept = [];
+    for (const entry of open) {
+      try {
+        const state = typeof lookupSessionState === 'function' ? await lookupSessionState(entry.id, entry.kind) : { state: 'unknown' };
+        const finished = !sessionBlocksNextRun(state, { nowMs, idleSessionGraceMs, task })
+          && !state?.capabilities?.needsAttention
+          && await closeSession(entry);
+        if (!finished) {
+          kept.push(entry);
+          continue;
+        }
+        if (entry.worktreePath) {
+          const removed = await removeWorktree({ repoPath: entry.repoPath, worktreePath: entry.worktreePath, branch: entry.branch, keepUnpushed: true });
+          if (removed?.kept) logger?.warn?.({ taskId: task.id, path: entry.worktreePath, reason: removed.reason }, 'Scheduled agent worktree kept');
+        }
+      } catch (error) {
+        kept.push(entry);
+        logger?.warn?.({ taskId: task.id, sessionId: entry.id, err: error?.message }, 'Scheduled agent session close failed');
+      }
+    }
+    if (kept.length !== open.length) {
+      await store.update(task.id, { metadata: { ...task.metadata, openSessions: kept }, updatedAt: nowMs });
+    }
+  }
 }
 
 function isLauncherSkip(session) {

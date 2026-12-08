@@ -214,6 +214,7 @@ await app.register(scheduledAgentsPlugin, {
   rootConfig: config,
   sessionLauncher: launchScheduledAgentSession,
   lookupSessionState: lookupScheduledAgentSessionState,
+  closeSession: closeScheduledAgentSession,
   listLedger: () => githubAgentRepoStore.listLedger(1000),
 });
 
@@ -355,6 +356,14 @@ async function launchScheduledAgentSession({
 
 function lookupScheduledAgentSessionState(sessionId, targetKind = '') {
   return lookupSessionStateVia(internalRequest, sessionId, targetKind);
+}
+
+// A finished scheduled run ends through the terminate tool; one waiting on a human queue item stays open.
+async function closeScheduledAgentSession({ id }) {
+  const queue = await internalRequest('/api/command-center/work-queue?status=open');
+  if ((queue?.items || []).some((item) => item.sessionId === id)) return false;
+  const result = await getInProcessMonitorMcpServer().handleToolCall('monitor_terminate_session', { session_id: id });
+  return ['terminated', 'already_gone', 'not_found'].includes(result?.status);
 }
 
 const telegramBusThreads = new BusThreadIndex();
