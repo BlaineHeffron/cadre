@@ -137,16 +137,17 @@ test('a Fable session stopped by a limit or an unavailable model restarts on Opu
   const stops = { 'fable-limit': CLAUDE_LIMIT, 'fable-gone': unavailable, 'opus-limit': CLAUDE_LIMIT, 'fable-old': CLAUDE_LIMIT, 'fable-ended': CLAUDE_LIMIT };
   const room = await h.store.createThread({ title: 'Review', createdBy: { kind: 'codex', sessionId: 'codex-1' },
     participants: Object.keys(stops).map((sessionId) => ({ kind: 'claude', sessionId })) });
+  // Each session is in its final state (stop recorded, aged or ended) before the observer can see it.
+  const days = (n) => Date.now() - n * 86_400_000;
   for (const [id, stop] of Object.entries(stops)) {
-    add('claude', id, {}, id.startsWith('fable') ? 'claude-fable-5-2' : 'claude-opus-5-5');
     const options = { provider: 'claude', duenoSessionId: id, workDir: h.stateDir };
     await recordHookPayload({ session_id: `cli-${id}`, cwd: h.stateDir, hook_event_name: 'UserPromptSubmit', prompt: `Review for ${id}` }, options);
     await recordHookPayload({ session_id: `cli-${id}`, cwd: h.stateDir, ...stop }, options);
   }
-  const days = (n) => Date.now() - n * 86_400_000;
   const { statePath } = await readHookDerivedState({ workDir: h.stateDir, provider: 'claude', sessionId: 'fable-old' });
   const state = JSON.parse(await readFile(statePath, 'utf8'));
   await writeFile(statePath, JSON.stringify({ ...state, hook: { ...state.hook, last_hook_event_at: days(3) } }));
+  for (const id of Object.keys(stops)) add('claude', id, {}, id.startsWith('fable') ? 'claude-fable-5-2' : 'claude-opus-5-5');
   sessions.claude.get('fable-ended').endedAt = days(2);
   const fallbacks = (id) => h.store.listMessages().filter((message) => message.from.sessionId === id && message.body.includes('fell back'));
   assert.ok(await settle(() => fallbacks('fable-limit').length && fallbacks('fable-gone').length && notices('opus-limit').length));
