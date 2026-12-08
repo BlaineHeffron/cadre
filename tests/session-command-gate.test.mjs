@@ -1080,7 +1080,12 @@ describe('Claude MCP reconnect through the command gate and tmux input', () => {
   const history = 'Claude Code v2.1.296\n❯ earlier prompt quoting ✘ dueno and /mcp\nPrevious response about the Dueno MCP Server, Manage MCP servers and Tools for bevy_brp\nReconnected to dueno.\n';
   const prompt = (draft = '') => `${history}────────────────────\n❯ ${draft}\n────────────────────\n  ⏵⏵ bypass permissions on`;
   const rule = '  ──────────────────────────────';
-  function reconnectPane({ healthy = false, connecting = false, absent = false, unexpected = '', draft = '', lag = 0 } = {}) {
+  // Trimmed from a real Claude Code 2.1.340 /mcp capture (tmux capture-pane -p); the layout is the same since at least 2.1.336.
+  const current = {
+    list: (mark, icon) => `${history}❯ /mcp\n\n${rule}\n  MCP servers\n  3 servers\n\n    claude.ai\n  ${mark(0)} ✔ claude.ai Gmail             31 tools\n\n    Project MCPs (/home/blaine/projects/cadre/.mcp.json)\n  ${mark(1)} ${icon} dueno                       43 tools\n\n    Plugin MCPs (/plugin to manage)\n  ${mark(2)} ✔ bevy_brp                    40 tools\n\n  Learn more: https://code.claude.com/docs/en/mcp\n\n  ↑/↓ to navigate · Enter to view · Esc to close`,
+    detail: (mark, note = '') => `${history}❯ /mcp\n\n${rule}\n  dueno\n  MCP server\n\n  Status:           ✔ connected\n  Auth:             ◯ not signed in\n  URL:              http://127.0.0.1:8765/mcp\n  Capabilities:     43 tools · 1 prompt\n\n${['View tools', 'Authenticate', 'Reconnect', 'Disable in this project', 'Back'].map((action, index) => `  ${mark(index)} ${action}`).join('\n')}\n${note}\n  ↑/↓ to navigate · Enter to select · Esc to go back`,
+  };
+  function reconnectPane({ healthy = false, connecting = false, absent = false, unexpected = '', draft = '', lag = 0, layout = '' } = {}) {
     let pane = prompt(draft);
     let visible = pane;
     let stale = 0;
@@ -1091,10 +1096,10 @@ describe('Claude MCP reconnect through the command gate and tmux input', () => {
     const keys = [];
     const calls = [];
     // Claude's MCP screens draw ──── rules that look like composer separators.
-    const list = () => `${history}❯ /mcp\n  Manage MCP servers\n${rule}\n  3 servers\n  Built-in MCPs (always available)\n  ${selected === 0 ? '❯' : ' '} ✔ other\n  ${selected === 1 ? '❯' : ' '} ${healthy ? '✔' : connecting ? '…' : '✘'} ${absent ? 'another-server' : 'dueno'}\n  ${selected === 2 ? '❯' : ' '} ✔ bevy_brp\n${rule}\n ↑/↓ to navigate · Enter to confirm · Esc to cancel`;
+    const list = () => layout ? current.list((row) => selected === row ? '❯' : ' ', healthy ? '✔' : connecting ? '…' : '✘') : `${history}❯ /mcp\n  Manage MCP servers\n${rule}\n  3 servers\n  Built-in MCPs (always available)\n  ${selected === 0 ? '❯' : ' '} ✔ other\n  ${selected === 1 ? '❯' : ' '} ${healthy ? '✔' : connecting ? '…' : '✘'} ${absent ? 'another-server' : 'dueno'}\n  ${selected === 2 ? '❯' : ' '} ✔ bevy_brp\n${rule}\n ↑/↓ to navigate · Enter to confirm · Esc to cancel`;
     // Real Claude 2.1.296 detail menus: a connected server offers Clear authentication before Reconnect.
-    const actions = healthy ? ['View tools', 'Clear authentication', 'Reconnect', 'Disable'] : ['Authenticate', 'Reconnect', 'Disable'];
-    const detail = () => `${history}❯ /mcp\n  Dueno MCP Server\n${rule}\n  Status: ${healthy ? '✔ connected' : '✘ failed'}\n${actions.map((action, index) => `  ${detailSelected === index ? '❯' : ' '} ${index + 1}. ${action}`).join('\n')}\n${rule}\n ↑/↓ to navigate · Enter to select · Esc to back`;
+    const actions = layout ? ['View tools', 'Authenticate', 'Reconnect', 'Disable in this project', 'Back'] : healthy ? ['View tools', 'Clear authentication', 'Reconnect', 'Disable'] : ['Authenticate', 'Reconnect', 'Disable'];
+    const detail = () => layout ? current.detail((row) => detailSelected === row ? '❯' : ' ') : `${history}❯ /mcp\n  Dueno MCP Server\n${rule}\n  Status: ${healthy ? '✔ connected' : '✘ failed'}\n${actions.map((action, index) => `  ${detailSelected === index ? '❯' : ' '} ${index + 1}. ${action}`).join('\n')}\n${rule}\n ↑/↓ to navigate · Enter to select · Esc to back`;
     const screens = {
       prompt: () => prompt(),
       list,
@@ -1137,6 +1142,7 @@ describe('Claude MCP reconnect through the command gate and tmux input', () => {
         else if (key === 'Enter' && stage === 'detail') {
           assert.equal(actions[detailSelected], 'Reconnect', 'never View tools, authentication or Disable');
           if (unexpected === 'confirmation') pane = detail();
+          else if (layout && unexpected === 'failure') pane = current.detail((row) => detailSelected === row ? '❯' : ' ', '\n  ✘ Couldn\'t reconnect to dueno\n');
           else if (unexpected === 'tools') show('tool');
           else {
             stage = 'prompt';
@@ -1186,6 +1192,24 @@ describe('Claude MCP reconnect through the command gate and tmux input', () => {
     assert.equal(result.ok, true);
     assert.deepEqual(fake.keys, ['Enter', 'Down', 'Enter', 'Down', 'Down', 'Enter']);
     assert.equal(fake.pane().endsWith(prompt()), true);
+  });
+
+  it('reconnects through the current Claude Code /mcp dialog (2.1.336+)', async () => {
+    const test = harness();
+    const fake = reconnectPane({ healthy: true, layout: '2.1.340' });
+    test.setExecute(fake.executor);
+    const result = await test.gate.enqueue(test.sessionId, { operation: 'mcp_reconnect' });
+    assert.equal(result.ok, true);
+    assert.deepEqual(fake.keys, ['Enter', 'Down', 'Enter', 'Down', 'Down', 'Enter']);
+    assert.ok(fake.pane().endsWith(`Reconnected to dueno.\n${prompt()}`));
+  });
+
+  it('reports a reconnect failure shown on the current detail screen and closes the dialog', async () => {
+    const test = harness();
+    const fake = reconnectPane({ healthy: true, layout: '2.1.340', unexpected: 'failure' });
+    test.setExecute(fake.executor);
+    await assert.rejects(test.gate.enqueue(test.sessionId, { operation: 'mcp_reconnect' }), /Failed to reconnect to dueno/);
+    assert.equal(fake.pane(), prompt());
   });
 
   it('keeps a connecting dueno pending', async () => {
