@@ -745,16 +745,16 @@ export async function closeSessionVia(request, terminate, { id } = {}) {
   return (await terminate(id))?.status || 'failed';
 }
 
-// Terminating kills work, so unlike the launch check this trusts only a transcript-idle read (as
-// sessions/auto-close.mjs does), held for the dwell, with no prompt or attention pending.
-function transcriptIdle(state) {
+// Terminating kills work, so unlike the launch check this trusts only a recorded idle fact: a transcript
+// terminal record (as sessions/auto-close.mjs does) or the structured runtime's protocol, never hook or pane.
+function recordedIdle(state) {
   return normalizeText(state?.execution) === 'idle'
-    && normalizeText(state?.executionSource) === 'transcript'
+    && ['transcript', 'protocol'].includes(normalizeText(state?.executionSource))
     && ['', 'none', 'free_text'].includes(normalizeText(state?.interaction?.kind))
     && !state?.capabilities?.needsAttention;
 }
 
-// A scheduled run is one-shot: once its session has ended or stayed transcript-idle for the dwell, end it
+// A scheduled run is one-shot: once its session has ended or stayed recorded-idle for the dwell, end it
 // and remove its worktree, keeping unpushed work. Working, blocked and queue-held sessions stay open.
 async function closeFinishedSessions(all, { store, lookupSessionState, closeSession, removeWorktree, nowMs, idleSessionGraceMs, logger }) {
   for (const task of all) {
@@ -764,7 +764,7 @@ async function closeFinishedSessions(all, { store, lookupSessionState, closeSess
       try {
         const state = typeof lookupSessionState === 'function' ? await lookupSessionState(entry.id, entry.kind) : { state: 'unknown' };
         const ended = isTerminalSessionState(state);
-        const idle = !ended && transcriptIdle(state);
+        const idle = !ended && recordedIdle(state);
         if (!ended && !idle) {
           if (entry.idleSince) changes.set(entry.id, { ...entry, idleSince: 0 });
           continue;

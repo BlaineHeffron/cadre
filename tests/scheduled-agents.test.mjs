@@ -528,9 +528,9 @@ describe('scheduled agents', () => {
     assert.equal(launches.length, 1);
   });
 
-  it('ends a scheduled run once transcript-idle for the dwell and keeps working, blocked, hook-idle, held, failed and room runs open', async () => {
+  it('ends a scheduled run once transcript- or protocol-idle for the dwell and keeps working, blocked, hook-idle, held, failed and room runs open', async () => {
     const store = memoryStore({ now: () => 1000 });
-    const runs = ['done', 'working', 'blocked', 'hookidle', 'held', 'failed', 'refused', 'room'];
+    const runs = ['done', 'protocol', 'working', 'blocked', 'hookidle', 'held', 'failed', 'refused', 'room'];
     for (const id of runs) {
       await store.register(baseTask({ id: `sched_${id}`, intervalSeconds: 3600, nextRunAtEpochMs: 1000, ...(id === 'room' ? { parentThreadId: 'thr_1' } : {}) }));
     }
@@ -539,8 +539,9 @@ describe('scheduled agents', () => {
       sess_working: { ...idle, status: 'working', execution: 'working' },
       sess_blocked: { ...idle, status: 'blocked', interaction: { kind: 'permission' }, capabilities: { needsAttention: true } },
       sess_hookidle: { ...idle, executionSource: 'hook' },
+      sess_protocol: { ...idle, executionSource: 'protocol' },
     };
-    const terminate = { sess_held: 'held', sess_failed: 'failed', sess_refused: 'refused', sess_done: 'terminated' };
+    const terminate = { sess_held: 'held', sess_failed: 'failed', sess_refused: 'refused', sess_done: 'terminated', sess_protocol: 'terminated' };
     const lookups = [];
     const closed = [];
     const warnings = [];
@@ -564,9 +565,10 @@ describe('scheduled agents', () => {
     assert.deepEqual(closed, [], 'idle is held for the dwell before closing');
 
     await stepDue(70_000, deps);
-    assert.deepEqual(closed.sort(), ['sess_done', 'sess_failed', 'sess_held', 'sess_refused']);
+    assert.deepEqual(closed.sort(), ['sess_done', 'sess_failed', 'sess_held', 'sess_protocol', 'sess_refused']);
     assert.ok(lookups.every(([, kind]) => kind === 'claude'));
     assert.deepEqual(await open('done'), []);
+    assert.deepEqual(await open('protocol'), [], 'a structured run idle by protocol is closed');
     assert.deepEqual(await open('refused'), [], 'a refused close is not retried');
     for (const id of ['working', 'blocked', 'hookidle', 'held', 'failed']) assert.deepEqual(await open(id), [`sess_${id}`]);
     assert.ok(warnings.includes('Scheduled agent session close failed'));
