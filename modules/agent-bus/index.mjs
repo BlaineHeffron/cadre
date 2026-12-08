@@ -76,6 +76,7 @@ export async function agentBusPlugin(app, { wsManager, productionControls = getP
     return reply.code(err.statusCode).send({ error: err.message, ...(err.code ? { code: err.code } : {}) });
   });
   store.setLogger?.(app.log);
+  store.onThreadClosed = (thread) => app.agentBusLifecycle.onRoomClosed?.(thread);
   const adapters = createAgentAdapters();
   const deliveryInFlight = new Set();
   const sessionDeliveryInFlight = new Set();

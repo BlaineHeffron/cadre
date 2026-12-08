@@ -22,6 +22,7 @@ import { getPiProviderHealth, piSessionsPlugin } from './modules/sessions/pi-ses
 import { agySessionsPlugin } from './modules/sessions/agy-sessions.mjs';
 import { deepseekSessionsPlugin, getDeepSeekProviderHealth } from './modules/sessions/deepseek-sessions.mjs';
 import { agentInterfacePlugin } from './modules/agent/interface.mjs';
+import { onAgentSessionDeleted } from './modules/agent/session-delete-events.mjs';
 import { agentBusPlugin } from './modules/agent-bus/index.mjs';
 import { getOpsMetricsRegistry, opsLogMethod, opsObservabilityPlugin } from './modules/ops/observability.mjs';
 import { commandCenterAIPlugin, onHumanQueueChange } from './modules/integrations/command-center-ai.mjs';
@@ -673,6 +674,10 @@ function startTelegramBridge() {
   app.log.info('Telegram bridge started in-process');
   return true;
 }
+
+// Closed rooms and deleted sessions say so in their Telegram topic while the bridge runs.
+app.agentBusLifecycle.onRoomClosed = (thread) => void telegramBridge?.noticeTopicEnded(`thread:${thread.id}`);
+onAgentSessionDeleted(({ sessionId }) => void telegramBridge?.noticeTopicEnded(`session:${sessionId}`));
 
 function stopTelegramBridge() {
   if (!telegramBridge) return false;

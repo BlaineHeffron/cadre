@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { defaultSendSessionInput, TelegramBridgeLoop } from '../modules/telegram/bridge-loop.mjs';
 import { TelegramSender } from '../modules/telegram/sender.mjs';
+import { AgentBusStore } from '../modules/agent-bus/store.mjs';
 
 async function withTempState(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'dueno-telegram-bridge-'));
@@ -806,6 +807,50 @@ describe('telegram bridge inbound loop', () => {
       assert.equal(loop.status().ignoredUpdateCount, 1);
       assert.equal(loop.status().lastIgnoredUpdate.reason, 'unresolved_session');
       assert.equal(loop.status().lastIgnoredUpdate.threadId, 302);
+    });
+  });
+
+  it('tells the sender when a message targets an ended session topic', async () => {
+    await withTempState(async (stateDir) => {
+      await writeFile(join(stateDir, 'topics.json'), JSON.stringify({
+        'session:gone-session': { thread_id: 303, scope_type: 'session', session_id: 'gone-session', backend: 'codex' },
+      }));
+      const inputs = [];
+      const fetchCalls = [];
+      const loop = buildLoop({ stateDir, inputs, fetchCalls });
+
+      assert.equal(await loop.handleUpdate({
+        update_id: 25,
+        message: { message_id: 910, chat: { id: -100123 }, message_thread_id: 303, text: 'still there?' },
+      }), false);
+      assert.equal(inputs.length, 0);
+      assert.equal(loop.status().lastIgnoredUpdate.reason, 'unresolved_session');
+      assert.deepEqual(fetchCalls.map((call) => [call.body.message_thread_id, call.body.text]),
+        [[303, 'Not delivered: this session has ended.']]);
+    });
+  });
+
+  it('posts an ended notice to a room topic when the room closes', async () => {
+    await withTempState(async (stateDir) => {
+      const fetchCalls = [];
+      const loop = buildLoop({ stateDir, inputs: [], fetchCalls });
+      const store = new AgentBusStore({ stateDir: join(stateDir, 'bus') });
+      await store.init();
+      try {
+        const room = await store.createThread({ title: 'Room', participants: [{ kind: 'user', sessionId: 'operator' }] });
+        await writeFile(join(stateDir, 'topics.json'), JSON.stringify({
+          [`thread:${room.id}`]: { thread_id: 304, scope_type: 'thread', scope_id: room.id, session_id: 'session-123456' },
+        }));
+        const notices = [];
+        store.onThreadClosed = (thread) => notices.push(loop.noticeTopicEnded(`thread:${thread.id}`));
+        await store.closeThread(room.id, 'done');
+        await store.closeThread(room.id, 'again');
+        await Promise.all(notices);
+      } finally {
+        await store.close();
+      }
+      assert.deepEqual(fetchCalls.map((call) => [call.body.message_thread_id, call.body.text]),
+        [[304, 'This room has ended.']]);
     });
   });
 
