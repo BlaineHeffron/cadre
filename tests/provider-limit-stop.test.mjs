@@ -22,8 +22,8 @@ const CLAUDE_LIMIT = { hook_event_name: 'StopFailure', error: 'rate_limit', last
 const settle = async (done) => { for (let i = 0; i < 200 && !done(); i++) await delay(20); return done(); };
 const logEvent = resolve('scripts/agent-hooks/log-event.mjs');
 
-async function setup(t) {
-  const h = await createAgentBusHarness({ pollMs: 20 });
+async function setup(t, beforeReady) {
+  const h = await createAgentBusHarness({ pollMs: 20, beforeReady });
   await mkdir(join(h.stateDir, '.git'), { recursive: true });
   const sessions = { agy: new Map(), claude: new Map() };
   const unregister = Object.entries(sessions).map(([kind, map]) => registerHookSessionRegistry(kind, () => map));
@@ -36,9 +36,9 @@ async function setup(t) {
     child.stdin.end(JSON.stringify({ conversationId: `conv-${sessionId}`, transcriptPath, cwd: h.stateDir, modelName: 'gemini-4-neon-high',
       hookEventName: 'Stop', lastUserInput: 'room message', fullyIdle: true, ...payload }));
   });
-  const add = (kind, id, metadata = {}) => { h.sessionCatalog[kind].add(id); sessions[kind].set(id, { workDir: h.stateDir, metadata }); };
+  const add = (kind, id, metadata = {}, model = '') => { h.sessionCatalog[kind].add(id); sessions[kind].set(id, { workDir: h.stateDir, metadata, model }); };
   const notices = (sessionId) => h.store.listMessages().filter((message) => message.from.sessionId === sessionId && message.metadata.providerLimit);
-  return { h, agy, add, notices, transcriptPath };
+  return { h, agy, add, notices, transcriptPath, sessions };
 }
 
 test('an agy quota stop reaches its room and owner once per block; ordinary and non-limit stops do not', async (t) => {
@@ -121,4 +121,37 @@ test('a Claude usage-limit StopFailure reaches its room, and a returnResults agy
   await agy('agy-child', { terminationReason: 'ERROR', error: AGY_QUOTA });
   assert.ok(await settle(() => h.store.listMessages().some((message) => message.metadata.dm && message.type === 'result'
     && message.from.sessionId === 'agy-child' && message.body.includes('Individual quota reached'))));
+});
+
+test('a Fable session stopped by a limit or an unavailable model restarts on Opus with its prompt and tells its room; Opus does not', async (t) => {
+  const restarts = [];
+  const { h, add, notices, sessions } = await setup(t, async (app) => app.post('/api/claude/sessions/:id/restart', async (req) => {
+    restarts.push([req.params.id, req.body.model]);
+    sessions.claude.get(req.params.id).model = req.body.model;
+    return { ok: true };
+  }));
+  // Claude Code's text when the requested model cannot be used.
+  const unavailable = { hook_event_name: 'StopFailure', error: 'invalid_request',
+    last_assistant_message: "There's an issue with the selected model (claude-fable-5-2). It may not exist or you may not have access to it." };
+  const stops = { 'fable-limit': CLAUDE_LIMIT, 'fable-gone': unavailable, 'opus-limit': CLAUDE_LIMIT };
+  const room = await h.store.createThread({ title: 'Review', createdBy: { kind: 'codex', sessionId: 'codex-1' },
+    participants: Object.keys(stops).map((sessionId) => ({ kind: 'claude', sessionId })) });
+  for (const [id, stop] of Object.entries(stops)) {
+    add('claude', id, {}, id.startsWith('fable') ? 'claude-fable-5-2' : 'claude-opus-5-5');
+    const options = { provider: 'claude', duenoSessionId: id, workDir: h.stateDir };
+    await recordHookPayload({ session_id: `cli-${id}`, cwd: h.stateDir, hook_event_name: 'UserPromptSubmit', prompt: `Review for ${id}` }, options);
+    await recordHookPayload({ session_id: `cli-${id}`, cwd: h.stateDir, ...stop }, options);
+  }
+  const fallbacks = (id) => h.store.listMessages().filter((message) => message.from.sessionId === id && message.body.includes('fell back'));
+  assert.ok(await settle(() => fallbacks('fable-limit').length && fallbacks('fable-gone').length && notices('opus-limit').length));
+  await delay(200);
+  assert.deepEqual(restarts.sort(), [['fable-gone', 'claude-opus-5-5'], ['fable-limit', 'claude-opus-5-5']]);
+  assert.ok(['fable-limit', 'fable-gone'].every((id) => h.injected.claude.includes(`Review for ${id}`)));
+  assert.equal(h.injected.claude.includes('Review for opus-limit'), false);
+  assert.equal(fallbacks('fable-limit').length, 1);
+  assert.equal(fallbacks('fable-limit')[0].threadId, room.id);
+  assert.match(fallbacks('fable-limit')[0].body, /^Cadre: claude:fable-limit fell back from claude-fable-5-2 to claude-opus-5-5: Provider limit: You've hit your limit/);
+  assert.match(fallbacks('fable-gone')[0].body, /fell back from claude-fable-5-2 to claude-opus-5-5: There's an issue with the selected model/);
+  assert.deepEqual([notices('fable-limit').length, notices('fable-gone').length, fallbacks('opus-limit').length], [0, 0, 0]);
+  assert.equal(notices('opus-limit').length, 1);
 });

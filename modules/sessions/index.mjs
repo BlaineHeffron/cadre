@@ -2859,6 +2859,8 @@ async function sessionsPlugin(app, {
         return reply.code(409).send({ error: result.error || result.reason, code: result.reason || 'termination_failed', residual: result.residual || [], stopped });
       }
       stopped = true;
+      // A model in the body relaunches the same conversation on that model (the Fable-to-Opus fallback).
+      if (req.body?.model) sessions.set(id, { ...sessions.get(id), model: String(req.body.model) });
       const resumed = await resumeSession(id, {
         loopRegistrationPolicy: operatorResumeLoopRegistrationPolicy(req.duenoAuth?.principal, sessions.get(id)?.metadata),
       });
