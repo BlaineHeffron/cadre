@@ -10,6 +10,7 @@ const DEFAULT_STATE_DIR = join(homedir(), '.claude/telegram');
 const DEFAULT_POLL_TIMEOUT_SEC = 5;
 const DEFAULT_ERROR_BACKOFF_MS = 2000;
 const MAX_UPDATE_ATTEMPTS = 3;
+const DEFAULT_UPDATE_TIMEOUT_MS = 60_000;
 const QUEUE_ROUTE = { key: 'queue:command', name: 'Command Queue', scopeType: 'queue', scopeId: 'command', sessionId: 'command-queue' };
 const BLOCKING_INTERACTION_KINDS = new Set([
   'permission', 'confirmation', 'selection', 'trust', 'guardrail', 'update', 'unknown_blocking',
@@ -164,6 +165,7 @@ export class TelegramBridgeLoop {
     synthesizeSpeech: synthesizeSpeechImpl = synthesizeSpeech,
     pollTimeoutSec = DEFAULT_POLL_TIMEOUT_SEC,
     errorBackoffMs = DEFAULT_ERROR_BACKOFF_MS,
+    updateTimeoutMs = DEFAULT_UPDATE_TIMEOUT_MS,
     now = () => Date.now(),
     logger = console,
   } = {}) {
@@ -179,6 +181,7 @@ export class TelegramBridgeLoop {
     this.synthesizeSpeech = synthesizeSpeechImpl;
     this.pollTimeoutSec = pollTimeoutSec;
     this.errorBackoffMs = errorBackoffMs;
+    this.updateTimeoutMs = updateTimeoutMs;
     this.now = now;
     this.logger = logger;
     this.running = false;
@@ -314,7 +317,17 @@ export class TelegramBridgeLoop {
     for (const update of Array.isArray(updates) ? updates : []) {
       const updateId = Number(update.update_id);
       try {
-        await this.handleUpdate(update);
+        // Session input and discovery go through internal HTTP with no deadline; a hung step finishes
+        // in the background instead of stopping getUpdates. It is not retried, so it can land late and
+        // out of order, but Telegram does not redeliver it.
+        const handling = this.handleUpdate(update);
+        let timer;
+        const stalled = new Promise((resolve) => { timer = setTimeout(resolve, this.updateTimeoutMs, 'stalled'); });
+        if (await Promise.race([handling, stalled]).finally(() => clearTimeout(timer)) === 'stalled') {
+          this.logger?.warn?.(`telegram bridge update ${updateId} stalled after ${this.updateTimeoutMs}ms; continuing`);
+          this.ignoreUpdate(updateId, 'stalled');
+          handling.catch((error) => this.logger?.warn?.(`telegram bridge stalled update ${updateId} failed: ${error.message || error}`));
+        }
         this.updateFailures.delete(updateId);
       } catch (error) {
         const attempts = (this.updateFailures.get(updateId) || 0) + 1;
