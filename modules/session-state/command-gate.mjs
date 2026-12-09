@@ -1136,7 +1136,7 @@ export function createTmuxCommandExecutor({
       const menu = (pane, header) => {
         // Ignore MCP text in the transcript above the latest /mcp echo.
         const view = pane.slice([...pane.matchAll(/^\s*[❯>]\s*\/mcp\s*$/gm)].at(-1)?.index ?? 0);
-        const index = view.lastIndexOf(header);
+        const index = view.search(header);
         return index < 0 || !open(pane) ? '' : view.slice(index);
       };
       const screen = async (matches) => {
@@ -1158,7 +1158,8 @@ export function createTmuxCommandExecutor({
         for (let rows = distance(pane); rows !== 0; rows = distance(pane)) {
           if (Number.isNaN(rows)) throw new Error('Unrecognized MCP selection');
           await key(rows > 0 ? 'Down' : 'Up');
-          pane = await screen((content) => distance(content) === rows - Math.sign(rows));
+          // Group headings and blank rows sit between items, so one key can move several rows.
+          pane = await screen((content) => Math.abs(distance(content)) < Math.abs(rows));
         }
         return pane;
       };
@@ -1167,21 +1168,26 @@ export function createTmuxCommandExecutor({
       const draft = normalizedPaneText((composer(pane) || '').replace(/\x1b\[2m[^\x1b]*\x1b\[(?:0|22)m/g, ''));
       // Do not submit a user's draft or interrupt an active turn.
       if (/esc to interrupt/i.test(pane) || !/^[❯>]\s*$/.test(draft)) throw new Error('Claude composer is not empty and idle');
+      // Claude 2.1.336+ headers: "MCP servers" and "dueno\n  MCP server"; 2.1.296: "Manage MCP servers" and "Dueno MCP Server".
+      const servers = /MCP servers$/m;
+      const dueno = /^\s*dueno\s+MCP server$/im;
       try {
         await sendTmuxText(execFn, { target: tmuxTarget, text: '/mcp', delayMs, sleepFn, bufferPrefix, icrnlOff, warn });
-        const list = await screen((pane) => menu(pane, 'Manage MCP servers'));
+        const list = await screen((pane) => menu(pane, servers));
         // Reconnect a connected dueno too: a new build may add tools, and only a reconnect refetches tools/list.
-        if (!/[✔✘]\s+dueno(?:\s|$)/i.test(menu(list, 'Manage MCP servers'))) {
-          return { ok: true, pending: /^\s*[❯>]?\s*[^✔✘\s]\s+dueno(?:\s|$)/im.test(menu(list, 'Manage MCP servers')) };
+        if (!/[✔✘]\s+dueno(?:\s|$)/i.test(menu(list, servers))) {
+          return { ok: true, pending: /^\s*[❯>]?\s*[^✔✘\s]\s+dueno(?:\s|$)/im.test(menu(list, servers)) };
         }
-        await select(list, 'Manage MCP servers', /[✔✘]\s+dueno(?:\s|$)/i);
+        await select(list, servers, /[✔✘]\s+dueno(?:\s|$)/i);
         await key('Enter');
-        const detail = await screen((pane) => menu(pane, 'Dueno MCP Server'));
-        const before = await select(detail, 'Dueno MCP Server', /^\s*[❯>]?\s*\d+\.\s+Reconnect\s*$/i);
+        const detail = await screen((pane) => menu(pane, dueno));
+        const before = await select(detail, dueno, /^\s*[❯>]?\s*(?:\d+\.\s+)?Reconnect\s*$/i);
         const count = (content, phrase) => content.split(phrase).length;
+        // 2.1.296 prints "Failed to reconnect"; 2.1.336+ stays on the detail screen with "Couldn't reconnect".
+        const failed = /(?:Failed to|Couldn't) reconnect to dueno/;
         await key('Enter');
         await screen((content) => {
-          if (count(content, 'Failed to reconnect to dueno') > count(before, 'Failed to reconnect to dueno')) {
+          if (count(content, failed) > count(before, failed)) {
             throw new Error('Failed to reconnect to dueno');
           }
           return count(content, 'Reconnected to dueno.') > count(before, 'Reconnected to dueno.');
