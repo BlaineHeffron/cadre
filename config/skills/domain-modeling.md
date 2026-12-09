@@ -30,7 +30,7 @@ Actively build and sharpen the project's domain model as you design. This is the
 
 ## File structure
 
-Most repos have a single context:
+Most repos have a single [bounded context](https://martinfowler.com/bliki/BoundedContext.html), in the DDD sense:
 
 ```
 /
@@ -96,4 +96,4 @@ Only offer an ADR when all three conditions in "When to offer an ADR" below hold
 
 {{skill:adr-format}}
 
-<!-- upstream: mattpocock/skills@24fe0ef skills/engineering/domain-modeling/SKILL.md -->
+<!-- upstream: mattpocock/skills@9169c92 skills/engineering/domain-modeling/SKILL.md -->
