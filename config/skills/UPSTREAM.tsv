@@ -11,7 +11,7 @@ glossary-format	mattpocock/skills	skills/engineering/domain-modeling/GLOSSARY-FO
 debug-hard	mattpocock/skills	skills/engineering/diagnosing-bugs/SKILL.md	4ae2317
 design-it-twice	mattpocock/skills	skills/engineering/codebase-design/DESIGN-IT-TWICE.md	4ae2317
 domain-modeling	mattpocock/skills	skills/engineering/domain-modeling/SKILL.md	24fe0ef
-grilling	mattpocock/skills	skills/productivity/grilling/SKILL.md	4ae2317
+grilling	mattpocock/skills	skills/productivity/grilling/SKILL.md	9169c92
 hitl-loop	mattpocock/skills	skills/engineering/diagnosing-bugs/scripts/hitl-loop.template.sh	24fe0ef
 out-of-scope	mattpocock/skills	skills/engineering/triage/OUT-OF-SCOPE.md	24fe0ef
 skill-mechanics	mattpocock/skills	skills/productivity/writing-for-agents/SKILL-MECHANICS.md	24fe0ef	heavily adapted
