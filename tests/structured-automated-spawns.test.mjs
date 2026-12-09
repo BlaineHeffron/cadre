@@ -549,7 +549,7 @@ describe('structured automated spawns', () => {
         const stored = JSON.parse(readFileSync(join(root, 'state', 'claude_sessions.json'), 'utf8')).find((entry) => entry.id === id);
         const prompt = readFileSync(join(root, 'state', 'initial_prompts', `claude-${id}.txt`), 'utf8');
         if (args.returnResults) {
-          assert.match(prompt, /delegate it to a built-in subagent when available: Haiku \(model: "haiku"\) on Claude, GPT-6 Luna \(gpt-6-luna\) on Codex/);
+          assert.match(prompt, /Use your own subagents when they help, at your judgement\./);
           assert.match(prompt, /Reply only if this is new work\. Do not reply to delayed copies or courtesy acks\./);
         }
         outcomes.push([stored.metadata.spawnedBy, prompt.includes('final message of each turn')]);
