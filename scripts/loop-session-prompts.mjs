@@ -16,8 +16,9 @@ const DEFAULT_GIT_POLL_MS = 30 * 1000;
 
 const CODE_SHAPE_GUARDRAILS = [
   'Guardrails: never revert work you did not make.',
-  'Keep Rust files under about 800 LOC: put new code in a new submodule; grow service.rs, server_values.rs, server_tests.rs, service_tests.rs, or shell.rs only for narrow fixes.',
+  'Do not grow Rust files over 800 LOC: put new code in a new submodule, and expand service.rs, server_values.rs, server_tests.rs, service_tests.rs, or shell.rs only for narrow fixes.',
   'Add no production unwrap/expect/panic unless the invariant is documented and existing debt shrinks.',
+  'Cover durable, idempotent, and error paths in tests.',
   'Before completion, pass just fmt, just lint, just test, and just architecture, or report the exact blocker.',
 ].join(' ');
 
