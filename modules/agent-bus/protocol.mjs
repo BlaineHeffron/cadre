@@ -21,7 +21,7 @@ export function renderCollabOnboarding({ self, participants, threadId, title, bu
     merge === 'reviewer'
       ? 'Unless your task says otherwise: after approval and the project\'s gates pass, the reviewer merges the PR, then reports; do not delete the remote branch.'
       : 'Unless your task says otherwise: do not merge or delete the remote branch; the coordinator or operator merges.',
-    'Wait on background jobs by exact PID (`wait <pid>`, `kill -0 <pid>`) or your harness\'s background-task tool; wait on a long command with one call and a long timeout, not repeated sleeps; never find or kill processes by matching their full command line with `pgrep`/`pkill`, since that can hit other agents.',
+    'Other agents share this machine: wait on or stop your own jobs by exact PID (`wait <pid>`, `kill -0 <pid>`) or your harness\'s background-task tool, never by matching command lines with `pgrep`/`pkill`; wait on a long command with one call and a long timeout, not repeated sleeps.',
     'Use your own subagents when they help, at your judgement. Cadre sessions and rooms are for collaboration between agents or work the operator interacts with separately.',
     'To wait on a teammate, end your turn; Cadre delivers room messages when you are idle. Do not sleep or poll room_context for replies.',
     'Use the `dueno` MCP server for room communication; its tool descriptions cover rooms, DMs, paging and ownership.',
