@@ -56,8 +56,7 @@ test('settings uses labelled switches that reflect and change their state', { sk
   assert.equal(await page.getByRole('button', { name: 'Pair phone' }).evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(46, 108, 153)');
   assert.equal(await page.locator('.badge-success').first().evaluate((el) => getComputedStyle(el).color), 'rgb(108, 191, 112)');
   assert.equal(await page.locator('.switch:not(:checked)').first().evaluate(knob), 'rgb(214, 212, 206)');
-  await headroom.click();
-  await page.waitForResponse((response) => response.url().endsWith('/api/agent-provider-preferences'));
+  await Promise.all([page.waitForResponse((response) => response.url().endsWith('/api/agent-provider-preferences')), headroom.click()]);
   await page.locator('.setting-switch', { hasText: 'Headroom' }).locator('input:checked').waitFor();
   // Page titles share one style across pages.
   assert.equal(await page.locator('h1').first().evaluate((el) => getComputedStyle(el).fontSize), '18px');
