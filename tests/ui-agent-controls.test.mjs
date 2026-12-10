@@ -50,9 +50,9 @@ describe('agent terminal controls', () => {
     assert.match(controlBar, /state\?\.interaction\?\.options/);
     assert.doesNotMatch(controlBar, /needs_approval|needs_confirmation|waiting_for_input/);
     assert.match(agentDetail, /source:\s*'ui_dialog_answer'/);
-    assert.match(agentDetail, /expectedRevision:\s*sessionState\.value\.revision/);
-    assert.match(agentDetail, /expectedFingerprint:\s*sessionState\.value\.interaction\?\.fingerprint/);
-    assert.match(agentDetail, /expectedInteractionKind:\s*sessionState\.value\.interaction\?\.kind/);
+    assert.match(agentDetail, /expectedRevision:\s*state\.value\.sessionState\.revision/);
+    assert.match(agentDetail, /expectedFingerprint:\s*state\.value\.sessionState\.interaction\?\.fingerprint/);
+    assert.match(agentDetail, /expectedInteractionKind:\s*state\.value\.sessionState\.interaction\?\.kind/);
     assert.match(agentDetail, /api\.post\(`\$\{path\}\/keys`, \{ keys: text, \.\.\.guards \}\)/);
     assert.match(agentDetail, /source:\s*'ui'/);
     assert.match(agentDetail, /if \(!text\) \{[\s\S]*\/enter`/);
@@ -74,8 +74,8 @@ describe('agent terminal controls', () => {
     assert.match(agentDetail, /createImageBitmap\(file\)/);
     assert.match(agentDetail, /const maxDimension = 2048/);
     assert.match(agentDetail, /canvas\.toDataURL\('image\/jpeg', 0\.86\)/);
-    assert.match(agentDetail, /if \(imageSending\.value\) return/);
-    assert.match(agentDetail, /imageSending: imageSending\.value/);
+    assert.match(agentDetail, /if \(state\.value\.imageSending\) return/);
+    assert.match(agentDetail, /imageSending: imageSending,/);
     assert.match(controlBar, /disabled=\$\{imageSending/);
     assert.match(controlBar, /imageSending \? 'Sending…'/);
   });
@@ -134,7 +134,7 @@ describe('agent terminal controls', () => {
     const agentDetail = await readFile('public/pages/agent-session-detail.mjs', 'utf8');
 
     assert.match(controlBar, /control-row-attachment/);
-    assert.match(agentDetail, /imagePreviewUrl: imageDraft\.value\.imageDataUrl/);
+    assert.match(agentDetail, /imagePreviewUrl: imageDraft\.imageDataUrl/);
     assert.doesNotMatch(agentDetail, /session-image-preview/);
   });
 
