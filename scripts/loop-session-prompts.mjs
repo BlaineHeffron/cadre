@@ -15,13 +15,10 @@ const DEFAULT_CYCLES = 16;
 const DEFAULT_GIT_POLL_MS = 30 * 1000;
 
 const CODE_SHAPE_GUARDRAILS = [
-  'Guardrails: check git status before edits; never revert user work.',
-  'Before editing a Rust file over 800 LOC, prefer a new submodule or explain why a surgical edit must stay local.',
-  'Before editing, state touched-file budget: current LOC, projected LOC delta, edit location, split/no-split decision.',
-  'Do not grow existing oversized files; avoid expanding service.rs, server_values.rs, server_tests.rs, service_tests.rs, or shell.rs except for narrow fixes.',
-  'Do not add production unwrap/expect/panic unless the invariant is documented and existing debt is reduced.',
-  'Before commit/handoff, review giant-file growth, new unwrap/expect/panic, crate-boundary drift, durable/idempotent/error-path tests, and validation output.',
-  'Run required repo gates before completion: just fmt, just lint, just test, just architecture. If a gate fails, fix or report exact blocker.',
+  'Guardrails: never revert work you did not make.',
+  'Keep Rust files under about 800 LOC: put new code in a new submodule; grow service.rs, server_values.rs, server_tests.rs, service_tests.rs, or shell.rs only for narrow fixes.',
+  'Add no production unwrap/expect/panic unless the invariant is documented and existing debt shrinks.',
+  'Before completion, pass just fmt, just lint, just test, and just architecture, or report the exact blocker.',
 ].join(' ');
 
 const DEFAULT_MESSAGES = Object.freeze([

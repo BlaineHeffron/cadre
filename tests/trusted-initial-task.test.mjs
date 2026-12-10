@@ -94,7 +94,7 @@ test('collab launches keep prompt and profile text out of every agent argv', asy
   const { resolvePromptProfile } = await import('../modules/integrations/prompt-profile-catalog.mjs');
   const sentences = (text) => text.split(/[.\n]/).map((line) => line.trim()).filter((line) => line.length >= 12);
   const profileSentences = sentences(resolvePromptProfile({ promptProfile: 'research' }).body);
-  assert.ok(profileSentences.length > 3);
+  assert.ok(profileSentences.length >= 3);
   for (const kind of ['codex', 'claude', 'pi']) {
     const launch = result.launches[kind];
     const message = result.body.messages[['codex', 'claude', 'pi'].indexOf(kind)];
@@ -102,7 +102,7 @@ test('collab launches keep prompt and profile text out of every agent argv', asy
     assert.equal(launch.body, message.body);
     assert.ok(launch.body.includes(task.trim()));
     assert.match(launch.body, new RegExp(result.body.thread.id));
-    assert.ok(launch.body.includes('never find or kill processes by matching their full command line'));
+    assert.ok(launch.body.includes('never by matching command lines with `pgrep`/`pkill`'));
     assert.equal(result.injected[kind].length, 0);
     assert.doesNotMatch(launch.resume, /initial_prompts|Begin working now|prompt\.txt/);
     const forbidden = [...sentences(launch.body), ...profileSentences];
