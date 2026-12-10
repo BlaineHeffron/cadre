@@ -1,5 +1,6 @@
 import { h } from 'preact';
 import { useEffect, useMemo, useRef } from 'preact/hooks';
+import { computed } from '@preact/signals';
 import { route } from 'preact-router';
 import { providerDescriptor } from '../app/providers.mjs';
 import { useSignal } from '../app/use-signal.mjs';
@@ -18,7 +19,7 @@ import {
 import { expandQuickTokens, quickTokenLabel } from '../app/skill-tokens.mjs';
 import { subscribe } from '../app/ws-client.mjs';
 import { shouldReduceNetworkActivity } from '../app/network-profile.mjs';
-import { createRevisionGuard } from '../app/revision-guard.mjs';
+import { FULL_LINES, INITIAL_LINES, initialState, reduce } from '../lib/agent-session-detail-state.mjs';
 import { addToast, agentThreads, markSessionSeenForKind, markSessionAttentionSeen, markSessionTurnSeen, removeSessionForKind } from '../app/state.mjs';
 import { isEditableTarget, mapKeyboardEventToTmux } from '../app/terminal-input.mjs';
 import { Terminal, CliStatus, stripAnsi } from '../components/terminal.mjs';
@@ -36,8 +37,6 @@ function isActiveThread(thread) {
   return !(thread.metadata?.missingParticipants?.length);
 }
 
-const INITIAL_LINES = 200;
-const FULL_LINES = 2000;
 const TRANSCRIPT_PAGE_MESSAGES = 100;
 
 async function loadImageDataUrl(file) {
@@ -76,71 +75,30 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   const providerKind = descriptor.kind;
   const providerApiBase = descriptor.apiBase;
   const providerLabel = descriptor.label;
-  const content = useSignal('');
-  const restarting = useSignal(false);
-  const inputText = useSignal('');
-  const sessionState = useSignal({
-    status: 'unknown',
-    reason: 'Awaiting session state',
-    revision: 0,
-    capabilities: {
-      canQueueMessage: false,
-      canSendNow: false,
-      canAnswerInteraction: false,
-      canInterrupt: false,
-      sendMessage: false,
-    },
-    interaction: { kind: 'none', detail: '', options: [], fingerprint: '' },
-  });
-  const sessionInfo = useSignal({ sessionName: '', displayName: '', source: '', provider: providerKind, runtime: providerKind });
-  const tmuxCapabilities = useSignal({ canOpenTerminal: false, preferredTerminal: 'terminator' });
-  const participantsState = useSignal({ sessions: {} });
-  const siblingSessions = useSignal([]);
-  const loading = useSignal(false);
-  const loadedLines = useSignal(INITIAL_LINES);
-  const loadingMore = useSignal(false);
+  const state = useSignal(initialState(providerKind));
+  const dispatch = (action) => { state.value = reduce(state.value, action); };
+  // Shared components (the composer, loadModelCatalog) read and write signals; these route their writes through reduce.
+  const [inputText, modelCatalogSink, modelCatalogLoadingSink] = useMemo(() => [
+    { get value() { return state.value.inputText; }, set value(text) { dispatch({ type: 'draft_edited', text }); } },
+    { set value(catalog) { dispatch({ type: 'model_catalog_loaded', catalog }); } },
+    { set value(loading) { dispatch({ type: loading ? 'model_catalog_requested' : 'model_catalog_settled' }); } },
+  ], []);
   const keyQueue = useMemo(() => ({ chain: Promise.resolve() }), []);
-  const contentRevision = useMemo(createRevisionGuard, []);
-  const imageDraft = useSignal({ imageDataUrl: '' });
-  const imageSending = useSignal(false);
-  const renderedTranscript = useSignal(false);
-  // Raw model text pulled from the provider's session log. The tmux pane holds
-  // the CLI's already-rendered TUI output, which destroys LaTeX delimiters, so
-  // the rendered view must not be built from it.
-  const transcriptRaw = useSignal({ status: 'idle', text: '', error: '' });
-  // Hand off…: the target { provider, model, thinkingLevel } while its dialog is open.
-  const handoff = useSignal(null);
-  const handingOff = useSignal(false);
-  const modelCatalog = useSignal({ providers: [], models: {} });
-  const modelCatalogLoading = useSignal(false);
+  // Render subscribes per field, and never to the draft: a keystroke re-renders only the composer, not the pane.
+  const fields = useMemo(() => Object.keys(state.value).filter((key) => key !== 'inputText')
+    .map((key) => [key, computed(() => state.value[key])]), []);
+  const {
+    content, sessionState, sessionInfo, tmuxCapabilities, participantsState, siblingSessions, loadedLines, loadingMore,
+    imageDraft, imageSending, restarting, renderedTranscript, transcriptRaw, handoff, handingOff, modelCatalog, modelCatalogLoading,
+  } = Object.fromEntries(fields.map(([key, field]) => [key, field.value]));
   const handoffDialog = useRef(null);
   useEffect(() => {
-    if (handoff.value && handoffDialog.current && !handoffDialog.current.open) handoffDialog.current.showModal();
-  }, [Boolean(handoff.value)]);
+    if (handoff && handoffDialog.current && !handoffDialog.current.open) handoffDialog.current.showModal();
+  }, [Boolean(handoff)]);
 
   useEffect(() => {
     let cancelled = false;
-    contentRevision.advance();
-    content.value = '';
-    sessionState.value = {
-      status: 'unknown',
-      reason: 'Awaiting session state',
-      revision: 0,
-      capabilities: {
-        canQueueMessage: false,
-        canSendNow: false,
-        canAnswerInteraction: false,
-        canInterrupt: false,
-        sendMessage: false,
-      },
-      interaction: { kind: 'none', detail: '', options: [], fingerprint: '' },
-    };
-    sessionInfo.value = { sessionName: '', displayName: '', source: '', provider: providerKind, runtime: providerKind };
-    loadedLines.value = INITIAL_LINES;
-    imageDraft.value = { imageDataUrl: '' };
-    imageSending.value = false;
-    renderedTranscript.value = false;
-    transcriptRaw.value = { status: 'idle', text: '', error: '' };
+    dispatch({ type: 'session_opened', providerKind });
 
     markSessionSeenForKind(providerKind, id);
     const initialLines = shouldReduceNetworkActivity() ? INITIAL_LINES : FULL_LINES;
@@ -148,18 +106,14 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     const unsub = subscribe(`${providerKind}:session:${id}`, (type, data) => {
       if (cancelled) return;
       if (type === 'content') {
-        contentRevision.advance();
-        content.value = data.content;
-        if (data.state) {
-          sessionState.value = data.state;
-          if (document.visibilityState === 'visible') markSessionTurnSeen(providerKind, { id, state: data.state });
-        }
+        dispatch({ type: 'content_pushed', data });
+        if (data.state && document.visibilityState === 'visible') markSessionTurnSeen(providerKind, { id, state: data.state });
         if (data.attention) markSessionAttentionSeen(providerKind, data);
       }
     }, { lines: initialLines });
 
     const markViewed = () => {
-      if (document.visibilityState === 'visible') markSessionTurnSeen(providerKind, { id, state: sessionState.value });
+      if (document.visibilityState === 'visible') markSessionTurnSeen(providerKind, { id, state: state.value.sessionState });
     };
     document.addEventListener('visibilitychange', markViewed);
 
@@ -196,85 +150,54 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   }, [id, providerKind, embedded]);
 
   async function loadRawTranscript(sessionId, activeDescriptor = descriptor) {
-    transcriptRaw.value = { status: 'loading', text: '', error: '' };
+    dispatch({ type: 'transcript_requested' });
     try {
       const data = await api.get(`${activeDescriptor.apiBase}/sessions/${sessionId}/transcript?limit=${TRANSCRIPT_PAGE_MESSAGES}`);
       if (sessionId !== id) return;
-      const text = String(data?.text || '');
-      transcriptRaw.value = text
-        ? { status: 'ok', text, error: '', messages: data.messages || null, start: data.start || 0 }
-        : { status: 'error', text: '', error: 'session log held no conversation text' };
+      dispatch({ type: 'transcript_loaded', data });
     } catch (error) {
       if (sessionId !== id) return;
-      transcriptRaw.value = { status: 'error', text: '', error: error?.message || 'request failed' };
+      dispatch({ type: 'transcript_failed', error });
     }
   }
 
   async function loadEarlierTranscript(sessionId, activeDescriptor = descriptor) {
-    const current = transcriptRaw.value;
+    const current = state.value.transcriptRaw;
     try {
       const data = await api.get(`${activeDescriptor.apiBase}/sessions/${sessionId}/transcript?limit=${TRANSCRIPT_PAGE_MESSAGES}&before=${current.start}`);
-      if (sessionId !== id || transcriptRaw.value !== current) return;
-      transcriptRaw.value = { ...current, messages: [...(data.messages || []), ...current.messages], start: data.start || 0 };
+      if (sessionId !== id) return;
+      dispatch({ type: 'earlier_transcript_loaded', transcript: current, data });
     } catch (e) {
       addToast(`Failed to load earlier messages: ${e.message}`, 'error');
     }
   }
 
   async function loadContent(sessionId, lines, activeDescriptor = descriptor, shouldApply = () => true) {
-    const requestRevision = contentRevision.capture();
-    loading.value = true;
+    const requestRevision = state.value.contentRevision;
+    dispatch({ type: 'content_requested' });
     try {
       const data = await api.get(`${activeDescriptor.apiBase}/sessions/${sessionId}?lines=${lines || INITIAL_LINES}`);
       if (!shouldApply()) return;
-      if (contentRevision.isCurrent(requestRevision)) {
-        contentRevision.advance();
-        content.value = data.content;
-        loadedLines.value = data.lines || lines || INITIAL_LINES;
-        if (data.state) {
-          sessionState.value = data.state;
-          if (document.visibilityState === 'visible') markSessionTurnSeen(providerKind, { id, state: data.state });
-        }
-        if (data.attention) markSessionAttentionSeen(activeDescriptor.kind, data);
-      }
-      sessionInfo.value = {
-        sessionName: data.sessionName || '',
-        displayName: data.displayName || '',
-        source: data.source || '',
-        provider: data.provider || activeDescriptor.kind,
-        runtime: data.runtime || activeDescriptor.kind,
-        workDir: data.workDir || '',
-        model: data.model || '',
-        thinkingLevel: data.thinkingLevel || '',
-        attachCommand: data.attachCommand || '',
-        readOnly: data.readOnly === true,
-        externalOwner: data.externalOwner || null,
-        canResume: data.canResume === true,
-        resumeBlockedReason: data.resumeBlockedReason || '',
-        machine: data.machine || null,
-        handoffFrom: data.handoffFrom || null,
-        handoffTo: data.handoffTo || null,
-        codeMode: data.codeMode === true,
-      };
+      const fresh = state.value.contentRevision === requestRevision;
+      dispatch({ type: 'content_loaded', data, lines, requestRevision, kind: activeDescriptor.kind });
+      if (fresh && data.state && document.visibilityState === 'visible') markSessionTurnSeen(providerKind, { id, state: data.state });
+      if (fresh && data.attention) markSessionAttentionSeen(activeDescriptor.kind, data);
     } catch (e) {
       if (!shouldApply()) return;
       addToast(`Failed to load session: ${e.message}`, 'error');
-    } finally {
-      if (shouldApply()) loading.value = false;
+      dispatch({ type: 'content_load_failed' });
     }
   }
 
   async function loadMoreHistory() {
-    if (loadingMore.value || loadedLines.value >= FULL_LINES) return;
-    loadingMore.value = true;
+    if (state.value.loadingMore || state.value.loadedLines >= FULL_LINES) return;
+    dispatch({ type: 'history_requested' });
     try {
       const data = await api.get(`${descriptor.apiBase}/sessions/${id}?lines=${FULL_LINES}`);
-      content.value = data.content;
-      loadedLines.value = FULL_LINES;
+      dispatch({ type: 'history_loaded', data });
     } catch (e) {
       addToast(`Failed to load history: ${e.message}`, 'error');
-    } finally {
-      loadingMore.value = false;
+      dispatch({ type: 'history_load_failed' });
     }
   }
 
@@ -284,7 +207,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         api.get('/agent-bus/participants').catch(() => ({ sessions: {} })),
         api.get('/agent-bus/threads').catch(() => ({ threads: [] })),
       ]);
-      participantsState.value = participants || { sessions: {} };
+      dispatch({ type: 'participants_loaded', participants });
       agentThreads.value = threads?.threads || [];
     } catch {
       // Best effort
@@ -293,17 +216,17 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
 
   async function loadTmuxCapabilities() {
     try {
-      tmuxCapabilities.value = await api.get('/tmux/capabilities');
+      dispatch({ type: 'tmux_capabilities_loaded', capabilities: await api.get('/tmux/capabilities') });
     } catch {
-      tmuxCapabilities.value = { canOpenTerminal: false, preferredTerminal: 'terminator' };
+      dispatch({ type: 'tmux_capabilities_failed' });
     }
   }
 
   async function loadSiblingSessions() {
     try {
-      siblingSessions.value = await loadUnifiedAgentSessions();
+      dispatch({ type: 'siblings_loaded', sessions: await loadUnifiedAgentSessions() });
     } catch {
-      siblingSessions.value = [];
+      dispatch({ type: 'siblings_failed' });
     }
   }
 
@@ -327,11 +250,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   async function sendInput() {
     // One composer serves both plain text and image messages: an attached
     // image turns the same draft into the image caption.
-    if (imageDraft.value.imageDataUrl) {
+    if (state.value.imageDraft.imageDataUrl) {
       await sendImageToSession();
       return;
     }
-    const raw = inputText.value;
+    const raw = state.value.inputText;
     const text = resolveQuickInserts(raw);
     if (text === null) return;
     if (!text) {
@@ -342,12 +265,12 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       }
       return;
     }
-    inputText.value = '';
+    dispatch({ type: 'message_submitted' });
     try {
       const result = await api.post(`${descriptor.apiBase}/sessions/${id}/input`, { text, enter: true, source: 'ui' });
       if (result?.state === 'queued') addToast('Message queued for delivery', 'success');
     } catch (e) {
-      inputText.value = inputText.value ? `${raw}${inputText.value}` : raw;
+      dispatch({ type: 'message_send_failed', raw });
       addToast(`Failed: ${e.message}`, 'error');
     }
   }
@@ -380,9 +303,9 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     try {
       const path = `${descriptor.apiBase}/sessions/${id}`;
       const guards = {
-        expectedRevision: sessionState.value.revision,
-        expectedFingerprint: sessionState.value.interaction?.fingerprint || '',
-        expectedInteractionKind: sessionState.value.interaction?.kind || '',
+        expectedRevision: state.value.sessionState.revision,
+        expectedFingerprint: state.value.sessionState.interaction?.fingerprint || '',
+        expectedInteractionKind: state.value.sessionState.interaction?.kind || '',
       };
       if (/^[a-z0-9]$/i.test(text)) {
         await api.post(`${path}/keys`, { keys: text, ...guards });
@@ -417,7 +340,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   }
 
   function handleTerminalKeyDown(event) {
-    if (sessionInfo.value.readOnly === true && sessionInfo.value.externalOwner === 'rust-monitor') return;
+    if (state.value.sessionInfo.readOnly === true && state.value.sessionInfo.externalOwner === 'rust-monitor') return;
     if (isEditableTarget(event.target)) return;
 
     const mapped = mapKeyboardEventToTmux(event);
@@ -445,7 +368,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   }
 
   async function killSession() {
-    if (sessionInfo.value.readOnly === true && sessionInfo.value.externalOwner === 'rust-monitor') return;
+    if (state.value.sessionInfo.readOnly === true && state.value.sessionInfo.externalOwner === 'rust-monitor') return;
     if (!window.confirm(`Kill ${descriptor.label} session ${descriptor.kind}-${id}?`)) return;
     try {
       await api.delete(`${descriptor.apiBase}/sessions/${encodeURIComponent(id)}`);
@@ -460,11 +383,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   async function startFreshSession(freshSession = null) {
     const body = {
       provider: descriptor.kind,
-      workDir: freshSession?.workDir || sessionInfo.value.workDir || '',
-      displayName: freshSession?.displayName || sessionInfo.value.displayName || '',
-      model: freshSession?.model || sessionInfo.value.model || '',
-      thinkingLevel: freshSession?.thinkingLevel || sessionInfo.value.thinkingLevel || '',
-      machine: sessionInfo.value.machine?.id,
+      workDir: freshSession?.workDir || state.value.sessionInfo.workDir || '',
+      displayName: freshSession?.displayName || state.value.sessionInfo.displayName || '',
+      model: freshSession?.model || state.value.sessionInfo.model || '',
+      thinkingLevel: freshSession?.thinkingLevel || state.value.sessionInfo.thinkingLevel || '',
+      machine: state.value.sessionInfo.machine?.id,
     };
     try {
       const data = await api.post('/agents/sessions', body);
@@ -477,25 +400,25 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
 
   function openHandoff() {
     // Claude and Codex sessions report their runtime's provider (anthropic, openai); a pi session's is its agent provider.
-    const provider = descriptor.kind === 'pi' ? sessionInfo.value.provider || 'pi' : descriptor.kind;
-    const model = sessionInfo.value.model || '';
-    handoff.value = { provider, model, thinkingLevel: defaultThinkingLevelFor(provider, model) };
-    if (!modelCatalogLoading.value && !modelCatalog.value.providers.length) loadModelCatalog(modelCatalog, modelCatalogLoading);
+    const provider = descriptor.kind === 'pi' ? state.value.sessionInfo.provider || 'pi' : descriptor.kind;
+    const model = state.value.sessionInfo.model || '';
+    dispatch({ type: 'handoff_opened', handoff: { provider, model, thinkingLevel: defaultThinkingLevelFor(provider, model) } });
+    if (!state.value.modelCatalogLoading && !state.value.modelCatalog.providers.length) loadModelCatalog(modelCatalogSink, modelCatalogLoadingSink);
   }
 
   async function submitHandoff(event) {
     event.preventDefault();
-    if (handingOff.value) return;
-    handingOff.value = true;
+    if (state.value.handingOff) return;
+    dispatch({ type: 'handoff_submitted' });
     try {
-      const data = await api.post(`/agents/sessions/${encodeURIComponent(id)}/handoff`, handoff.value);
+      const data = await api.post(`/agents/sessions/${encodeURIComponent(id)}/handoff`, state.value.handoff);
       addToast(`Handed off to ${data.sessionName || data.id}${data.dropped?.length ? ' (without the selections the new provider refused)' : ''}`, 'success');
       handoffDialog.current?.close();
       route(`/${data.backendType}/${data.id}`);
     } catch (e) {
       addToast(`Hand off failed: ${e.message}`, 'error');
     } finally {
-      handingOff.value = false;
+      dispatch({ type: 'handoff_settled' });
     }
   }
 
@@ -503,7 +426,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     try {
       const data = await api.post(`${descriptor.apiBase}/sessions/${id}/resume`);
       addToast(`Resumed ${data.sessionName || id}`, 'success');
-      await loadContent(id, loadedLines.value);
+      await loadContent(id, state.value.loadedLines);
     } catch (e) {
       if (e.freshSession && window.confirm(`${e.message}\n\nStart a fresh ${descriptor.label} session in the same workdir?`)) {
         await startFreshSession(e.freshSession);
@@ -516,25 +439,25 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   // Kills the CLI and resumes the same conversation in place (say, to pick up a CLI update).
   // An idle session restarts at once; one mid-turn or waiting on a question asks first.
   async function restartSession() {
-    if (restarting.value) return;
-    if (sessionState.value.status !== 'ready' && !window.confirm(`Restart ${descriptor.label} session ${descriptor.kind}-${id}? It is not idle, so the current turn will be interrupted.`)) return;
-    restarting.value = true;
+    if (state.value.restarting) return;
+    if (state.value.sessionState.status !== 'ready' && !window.confirm(`Restart ${descriptor.label} session ${descriptor.kind}-${id}? It is not idle, so the current turn will be interrupted.`)) return;
+    dispatch({ type: 'restart_requested' });
     try {
       await api.post(`${descriptor.apiBase}/sessions/${id}/restart`);
       addToast('Session restarted', 'success');
     } catch (e) {
       addToast(e.stopped ? `The session was stopped but did not start again (${e.message}). Resume it to continue.` : `Restart failed: ${e.message}`, 'error');
     } finally {
-      restarting.value = false;
+      dispatch({ type: 'restart_settled' });
     }
-    await loadContent(id, loadedLines.value);
+    await loadContent(id, state.value.loadedLines);
   }
 
   async function openInTerminal() {
-    const sessionName = sessionInfo.value.sessionName;
-    if (sessionInfo.value.readOnly === true && sessionInfo.value.externalOwner === 'rust-monitor') return;
-    const command = sessionInfo.value.attachCommand;
-    if (!sessionName || !command || sessionInfo.value.source === 'bare-process') return;
+    const sessionName = state.value.sessionInfo.sessionName;
+    if (state.value.sessionInfo.readOnly === true && state.value.sessionInfo.externalOwner === 'rust-monitor') return;
+    const command = state.value.sessionInfo.attachCommand;
+    if (!sessionName || !command || state.value.sessionInfo.source === 'bare-process') return;
     try {
       await api.post(`/tmux/sessions/${encodeURIComponent(sessionName)}/open`);
       addToast(`Opened Terminator for ${sessionName}`, 'success');
@@ -549,9 +472,9 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   }
 
   async function copyAttachCommand() {
-    const sessionName = sessionInfo.value.sessionName;
-    const command = sessionInfo.value.attachCommand;
-    if (!sessionName || !command || sessionInfo.value.source === 'bare-process') return;
+    const sessionName = state.value.sessionInfo.sessionName;
+    const command = state.value.sessionInfo.attachCommand;
+    if (!sessionName || !command || state.value.sessionInfo.source === 'bare-process') return;
     try {
       await copyText(command);
       addToast(`Copied: ${command}`, 'success');
@@ -571,10 +494,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
 
   async function attachImageFile(file) {
     if (!file?.type?.startsWith('image/')) return;
-    imageDraft.value = {
-      ...imageDraft.value,
-      imageDataUrl: await loadImageDataUrl(file),
-    };
+    dispatch({ type: 'image_attached', imageDataUrl: await loadImageDataUrl(file) });
   }
 
   async function handleImageFile(event) {
@@ -592,46 +512,44 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   }
 
   async function sendImageToSession() {
-    if (imageSending.value) return;
-    if (!imageDraft.value.imageDataUrl) {
+    if (state.value.imageSending) return;
+    if (!state.value.imageDraft.imageDataUrl) {
       addToast('Choose or paste an image first', 'error');
       return;
     }
-    const raw = inputText.value;
+    const raw = state.value.inputText;
     const caption = resolveQuickInserts(raw);
     if (caption === null) return;
-    imageSending.value = true;
+    dispatch({ type: 'image_send_started' });
     try {
       const result = await api.post(`${descriptor.apiBase}/sessions/${id}/image`, {
-        imageDataUrl: imageDraft.value.imageDataUrl,
+        imageDataUrl: state.value.imageDraft.imageDataUrl,
         caption,
         source: 'ui',
         allowCompatibilityDowngrade: true,
       });
-      imageDraft.value = { imageDataUrl: '' };
-      inputText.value = '';
+      dispatch({ type: 'image_sent' });
       addToast(`Sent image to ${descriptor.label} at ${result.imagePath}`, 'success');
     } catch (e) {
       addToast(`Failed to send image: ${e.message}`, 'error');
-    } finally {
-      imageSending.value = false;
+      dispatch({ type: 'image_send_failed' });
     }
   }
 
   function clearImageDraft() {
-    imageDraft.value = { imageDataUrl: '' };
+    dispatch({ type: 'image_cleared' });
   }
 
-  const isRustManagedReadOnly = sessionInfo.value.readOnly === true && sessionInfo.value.externalOwner === 'rust-monitor';
+  const isRustManagedReadOnly = sessionInfo.readOnly === true && sessionInfo.externalOwner === 'rust-monitor';
   // The CLI's empty input box gives way to the composer below; its status lines become a strip.
-  const footer = isRustManagedReadOnly ? { text: content.value, status: [] } : splitCliFooter(content.value);
-  const answering = !isRustManagedReadOnly && sessionState.value.status === 'blocked' && sessionState.value.capabilities?.canAnswerInteraction;
+  const footer = isRustManagedReadOnly ? { text: content, status: [] } : splitCliFooter(content);
+  const answering = !isRustManagedReadOnly && sessionState.status === 'blocked' && sessionState.capabilities?.canAnswerInteraction;
   const activeThreads = agentThreads.value.filter(isActiveThread);
   const linkedThreads = linkedThreadsForSession(descriptor.kind, id, activeThreads);
   const quickInsertOptions = buildQuickInsertOptions({
     threads: activeThreads,
     linkedThreads,
-    sessionsByKind: participantsState.value.sessions || {},
+    sessionsByKind: participantsState.sessions || {},
     currentSession: { kind: descriptor.kind, sessionId: id },
   });
 
@@ -656,16 +574,16 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     return resolved;
   }
 
-  const displayName = sessionInfo.value.displayName || null;
+  const displayName = sessionInfo.displayName || null;
   const threadTitle = linkedThreads.filter((thread) => !thread.metadata?.dm).map((thread) => thread.title).join(', ') || null;
-  const fallbackTitle = sessionInfo.value.sessionName || `${descriptor.kind}-${id}`;
+  const fallbackTitle = sessionInfo.sessionName || `${descriptor.kind}-${id}`;
   const headerParts = [displayName, threadTitle].filter(Boolean);
   const headerTitle = headerParts.length ? headerParts.join(' / ') : fallbackTitle;
-  const { previous, next } = findSessionNeighbors(siblings || siblingSessions.value, descriptor.kind, id);
-  const { machine } = sessionInfo.value;
+  const { previous, next } = findSessionNeighbors(siblings || siblingSessions, descriptor.kind, id);
+  const { machine } = sessionInfo;
   // Only a tmux session here (one with an attach command) restarts; structured and remote ones do not.
-  const canRestart = sessionState.value.status !== 'ended' && !isRustManagedReadOnly && !machine
-    && Boolean(sessionInfo.value.attachCommand) && sessionInfo.value.source !== 'bare-process';
+  const canRestart = sessionState.status !== 'ended' && !isRustManagedReadOnly && !machine
+    && Boolean(sessionInfo.attachCommand) && sessionInfo.source !== 'bare-process';
   const startLoop = () => route(`/loop-sessions?kind=${encodeURIComponent(descriptor.kind)}&session_id=${encodeURIComponent(id)}`);
 
   return h('div', { class: `claude-session-page${embedded ? ' agent-session-page-embedded' : ''}` },
@@ -690,13 +608,13 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         }, '\u203a'),
         h('span', { class: 'session-title', title: id }, headerTitle),
         isRustManagedReadOnly ? h('span', { class: 'badge badge-low' }, 'rust-managed / read-only') : null,
-        h(MachineChip, { machine: sessionInfo.value.machine }),
-        sessionInfo.value.codeMode ? h('span', { class: 'badge', title: 'Claude Code Mode (no Remote Control)' }, 'Code mode') : null,
-        sessionInfo.value.handoffFrom
-          ? h('a', { class: 'badge', href: `/${sessionInfo.value.handoffFrom.kind}/${sessionInfo.value.handoffFrom.sessionId}` }, `Continued from ${sessionInfo.value.handoffFrom.sessionId}`)
+        h(MachineChip, { machine: sessionInfo.machine }),
+        sessionInfo.codeMode ? h('span', { class: 'badge', title: 'Claude Code Mode (no Remote Control)' }, 'Code mode') : null,
+        sessionInfo.handoffFrom
+          ? h('a', { class: 'badge', href: `/${sessionInfo.handoffFrom.kind}/${sessionInfo.handoffFrom.sessionId}` }, `Continued from ${sessionInfo.handoffFrom.sessionId}`)
           : null,
-        sessionInfo.value.handoffTo
-          ? h('a', { class: 'badge', href: `/${sessionInfo.value.handoffTo.kind}/${sessionInfo.value.handoffTo.sessionId}` }, `Handed off to ${sessionInfo.value.handoffTo.sessionId}`)
+        sessionInfo.handoffTo
+          ? h('a', { class: 'badge', href: `/${sessionInfo.handoffTo.kind}/${sessionInfo.handoffTo.sessionId}` }, `Handed off to ${sessionInfo.handoffTo.sessionId}`)
           : null,
       ),
       h('div', { class: 'session-header-actions' },
@@ -704,12 +622,12 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         machine?.url
           ? h('a', { class: 'btn', href: `${machine.url}/${descriptor.kind}/${id}`, target: '_blank', rel: 'noopener noreferrer' }, `Open on ${machine.id}`)
           : null,
-        sessionState.value.status === 'ended' && !isRustManagedReadOnly
+        sessionState.status === 'ended' && !isRustManagedReadOnly
           ? h('button', { class: 'btn btn-primary', onClick: resumeSession }, 'Resume')
           : null,
         // While the rendered view is on, its way back stays in view.
-        renderedTranscript.value
-          ? h('button', { class: 'btn btn-subtle', onClick: () => { renderedTranscript.value = false; } }, 'Raw Terminal')
+        renderedTranscript
+          ? h('button', { class: 'btn btn-subtle', onClick: () => dispatch({ type: 'raw_terminal_selected' }) }, 'Raw Terminal')
           : null,
         // Session actions live behind one labelled menu, so the header is the title and one control.
         h('details', { class: 'more-menu' },
@@ -717,16 +635,15 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
           // voice control both find.
           h('summary', { class: 'btn' }, 'Actions \u25BE'),
           h('div', { class: 'more-menu-list', onClickCapture: closeMenuOnChoice },
-            sessionState.value.status !== 'ended'
+            sessionState.status !== 'ended'
               ? h('button', { class: 'btn', onClick: startLoop }, 'Start loop')
               : null,
             h('button', {
               class: 'btn',
-              'aria-pressed': String(renderedTranscript.value),
+              'aria-pressed': String(renderedTranscript),
               onClick: () => {
-                const next = !renderedTranscript.value;
-                renderedTranscript.value = next;
-                if (next) loadRawTranscript(id);
+                dispatch({ type: 'rendered_view_toggled' });
+                if (state.value.renderedTranscript) loadRawTranscript(id);
               },
               title: 'Toggle a rendered Markdown and math view built from the model session log. Raw terminal content remains unchanged.',
             }, 'Rendered transcript'),
@@ -734,58 +651,58 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
               ? h('button', { class: 'btn', onClick: openHandoff, title: 'Start a new session on another provider or model from a brief of this one; this session stays as it is' }, 'Hand off…')
               : null,
             h('button', { class: 'btn', onClick: copySessionId }, 'Copy ID'),
-            (!machine && sessionInfo.value.sessionName && sessionInfo.value.attachCommand && sessionInfo.value.source !== 'bare-process')
+            (!machine && sessionInfo.sessionName && sessionInfo.attachCommand && sessionInfo.source !== 'bare-process')
               ? h('button', { class: 'btn mobile-hidden', onClick: copyAttachCommand }, 'Copy Attach')
               : null,
-            (!machine && sessionInfo.value.sessionName && sessionInfo.value.attachCommand && sessionInfo.value.source !== 'bare-process' && !isRustManagedReadOnly && tmuxCapabilities.value.canOpenTerminal)
+            (!machine && sessionInfo.sessionName && sessionInfo.attachCommand && sessionInfo.source !== 'bare-process' && !isRustManagedReadOnly && tmuxCapabilities.canOpenTerminal)
               ? h('button', { class: 'btn mobile-hidden', onClick: openInTerminal }, 'Open In Terminator')
               : null,
-            sessionState.value.status === 'ended' && !sessionInfo.value.canResume && !isRustManagedReadOnly
+            sessionState.status === 'ended' && !sessionInfo.canResume && !isRustManagedReadOnly
               ? h('button', { class: 'btn', onClick: () => startFreshSession() }, 'Start Fresh')
               : null,
-            h('button', { class: 'btn', onClick: () => loadContent(id, loadedLines.value) }, 'Refresh'),
+            h('button', { class: 'btn', onClick: () => loadContent(id, state.value.loadedLines) }, 'Refresh'),
             canRestart
-              ? h('button', { class: 'btn', onClick: restartSession, disabled: restarting.value, title: 'Kill the CLI and resume this conversation in place' }, restarting.value ? 'Restarting…' : 'Restart session')
+              ? h('button', { class: 'btn', onClick: restartSession, disabled: restarting, title: 'Kill the CLI and resume this conversation in place' }, restarting ? 'Restarting…' : 'Restart session')
               : null,
             !isRustManagedReadOnly ? h('button', { class: 'btn btn-danger', onClick: killSession }, 'Kill') : null,
           ),
         ),
       ),
     ),
-    handoff.value ? h('dialog', {
+    handoff ? h('dialog', {
       ref: handoffDialog, class: 'new-agent-dialog', 'aria-labelledby': 'handoff-title',
-      onClose: () => { handoff.value = null; },
+      onClose: () => dispatch({ type: 'handoff_closed' }),
     }, h('form', { class: 'card new-agent-form', onSubmit: submitHandoff },
       h('div', { class: 'card-header' },
         h('span', { class: 'card-title', id: 'handoff-title' }, 'Hand off to another model'),
         h('button', { class: 'btn', type: 'button', onClick: () => handoffDialog.current?.close() }, 'Cancel')),
-      h('p', { class: 'new-agent-hint' }, `A new session starts in ${sessionInfo.value.workDir || 'the same workdir'} with a text-only brief of this one (first task, recent messages, git status). This session is left as it is.`),
+      h('p', { class: 'new-agent-hint' }, `A new session starts in ${sessionInfo.workDir || 'the same workdir'} with a text-only brief of this one (first task, recent messages, git status). This session is left as it is.`),
       h('div', { class: 'new-agent-setup-grid' },
-        h(ProviderModelFields, { catalog: modelCatalog.value, value: handoff.value, onChange: (next) => { handoff.value = next; } })),
+        h(ProviderModelFields, { catalog: modelCatalog, value: handoff, onChange: (next) => dispatch({ type: 'handoff_changed', handoff: next }) })),
       h('div', { class: 'new-agent-footer' },
-        h('button', { class: 'btn btn-primary', type: 'submit', disabled: handingOff.value }, handingOff.value ? 'Handing off…' : 'Hand off'),
-        modelCatalogLoading.value ? h('span', { class: 'new-agent-hint' }, 'Loading models...') : null))) : null,
-    renderedTranscript.value
+        h('button', { class: 'btn btn-primary', type: 'submit', disabled: handingOff }, handingOff ? 'Handing off…' : 'Hand off'),
+        modelCatalogLoading ? h('span', { class: 'new-agent-hint' }, 'Loading models...') : null))) : null,
+    renderedTranscript
       ? h('div', { class: 'rendered-transcript-wrap', style: 'flex:1; min-height:0; overflow:auto' },
-        transcriptRaw.value.status === 'loading'
+        transcriptRaw.status === 'loading'
           ? h('div', { style: 'padding:12px; color:var(--text-muted); font-size:var(--fs-xs)' }, 'Loading session log...')
           : null,
-        transcriptRaw.value.status === 'error'
+        transcriptRaw.status === 'error'
           ? h('div', { style: 'padding:8px 12px; color:var(--text-muted); font-size:var(--fs-xs); border-bottom:1px solid rgba(255,255,255,0.08)' },
-            `Session log unavailable (${transcriptRaw.value.error}). Falling back to terminal capture — the CLI strips LaTeX delimiters, so math may not render.`)
+            `Session log unavailable (${transcriptRaw.error}). Falling back to terminal capture — the CLI strips LaTeX delimiters, so math may not render.`)
           : null,
         h(RenderedTranscript, {
-          content: transcriptRaw.value.status === 'ok'
-            ? transcriptRaw.value.text
-            : stripAnsi(content.value).replace(/\r/g, ''),
-          messages: transcriptRaw.value.status === 'ok' ? transcriptRaw.value.messages : null,
-          start: transcriptRaw.value.start,
+          content: transcriptRaw.status === 'ok'
+            ? transcriptRaw.text
+            : stripAnsi(content).replace(/\r/g, ''),
+          messages: transcriptRaw.status === 'ok' ? transcriptRaw.messages : null,
+          start: transcriptRaw.start,
           onLoadEarlier: () => loadEarlierTranscript(id),
         }))
       : h(Terminal, {
         // Fold the menu only when the control bar below is showing these choices; otherwise drop the
         // CLI's empty input box, which the composer below stands in for.
-        content: answering ? foldAnsweredMenu(content.value, sessionState.value.interaction) : footer.text,
+        content: answering ? foldAnsweredMenu(content, sessionState.interaction) : footer.text,
         fullHeight: true,
         ansiColors: true,
         captureKeyboard: !isRustManagedReadOnly,
@@ -793,19 +710,19 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         // route the next keystroke into a live session. Click to type instead.
         autoFocusKeyboard: !isRustManagedReadOnly && !embedded,
         onTerminalKeyDown: handleTerminalKeyDown,
-        hasMore: loadedLines.value < FULL_LINES,
-        loadingMore: loadingMore.value,
+        hasMore: loadedLines < FULL_LINES,
+        loadingMore: loadingMore,
         onLoadMore: loadMoreHistory,
         resetKey: id,
       }),
-    renderedTranscript.value || answering ? null : h(CliStatus, { lines: footer.status, onRestart: canRestart ? restartSession : null, restarting: restarting.value }),
+    renderedTranscript || answering ? null : h(CliStatus, { lines: footer.status, onRestart: canRestart ? restartSession : null, restarting: restarting }),
     isRustManagedReadOnly
       ? h('div', { class: 'claude-control-bar', style: 'border-top:1px solid rgba(255,255,255,0.08); color:var(--text-muted); font-size:var(--fs-xs)' }, 'Rust-managed session. View only from Cadre.')
       : null,
     !isRustManagedReadOnly ? h(AgentControlBar, {
       provider: descriptor.kind,
-      state: sessionState.value,
-      mode: descriptor.hasShiftTab ? permissionMode(content.value) : '',
+      state: sessionState,
+      mode: descriptor.hasShiftTab ? permissionMode(content) : '',
       onApprove: descriptor.hasShiftTab ? sendShiftTab : undefined,
       onReject: sendEscape,
       onEscape: sendEscape,
@@ -817,11 +734,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       onAttachImage: handleImageFile,
       onDropFiles: handleDroppedFiles,
       onClearImage: clearImageDraft,
-      imageAttached: Boolean(imageDraft.value.imageDataUrl),
-      imageSending: imageSending.value,
+      imageAttached: Boolean(imageDraft.imageDataUrl),
+      imageSending: imageSending,
       // The preview rides inside the control bar so it stays pinned with the
       // composer instead of scrolling away from the message it belongs to.
-      imagePreviewUrl: imageDraft.value.imageDataUrl,
+      imagePreviewUrl: imageDraft.imageDataUrl,
       imageNote: `Attached. This compatibility transport will visibly disclose that it wrote a safe workspace reference for ${descriptor.label}.`,
       inputText,
       keys: h(TerminalKeys, { onKey: sendTerminalKey, tray: true }),
