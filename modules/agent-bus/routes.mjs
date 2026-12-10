@@ -6,6 +6,7 @@ import { AGY_DEFAULT_MODEL, listAgyModels } from '../sessions/agy-models.mjs';
 import { listPiModels, PI_FALLBACK_MODELS, PI_PROVIDER_DEFINITIONS } from '../sessions/pi-model-catalog.mjs';
 import { DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL } from '../sessions/provider-models.mjs';
 import { renderCollabStartupPrompt } from './protocol.mjs';
+import { spawnerMetadata } from './coordinator-policy.mjs';
 import { collectReplayEligibleDeliveriesFromStore } from './replay-eligible.mjs';
 import { isDurableTaskRecord } from '../sessions/task-record.mjs';
 import { codeModeWarnings } from '../agent/runtime-args.mjs';
@@ -269,6 +270,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
         if (plan.mode === 'create') {
           plan.createArgs.sessionId = roster[index].sessionId;
           plan.createArgs.initialPrompt = prompts[index];
+          plan.createArgs.metadata = { spawner: spawnerMetadata(req.duenoAuth?.principal).spawner };
         }
         created.push(await executeParticipantPlan(plan).catch((err) => {
           err.message = `Participant ${plan.resolvedSelection?.backendType || plan.participant?.kind}: ${err.message}`;
