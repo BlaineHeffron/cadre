@@ -555,7 +555,8 @@ export function buildAgentInterface({
       });
     }
     const status = String(detail?.state?.status || '');
-    if (BUSY_ONE_OFF_STATUSES.has(status) || status === 'blocked') {
+    // A provider-limit stop shows as blocked but holds no turn; handing it off is the point.
+    if (BUSY_ONE_OFF_STATUSES.has(status) || (status === 'blocked' && detail.state.interaction?.kind !== 'provider_limit')) {
       throw Object.assign(new Error(`Session ${id} is mid-turn (${status}); wait for it to finish or interrupt it before handing off`), {
         statusCode: 409, code: 'handoff_source_busy',
       });

@@ -255,10 +255,12 @@ export const SPAWN_RESULT_NOTE = 'Cadre returns your final message of each turn 
 
 // The agent bus returns each finished turn of a spawn_session child to this authenticated spawner.
 // The caller only opts in; the identity always comes from the credential. `spawner` records an
-// agent spawner either way, so only it may hand the child off.
+// agent spawner either way, so only it may hand the child off. The hub's own internal create of a
+// room participant carries the room owner as spawner (never spawnedBy: rooms route their own turns).
 export function spawnerMetadata(principal, metadata = {}) {
   const spawner = principal?.type === 'agent' ? { kind: String(principal.kind), sessionId: String(principal.sessionId) } : undefined;
-  return { spawnedBy: metadata?.returnToSpawner === true ? spawner : undefined, spawner };
+  const internal = principal?.type === 'service' && principal.sessionId === 'internal';
+  return { spawnedBy: metadata?.returnToSpawner === true ? spawner : undefined, spawner: spawner || (internal ? metadata?.spawner : undefined) };
 }
 
 // Spawn authority comes only from the caller's credential; the hub runs this for local and remote spawns.

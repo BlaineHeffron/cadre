@@ -828,6 +828,62 @@ describe('structured automated spawns', () => {
     }
   });
 
+  it('hands off a worker stopped on a provider limit, but not one on a permission prompt or mid-turn', async () => {
+    delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
+    const { app, request, mcp } = await buildApp();
+    try {
+      writeFileSync(join(root, 'live-pane'), `${process.pid}\n`);
+      const id = (await mcp.handleToolCall('spawn_session', { provider: 'claude', workDir, mcpProfile: 'default' })).participants[0].session_id;
+      const hook = (payload) => recordHookPayload({ session_id: id, cwd: workDir, ...payload }, { provider: 'claude', duenoSessionId: id, workDir });
+      const state = async () => (await request('GET', `/api/claude/sessions/${id}`)).json().state;
+      const refused = async (status, kind) => {
+        await waitFor(async () => (await state()).status === status && (!kind || (await state()).interaction.kind === kind));
+        await assert.rejects(mcp.handleToolCall('handoff_session', { session_id: id, provider: 'claude' }), /mid-turn/);
+      };
+      await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'work' });
+      await refused('working');
+      writeFileSync(join(root, 'pane'), readFileSync(new URL('fixtures/session-state/panes/claude-2-1-333-permission-dialog.pane', import.meta.url), 'utf8'));
+      await hook({ hook_event_name: 'PermissionRequest', tool_name: 'Bash' });
+      await refused('blocked', 'selection');
+      rmSync(join(root, 'pane'));
+      await hook({ hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: "You've hit your limit · resets 3pm (America/New_York)" });
+      await waitFor(async () => (await state()).interaction.kind === 'provider_limit');
+      assert.equal((await state()).status, 'blocked');
+      const result = await mcp.handleToolCall('handoff_session', { session_id: id, provider: 'claude' });
+      assert.equal((await request('GET', `/api/claude/sessions/${id}`)).json().handoffTo.sessionId, result.session_id);
+    } finally {
+      await app.close();
+      for (const name of ['live-tmux', 'live-pane', 'pane']) rmSync(join(root, name), { force: true });
+    }
+  });
+
+  it('records the room owner as spawner of its collab participants, so only it may hand them off', async () => {
+    process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS = 'claude';
+    const { app, request } = await buildApp({ agentBus: true });
+    const defaultAgent = PRINCIPALS.agent;
+    // As in production, the hub creates each participant on its internal credential, not the caller's.
+    PRINCIPALS.owner = defaultAgent;
+    PRINCIPALS.agent = { authenticated: true, principal: { type: 'service', kind: 'service', sessionId: 'internal' } };
+    const as = (principal) => buildMonitorMcpServer({ requestImpl: buildInProcessFastifyRequest({ app, buildHeaders: () => ({ 'x-test-principal': principal }) }) });
+    try {
+      const room = await as('owner').handleToolCall('spawn_collab_session', { title: 'pair', workDir,
+        participants: [{ provider: 'claude' }, { provider: 'claude' }] });
+      const id = room.participants[0].session_id;
+      await waitFor(async () => (await request('GET', `/api/claude/sessions/${id}`, { principal: 'ui' })).json().state.status === 'ready');
+      assert.deepEqual((await request('GET', `/api/claude/sessions/${id}`, { principal: 'ui' })).json().spawner, { kind: 'claude', sessionId: 'parent-1' });
+      // Not spawnedBy: the room, not the owner, receives the participant's turns.
+      assert.equal(getProtocolSessionProvider('claude').service.get(id).metadata.spawnedBy, undefined);
+      await assert.rejects(as('otherAgent').handleToolCall('handoff_session', { session_id: id, provider: 'claude' }),
+        (error) => error.payload?.code === 'handoff_not_owner');
+      const result = await as('owner').handleToolCall('handoff_session', { session_id: id, provider: 'claude' });
+      assert.equal((await request('GET', `/api/claude/sessions/${id}`, { principal: 'ui' })).json().handoffTo.sessionId, result.session_id);
+    } finally {
+      await app.close();
+      PRINCIPALS.agent = defaultAgent;
+      delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
+    }
+  });
+
   it('refuses tmux-only routes for structured ids instead of falling through to tmux', async () => {
     process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS = 'claude';
     const { app, transports, request } = await buildApp();
