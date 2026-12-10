@@ -55,6 +55,7 @@ const { isStructuredAutomatedSpawnsEnabled } = await import('../modules/sessions
 const { getProtocolSessionProvider } = await import('../modules/sessions/protocol-session-registry.mjs');
 const { buildClaudeStreamJsonArgs } = await import('../modules/agent/claude-stream-json-transport.mjs');
 const { agentInterfacePlugin } = await import('../modules/agent/interface.mjs');
+const { spawnerMetadata } = await import('../modules/agent-bus/coordinator-policy.mjs');
 const { buildAgentBusMcpServer } = await import('../modules/agent-bus/mcp.mjs');
 const { buildMonitorMcpServer } = await import('../modules/platform/monitor-mcp.mjs');
 const { buildInProcessFastifyRequest } = await import('../modules/agent-bus/in-process-mcp.mjs');
@@ -877,9 +878,14 @@ describe('structured automated spawns', () => {
         (error) => error.payload?.code === 'handoff_not_owner');
       const result = await as('owner').handleToolCall('handoff_session', { session_id: id, provider: 'claude' });
       assert.equal((await request('GET', `/api/claude/sessions/${id}`, { principal: 'ui' })).json().handoffTo.sessionId, result.session_id);
+      // Only the hub's internal create may name a spawner; an agent keeps its own, an operator names none.
+      const forged = { spawner: { kind: 'claude', sessionId: 'parent-2' } };
+      assert.deepEqual(spawnerMetadata(PRINCIPALS.owner.principal, forged).spawner, { kind: 'claude', sessionId: 'parent-1' });
+      assert.equal(spawnerMetadata(PRINCIPALS.ui.principal, forged).spawner, undefined);
     } finally {
       await app.close();
       PRINCIPALS.agent = defaultAgent;
+      delete PRINCIPALS.owner;
       delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
     }
   });
