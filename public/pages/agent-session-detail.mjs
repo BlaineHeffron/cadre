@@ -1,5 +1,6 @@
 import { h } from 'preact';
 import { useEffect, useMemo, useRef } from 'preact/hooks';
+import { computed } from '@preact/signals';
 import { route } from 'preact-router';
 import { providerDescriptor } from '../app/providers.mjs';
 import { useSignal } from '../app/use-signal.mjs';
@@ -83,10 +84,13 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     { set value(loading) { dispatch({ type: loading ? 'model_catalog_requested' : 'model_catalog_settled' }); } },
   ], []);
   const keyQueue = useMemo(() => ({ chain: Promise.resolve() }), []);
+  // Render subscribes per field, and never to the draft: a keystroke re-renders only the composer, not the pane.
+  const fields = useMemo(() => Object.keys(state.value).filter((key) => key !== 'inputText')
+    .map((key) => [key, computed(() => state.value[key])]), []);
   const {
     content, sessionState, sessionInfo, tmuxCapabilities, participantsState, siblingSessions, loadedLines, loadingMore,
     imageDraft, imageSending, restarting, renderedTranscript, transcriptRaw, handoff, handingOff, modelCatalog, modelCatalogLoading,
-  } = state.value;
+  } = Object.fromEntries(fields.map(([key, field]) => [key, field.value]));
   const handoffDialog = useRef(null);
   useEffect(() => {
     if (handoff && handoffDialog.current && !handoffDialog.current.open) handoffDialog.current.showModal();
