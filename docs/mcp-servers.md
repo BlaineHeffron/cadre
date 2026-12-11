@@ -52,7 +52,7 @@ workspace-global `.mcp.json`, `.codex/config.toml`, or `.claude/settings.local.j
 | `rea` | stdio | none | [`rea-agents`](https://github.com/morluto/rea) (MIT; pinned npm dependency, runs `rea mcp`); decompiled output is untrusted |
 | `bevy_brp` | stdio | none | [`bevy_brp_mcp`](https://github.com/natepiano/bevy_brp) 0.22.x for Bevy 0.19; operator runs `cargo install bevy_brp_mcp` |
 | `pixellab` | http | `DM_MCP_PIXELLAB_API_KEY` / `PIXELLAB_API_KEY` | PixelLab's official `https://api.pixellab.ai/mcp` |
-| `image-gen` | stdio | ChatGPT login (Codex), SuperGrok login (Grok Build) | Cadre-owned `scripts/image-gen-mcp.mjs` |
+| `image-gen` | stdio | ChatGPT login (Codex), SuperGrok login (Grok Build), Google login (Antigravity CLI) | Cadre-owned `scripts/image-gen-mcp.mjs` |
 | `filesystem`, `git`, `fetch`, `memory`, `sequential-thinking`, `time` | stdio | none | maintained MCP reference servers |
 | `espocrm`, `invoice-ninja` | http | API key env | self-hosted; endpoint must be supplied |
 | `seodata` | stdio | none (optional `SEODATA_API_KEY`) | locally built [`seodata-mcp`](https://github.com/BlaineHeffron/seodata-mcp) |
@@ -88,7 +88,7 @@ only. No send scope is requested anywhere.
   selection, and is in no built-in profile. The old IDs `grok-imagine` and
   `gpt-image` resolve to `image-gen` in session selections and custom profiles;
   only one server is registered. It exposes `generate_image` with optional
-  `provider` (`openai`, the default, or `xai`), `prompt`, and optional
+  `provider` (`openai`, the default, `xai`, or `google`), `prompt`, and optional
   `output_path`, `aspect_ratio`, and `background` (`transparent` or `opaque`).
   Unsupported options fail before invoking a provider. Omitting options keeps
   provider defaults.
@@ -97,6 +97,7 @@ only. No send scope is requested anywhere.
   | --- | --- | --- |
   | OpenAI | `1:1`, `3:2`, `2:3` (prompt hint, verified) | Transparent or opaque |
   | xAI | `1:1`, `16:9`, `9:16`, `3:2`, `2:3` | Opaque only |
+  | Google | `1:1`, `16:9`, `9:16`, `3:2`, `2:3` | Opaque only |
 
   PNG aspect ratios are checked within 2% to accommodate provider rounding.
   OpenAI ratio requests require PNG output. Transparent requests require PNG
@@ -116,6 +117,15 @@ only. No send scope is requested anywhere.
     shell/file writes, web search and subagents, and limits turns and runtime.
     The server takes the output path only from an `ImageGen` tool-result event,
     resolves symlinks, and requires a real image under `~/.grok/sessions/`.
+  - Google uses the Antigravity CLI (`agy`) with the operator's Google login.
+    Only its built-in `image-generator` subagent has `generate_image`
+    (Nano Banana; the version is whatever Antigravity serves), so the prompt
+    asks the main agent to invoke that subagent once with `AspectRatio` and
+    `ImagePaths` arguments. `agy` runs headless in print mode with `--sandbox`, no
+    permission bypass, and `--settings` deny rules for commands, URLs, MCP and
+    file writes (checked with `agy` 1.5.29). The server reads the `conversation_id` from the JSON result
+    and requires exactly one regular image file in
+    `~/.gemini/antigravity-cli/brain/<conversation_id>/`.
     Provider logins are handled by their CLIs. No paid API fallback is used.
   The MCP server can initialize without provider logins; generation reports
   missing binaries, login failures, unavailable models, and invalid image output.

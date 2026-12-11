@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, lstat, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, lstat, open, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
@@ -9,7 +9,13 @@ const TIMEOUT_MS = 180_000;
 const IMAGE_OPTIONS = {
   openai: { aspect_ratio: ['1:1', '3:2', '2:3'], background: ['transparent', 'opaque'] },
   xai: { aspect_ratio: ['1:1', '16:9', '9:16', '3:2', '2:3'], background: ['opaque'] },
+  google: { aspect_ratio: ['1:1', '16:9', '9:16', '3:2', '2:3'], background: ['opaque'] },
 };
+// Headless agy soft-denies unapproved actions; these deny rules also block commands, URLs, MCP and file writes.
+export const AGY_IMAGE_ARGS = Object.freeze([
+  '--output-format', 'json', '--sandbox', '--settings',
+  JSON.stringify({ permissions: { deny: ['command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)', 'write_file(*)'] } }),
+]);
 export const GROK_IMAGE_ARGS = Object.freeze([
   '--no-subagents', '--max-turns', '3', '--permission-mode', 'dontAsk', '--allow', 'image_gen',
   '--disallowed-tools', 'run_terminal_command,read_file,search_replace,list_dir,grep,write,spawn_subagent,scheduler_create,scheduler_delete,monitor,workflow,image_edit,image_to_video,reference_to_video',
@@ -18,7 +24,7 @@ export const GROK_IMAGE_ARGS = Object.freeze([
 
 export function runImageCli(command, args, { cwd, env, timeoutMs = TIMEOUT_MS }) {
   return new Promise((resolveRun, reject) => {
-    const label = command === 'grok' ? 'Grok' : 'Codex';
+    const label = { grok: 'Grok', agy: 'Antigravity' }[command] || 'Codex';
     const child = spawn(command, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let output = '';
     child.stdout.on('data', (data) => { output += data; });
@@ -126,6 +132,24 @@ export async function generateImage({ provider = 'openai', prompt, output_path, 
       ], { cwd, env: childEnv, timeoutMs: TIMEOUT_MS });
       try { bytes = await readFile(join(cwd, 'image.png')); }
       catch { throw new Error('Codex completed without saving an image.'); }
+    } else if (provider === 'google') {
+      // Only Antigravity's image-generator subagent has generate_image; it saves into the parent conversation's brain dir.
+      const output = await run('agy', [
+        '-p', `Invoke the image-generator subagent exactly once and use no other tool. Instruct it to call generate_image exactly once${aspect_ratio ? ` with AspectRatio ${JSON.stringify(aspect_ratio)}` : ''}${references.length ? ` and ImagePaths ${JSON.stringify(referencePaths)} as reference images` : ''}, and not to read instructions or use other tools. The image description is: ${JSON.stringify(prompt)}`,
+        ...AGY_IMAGE_ARGS,
+      ], { cwd, env: childEnv, timeoutMs: TIMEOUT_MS });
+      let result;
+      try { result = JSON.parse(String(output).trim().split('\n').at(-1)); } catch { /* Reported below. */ }
+      const id = result?.status === 'SUCCESS' ? result.conversation_id : '';
+      if (!/^[\w-]+$/.test(id || '')) throw new Error('Antigravity produced no image; check the subscription login.');
+      let brainDir;
+      let images = [];
+      try {
+        brainDir = await realpath(join(childEnv.HOME || homedir(), '.gemini/antigravity-cli/brain', id));
+        images = (await readdir(brainDir, { withFileTypes: true })).filter((entry) => /\.(png|jpe?g|webp)$/i.test(entry.name));
+      } catch { /* Reported below. */ }
+      if (images.length !== 1 || !images[0].isFile()) throw new Error('Antigravity did not save exactly one image file.');
+      bytes = await readFile(join(brainDir, images[0].name));
     } else {
       // References switch the allowed tool to image_edit and deny image_gen.
       const output = await run('grok', [

@@ -408,7 +408,7 @@ const SERVER_DEFINITIONS = Object.freeze([
   server({
     id: 'image-gen',
     label: 'Image generation',
-    description: 'Subscription image generation through Codex and Grok Build.',
+    description: 'Subscription image generation through Codex, Grok Build, and Antigravity (whatever image model version Antigravity serves).',
     category: 'creative',
     providers: NATIVE_MCP_PROVIDERS,
     runtimes: NATIVE_MCP_RUNTIMES,
