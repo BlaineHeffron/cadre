@@ -122,8 +122,11 @@ only. No send scope is requested anywhere.
     (Nano Banana; the version is whatever Antigravity serves), so the prompt
     asks the main agent to invoke that subagent once with `AspectRatio` and
     `ImagePaths` arguments. `agy` runs headless in print mode with `--sandbox`, no
-    permission bypass, and `--settings` deny rules for commands, URLs, MCP and
-    file writes (checked with `agy` 1.5.29). The server reads the `conversation_id` from the JSON result
+    permission bypass, and `--settings` deny rules for commands, URL reads, MCP,
+    and file reads and writes (checked with `agy` 1.5.29; `generate_image` still
+    reads its `ImagePaths`). Antigravity's built-in `search_web` stays
+    available: neither deny rules, settings keys, nor `toolPermission: strict`
+    block it. The server reads the `conversation_id` from the JSON result
     and requires exactly one regular image file in
     `~/.gemini/antigravity-cli/brain/<conversation_id>/`.
     Provider logins are handled by their CLIs. No paid API fallback is used.

@@ -11,10 +11,11 @@ const IMAGE_OPTIONS = {
   xai: { aspect_ratio: ['1:1', '16:9', '9:16', '3:2', '2:3'], background: ['opaque'] },
   google: { aspect_ratio: ['1:1', '16:9', '9:16', '3:2', '2:3'], background: ['opaque'] },
 };
-// Headless agy soft-denies unapproved actions; these deny rules also block commands, URLs, MCP and file writes.
+// Deny rules block commands, URL reads, MCP, file reads and writes (generate_image still reads ImagePaths).
+// agy 1.5.29 has no rule or setting that blocks its built-in search_web, so web search stays available.
 export const AGY_IMAGE_ARGS = Object.freeze([
   '--output-format', 'json', '--sandbox', '--settings',
-  JSON.stringify({ permissions: { deny: ['command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)', 'write_file(*)'] } }),
+  JSON.stringify({ permissions: { deny: ['command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)', 'write_file(*)', 'read_file(*)'] } }),
 ]);
 export const GROK_IMAGE_ARGS = Object.freeze([
   '--no-subagents', '--max-turns', '3', '--permission-mode', 'dontAsk', '--allow', 'image_gen',
@@ -142,10 +143,9 @@ export async function generateImage({ provider = 'openai', prompt, output_path, 
       try { result = JSON.parse(String(output).trim().split('\n').at(-1)); } catch { /* Reported below. */ }
       const id = result?.status === 'SUCCESS' ? result.conversation_id : '';
       if (!/^[\w-]+$/.test(id || '')) throw new Error('Antigravity produced no image; check the subscription login.');
-      let brainDir;
+      const brainDir = join(childEnv.HOME || homedir(), '.gemini/antigravity-cli/brain', id);
       let images = [];
       try {
-        brainDir = await realpath(join(childEnv.HOME || homedir(), '.gemini/antigravity-cli/brain', id));
         images = (await readdir(brainDir, { withFileTypes: true })).filter((entry) => /\.(png|jpe?g|webp)$/i.test(entry.name));
       } catch { /* Reported below. */ }
       if (images.length !== 1 || !images[0].isFile()) throw new Error('Antigravity did not save exactly one image file.');

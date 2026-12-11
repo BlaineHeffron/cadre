@@ -287,7 +287,7 @@ describe('subscription image generation', () => {
       run: async (command, args, options) => {
         assert.equal(command, 'agy');
         assert.deepEqual(args.slice(2), AGY_IMAGE_ARGS);
-        assert.deepEqual(JSON.parse(AGY_IMAGE_ARGS.at(-1)).permissions.deny, ['command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)', 'write_file(*)']);
+        assert.deepEqual(JSON.parse(AGY_IMAGE_ARGS.at(-1)).permissions.deny, ['command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)', 'write_file(*)', 'read_file(*)']);
         assert.equal(args[0], '-p');
         assert.ok(args[1].includes(JSON.stringify(prompt)));
         assert.ok(args[1].includes('AspectRatio "16:9"'));
@@ -357,7 +357,7 @@ describe('subscription image generation', () => {
     const cwd = (await outputEnv()).DEFAULT_OUTPUT_DIR;
     const options = { cwd, env: {}, timeoutMs: 100 };
     await assert.rejects(runImageCli('/missing/codex', [], options), /could not start/);
-    await assert.rejects(runImageCli('agy', [], options), /Antigravity image generation could not start/);
+    await assert.rejects(runImageCli('agy', [], { ...options, env: { PATH: cwd } }), /Antigravity image generation could not start/);
     await assert.rejects(runImageCli(process.execPath, ['-e', 'process.exit(7)'], options), /exit 7/);
     await assert.rejects(runImageCli(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options), /timed out/);
   });
