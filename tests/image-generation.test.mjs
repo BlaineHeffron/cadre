@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { generateImage, GROK_IMAGE_ARGS, runImageCli } from '../modules/integrations/image-generation.mjs';
+import { AGY_IMAGE_ARGS, generateImage, GROK_IMAGE_ARGS, runImageCli } from '../modules/integrations/image-generation.mjs';
 import { createImageGenServer } from '../scripts/image-gen-mcp.mjs';
 
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
@@ -42,7 +42,7 @@ describe('subscription image generation', () => {
     const linked = join(dir, 'linked.png');
     await symlink(external, linked);
     const options = { env, run: () => assert.fail('must not spend quota') };
-    for (const provider of ['openai', 'xai']) {
+    for (const provider of ['openai', 'xai', 'google']) {
       for (const [reference_images, error] of [
         [[], /1–4/], [Array(5).fill(invalid), /1–4/], ['bad', /1–4/], [[null], /1–4/], [[' '], /1–4/],
         [[join(dir, 'missing')], /does not exist/], [[external], /working directory/], [[linked], /working directory/],
@@ -112,16 +112,16 @@ describe('subscription image generation', () => {
   it('rejects unsupported options before invoking providers', async () => {
     const env = await outputEnv();
     const options = { env, run: () => assert.fail('must not spend quota') };
-    for (const provider of ['openai', 'xai']) {
+    for (const provider of ['openai', 'xai', 'google']) {
       for (const input of [{ aspect_ratio: 'bad' }, { background: 'bad' }, { aspect_ratio: null }]) {
         await assert.rejects(generateImage({ provider, prompt: 'test', ...input }, options), /does not support/);
       }
     }
-    for (const provider of ['openai', 'xai']) {
+    for (const provider of ['openai', 'xai', 'google']) {
       await assert.rejects(generateImage({ provider, prompt: 'test', aspect_ratio: '4:3' }, options), /does not support aspect_ratio/);
     }
     await assert.rejects(generateImage({ provider: 'xai', prompt: 'test', background: 'transparent' }, options), /does not support background/);
-    await assert.rejects(generateImage({ provider: 'google', prompt: 'test' }, options), /Unknown image provider: google/);
+    await assert.rejects(generateImage({ provider: 'google', prompt: 'test', background: 'transparent' }, options), /does not support background/);
   });
 
   it('passes Codex ratio hints and transparency and verifies PNG output before saving', async () => {
@@ -273,6 +273,61 @@ describe('subscription image generation', () => {
     assert.deepEqual(await readFile(result.path), jpeg);
   });
 
+  it('runs agy image-generator with denied tools and saves the one image in its conversation brain dir', async () => {
+    const env = { ...await outputEnv(), PATH: '/bin', GEMINI_API_KEY: 'never-forward' };
+    env.HOME = env.DEFAULT_OUTPUT_DIR;
+    const dir = await referenceDir();
+    const source = join(dir, 'source.png');
+    await writeFile(source, landscape);
+    const brain = join(env.HOME, '.gemini/antigravity-cli/brain/conv-1');
+    await mkdir(join(brain, '.system_generated'), { recursive: true });
+    const jpeg = Buffer.from([255, 216, 255, 0]);
+    const prompt = 'blue square $(shell)';
+    const result = await generateImage({ provider: 'google', prompt, aspect_ratio: '16:9', background: 'opaque', reference_images: [source], output_path: 'g/out.jpg' }, { env,
+      run: async (command, args, options) => {
+        assert.equal(command, 'agy');
+        assert.deepEqual(args.slice(2), AGY_IMAGE_ARGS);
+        assert.deepEqual(JSON.parse(AGY_IMAGE_ARGS.at(-1)).permissions.deny, ['command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)', 'write_file(*)', 'read_file(*)']);
+        assert.equal(args[0], '-p');
+        assert.ok(args[1].includes(JSON.stringify(prompt)));
+        assert.ok(args[1].includes('AspectRatio "16:9"'));
+        const copy = join(options.cwd, 'reference-1.png');
+        assert.deepEqual(await readFile(copy), landscape);
+        assert.ok(args[1].includes(`ImagePaths ${JSON.stringify([copy])}`));
+        assert.deepEqual(options.env, { HOME: env.HOME, PATH: '/bin' });
+        assert.equal(options.timeoutMs, 180_000);
+        await writeFile(join(brain, 'blue_square_1.jpg'), jpeg);
+        return `${JSON.stringify({ conversation_id: 'conv-1', status: 'SUCCESS', response: 'done' })}\n`;
+      },
+    });
+    assert.deepEqual(result, { provider: 'google', path: join(env.DEFAULT_OUTPUT_DIR, 'g/out.jpg'), mimeType: 'image/jpeg', bytes: jpeg.length });
+    assert.deepEqual(await readFile(result.path), jpeg);
+  });
+
+  it('rejects failed agy runs and brain dirs without exactly one regular image', async () => {
+    const env = await outputEnv();
+    env.HOME = env.DEFAULT_OUTPUT_DIR;
+    const brain = join(env.HOME, '.gemini/antigravity-cli/brain');
+    const outside = join(env.HOME, 'outside.jpg');
+    await writeFile(outside, png);
+    await mkdir(join(brain, 'empty'), { recursive: true });
+    await mkdir(join(brain, 'two'));
+    await writeFile(join(brain, 'two/a.jpg'), png);
+    await writeFile(join(brain, 'two/b.png'), png);
+    await mkdir(join(brain, 'linked'));
+    await symlink(outside, join(brain, 'linked/a.jpg'));
+    const result = (conversation_id, status = 'SUCCESS') => JSON.stringify({ conversation_id, status });
+    for (const [output, message] of [
+      ['not json', /Antigravity produced no image/],
+      [result('empty', 'ERROR'), /Antigravity produced no image/],
+      [result('../empty'), /Antigravity produced no image/],
+      [result('missing'), /exactly one image/],
+      [result('empty'), /exactly one image/],
+      [result('two'), /exactly one image/],
+      [result('linked'), /exactly one image/],
+    ]) await assert.rejects(generateImage({ provider: 'google', prompt: 'test' }, { env, run: async () => output }), message);
+  });
+
   it('rejects absent/error Grok events and real paths outside its sessions directory', async () => {
     const env = await outputEnv();
     env.HOME = env.DEFAULT_OUTPUT_DIR;
@@ -302,6 +357,7 @@ describe('subscription image generation', () => {
     const cwd = (await outputEnv()).DEFAULT_OUTPUT_DIR;
     const options = { cwd, env: {}, timeoutMs: 100 };
     await assert.rejects(runImageCli('/missing/codex', [], options), /could not start/);
+    await assert.rejects(runImageCli('agy', [], { ...options, env: { PATH: cwd } }), /Antigravity image generation could not start/);
     await assert.rejects(runImageCli(process.execPath, ['-e', 'process.exit(7)'], options), /exit 7/);
     await assert.rejects(runImageCli(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options), /timed out/);
   });
@@ -309,7 +365,7 @@ describe('subscription image generation', () => {
   it('exposes generation and provider errors through the MCP tool', async () => {
     const server = createImageGenServer(async (input) => {
       assert.equal(input.prompt, 'test');
-      if (input.provider !== 'xai') assert.deepEqual(input, { prompt: 'test', aspect_ratio: '3:2', background: 'opaque', reference_images: ['ref.png'] });
+      if (!input.provider) assert.deepEqual(input, { prompt: 'test', aspect_ratio: '3:2', background: 'opaque', reference_images: ['ref.png'] });
       if (input.provider === 'xai') throw new Error('not available on subscription');
       return { provider: input.provider, path: '/test.png', mimeType: 'image/png', bytes: 9 };
     });
@@ -322,7 +378,9 @@ describe('subscription image generation', () => {
       const result = await client.callTool({ name: 'generate_image', arguments: { prompt: 'test', aspect_ratio: '3:2', background: 'opaque', reference_images: ['ref.png'] } });
       assert.equal(result.structuredContent.path, '/test.png');
       const google = await client.callTool({ name: 'generate_image', arguments: { provider: 'google', prompt: 'test' } });
-      assert.equal(google.isError, true);
+      assert.equal(google.structuredContent.provider, 'google');
+      const unknown = await client.callTool({ name: 'generate_image', arguments: { provider: 'other', prompt: 'test' } });
+      assert.equal(unknown.isError, true);
       const unavailable = await client.callTool({ name: 'generate_image', arguments: { provider: 'xai', prompt: 'test' } });
       assert.equal(unavailable.isError, true);
       assert.equal(unavailable.content[0].text, 'not available on subscription');
