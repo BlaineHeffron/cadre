@@ -61,7 +61,10 @@ connected tool list:
   DWARF file inside a `.dSYM`; absent `.debug_info` describes this file only).
 - Shipped `.app`, install dir, ASAR, or executable: `audit_release_exposure`
   reports what static analysis recovers; it does not establish security.
-- PE/ELF exports `inspect_native_exports`; Mach-O `inspect_macho` (use summary,
+- PE/ELF exports `inspect_native_exports`; UniFFI libraries (`uniffi_*`,
+  `UNIFFI_META_*` exports) `inspect_uniffi_library` (objects, constructors,
+  methods, callbacks and contract checksums by name only, no argument or return
+  types; a method two objects could own is counted, not confirmed); Mach-O `inspect_macho` (use summary,
   then `view: {kind: "macho", facet: "exports", ...}` on large frameworks);
   `inspect_macho_function_starts` (linker-recorded starts and data-in-code;
   universal files need `architecture`).
@@ -74,8 +77,13 @@ connected tool list:
   (maintainer scripts reported, never returned or run), `inspect_vsix_package`
   (signature presence, not validity), `inspect_oci_image_layout` (directory form
   only; `include_env_values: false` omits Env values).
-- Firmware tables: `inspect_firmware_vector_table` (ARM M-profile or RISC-V
-  `mtvec`; optional CMSIS `svd_xml` names), `inspect_esp_nvs` (ESP-IDF NVS;
+- Firmware: `inspect_firmware_architecture_candidates` (CPU family, endianness
+  and Cortex-M `base_address` candidates for an unknown blob; ELF `e_machine`
+  without a strict majority is `mixed`), `inspect_firmware_vector_table` (ARM
+  M-profile or RISC-V `mtvec`; optional CMSIS `svd_xml` names),
+  `inspect_firmware_mmio` (peripheral addresses accessed by raw code at a known
+  `base_address`, via literal-pool loads or split-immediate pairs; optional
+  `svd_xml`; page `firmware-mmio` views), `inspect_esp_nvs` (ESP-IDF NVS;
   encrypted entries are not decrypted).
 - Caller-supplied YARA rules: `inspect_yara_matches` runs the installed `yara`;
   cite file and rule digests. `coverage.status: "partial"` counts unlisted string
@@ -130,7 +138,13 @@ inventories, which changes name/body uniqueness.
 Ghidra: a first-query `provider_timeout` covers import and auto-analysis
 (default 330000 ms); when the error names `ghidra.startup_timeout_ms` or
 `ghidra.decompile_timeout_seconds`, raise it with `update_analysis_settings` and
-retry. A timeout never establishes absence of code. `read_bytes` reads
+retry. A timeout never establishes absence of code. To find a known constant or
+instruction idiom, use `search_instructions` (`scalar`, `mnemonic`, `operand`)
+instead of decompiling everything; it does not combine constants split across
+instructions, so no match is not absence, and `truncated: true` means continue
+with `next_cursor`. `inspect_procedure_hardware_instructions` lists a
+procedure's non-MMIO hardware channels (system registers, CSRs, coprocessor
+moves, port I/O, MSRs). `read_bytes` reads
 initialized analysis memory, not a running process; check `returned_bytes` and
 `complete`, and never zero-fill an incomplete read. `address_to_file_offset`
 anchors one address, not a whole table; loader fixups can differ from file bytes.
@@ -181,6 +195,27 @@ empty match as absence). The `unresolved_definitions` collection pages TypeDef
 and MethodDef coordinates whose names failed to decode. Returned-row exhaustion does not prove
 complete metadata.
 
+`inventory_managed_features` lists defined enums, constants passed for enum
+parameters, and GUID literals with method token and IL offset; these survive
+obfuscation and lead to feature code (run it on a localization or contracts
+assembly to name enums defined there). `recover_protobuf_descriptors` decodes
+Google.Protobuf `<File>Reflection` base64 literals into packages, messages,
+services and a FileDescriptorSet usable as a capture's `descriptor_set_path`;
+an empty result does not prove protobuf is unused.
+
+### .NET resources and BAML
+
+An assembly with a CLI Resources directory inventories as `dotnet-assembly`
+through `inspect_artifact`: each embedded ManifestResource is a member (linked
+resources are named only). Extract `<Assembly>.g.resources` and inspect it as a
+resource set (magic `0xBEEFCACE`): members are stored ranges, primitives carry a
+decoded `value`, and serialized objects (`value_kind: "serialized"`) are never
+deserialized, so do not claim their contents. `name_hash_matches` or
+`name_hashes_sorted` false means runtime name lookups fail. `inspect_baml`
+decodes an extracted `.baml` view (element tree, `x:Name`, keys, connection IDs,
+property values, `Binding` paths, resource keys); geometry and system resource
+keys are named, not decoded.
+
 ### .NET NativeAOT
 
 NativeAOT binaries contain native machine code, so CIL decompilers cannot
@@ -196,8 +231,9 @@ not original C# source.
 Use `inspect_artifact` for bundles, archives, ZIP/APK/IPA/MSIX/AppX, ASAR, DMG,
 PyInstaller executables, Godot PCK, UnityFS AssetBundles, WeChat `.wxapkg`,
 U-Boot uImage, Android boot/vendor_boot images, Android OTA `payload.bin`,
-iNES and NES 2.0, Nintendo DS, Nintendo 64 and Mega Drive/Genesis ROMs, Switch
-NSO/NRO, ESP32 app/flash images, macOS flat `.pkg`, ISO 9660, uClinux bFLT,
+iNES and NES 2.0, Nintendo DS, Nintendo 64, Game Boy/GBA and Mega Drive/Genesis
+ROMs, PlayStation `PS-X EXE`, Switch NSO/NRO, ESP32 app/flash images, MCUboot,
+Lua 5.1-5.4 `luac` chunks, MetaTrader `.ex4`/`.ex5`, macOS flat `.pkg`, ISO 9660, uClinux bFLT,
 Android DTBO, sparse and `vbmeta` images, UBI, Qualcomm MBN, Image4, Bun `--compile` and
 `deno compile` executables when the graph and findings help; request
 `detail: "summary"` for large inventories and cite graph manifest IDs. For an
@@ -218,7 +254,14 @@ with a missing LEB has unavailable content. Console ROM checksum or range
 mismatches leave coverage `unknown`. Extract uncompressed DTBO entries for
 `inspect_devicetree`; open bFLT `text.bin` as `raw-binary` with a chosen
 architecture, and Mega Drive `program.bin` as `m68k` with `entry_point`
-`rom.bus_start`. REA does not open the Nintendo 64 image as MIPS.
+`rom.bus_start`. REA does not open the Nintendo 64 or PlayStation image as MIPS.
+MetaTrader bodies and Lua constants are stored, not decrypted, decompiled or
+disassembled (LuaJIT is not recognized); recovering MQL source means reporting
+header facts and saying the body is not decoded. Encrypted MCUboot payloads are
+not extracted; open an unencrypted `payload.bin` as `raw-binary` at the
+post-header slot address. ESP8266 images are never detected: when the user
+names the chip, pass `format: "esp8266-image"` to `open_binary` (segments stay
+`unknown`).
 
 `extract_artifact` materializes the active target's regular files into a fresh
 REA-chosen temporary directory; symlinks and encrypted entries stay inventory
@@ -238,4 +281,4 @@ discard them. Batch renames that collide are rejected per address in
 (`signature_source: user_defined`), not recovered facts; confirm each offset
 against the instructions.
 
-<!-- upstream: morluto/rea@fc6867c .agents/skills/reverse-engineer-anything/references/native-and-artifacts.md -->
+<!-- upstream: morluto/rea@57fb885 .agents/skills/reverse-engineer-anything/references/native-and-artifacts.md -->
