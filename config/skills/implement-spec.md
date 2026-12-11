@@ -32,7 +32,7 @@ Default tracker: GitHub issues in the current repo via `gh`. Read the full issue
 
 The tickets are a **task graph**, not a list of steps. Work the **frontier**: tickets whose blockers are all complete.
 
-Start every subagent with a fresh context window, not a fork of yours. Communicate with subagents primarily through **context pointers** to the spec, tickets, research notes, and previous commits. Run implementers in the background where the harness supports it.
+Delegate all hands-on work, including debugging, to subagents, each started with a fresh context window, not a fork of yours. Communicate with subagents primarily through **context pointers** to the spec, tickets, research notes, and previous commits. Run implementers in the background where the harness supports it.
 
 ## Steps
 
@@ -53,8 +53,8 @@ Start every subagent with a fresh context window, not a fork of yours. Communica
 
 7. Once all tickets are complete, review the full integration diff against the spec, acceptance criteria, and repository coding standards. Use the harness's review agent when available. Have one fresh implementer fix the findings, then verify the fixes and required checks.
 
-8. Mark an existing draft PR ready for review. Otherwise resolve tickets through the tracker's established workflow and report the integration branch. Merging to the integration branch does not mean the work has landed on `main` or been deployed; follow the `ship` fleet skill (config/skills/ship.md) when authorized to integrate further.
+8. If a draft PR exists, rewrite its body (keeping the closing references), comment the review reports on it, and mark it ready for review. Otherwise resolve tickets through the tracker's established workflow and report the integration branch. Merging to the integration branch does not mean the work has landed on `main` or been deployed; follow the `ship` fleet skill (config/skills/ship.md) when authorized to integrate further.
 
 9. Clean up only worktrees created for this run once their work is safely integrated and their trees are clean. Leave Cadre-managed worktrees to the fleet; never force-remove modified or untracked work.
 
-<!-- upstream: mattpocock/skills@4ae2317 skills/engineering/implement-spec/SKILL.md -->
+<!-- upstream: mattpocock/skills@1fffdf0 skills/engineering/implement-spec/SKILL.md -->
