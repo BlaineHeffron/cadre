@@ -251,7 +251,7 @@ If you catch yourself thinking:
 
 **ALL of these mean: STOP. Return to Phase 1.**
 
-**If 3+ fixes failed:** Question the architecture (see Phase 4.5)
+**If 3+ fixes failed:** Question the architecture (see Phase 4, step 5)
 
 ## The User's Signals You're Doing It Wrong
 
@@ -305,4 +305,4 @@ These techniques are part of systematic debugging, each its own fleet skill:
 - **`defense-in-depth`** (config/skills/defense-in-depth.md) - Add validation at multiple layers after finding root cause
 - **`condition-based-waiting`** (config/skills/condition-based-waiting.md) - Replace arbitrary timeouts with condition polling
 
-<!-- upstream: obra/superpowers@22f0b46 skills/systematic-debugging/SKILL.md -->
+<!-- upstream: obra/superpowers@522986d skills/systematic-debugging/SKILL.md -->
