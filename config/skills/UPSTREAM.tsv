@@ -15,7 +15,7 @@ grilling	mattpocock/skills	skills/productivity/grilling/SKILL.md	9169c92
 hitl-loop	mattpocock/skills	skills/engineering/diagnosing-bugs/scripts/hitl-loop.template.sh	24fe0ef
 out-of-scope	mattpocock/skills	skills/engineering/triage/OUT-OF-SCOPE.md	24fe0ef
 skill-mechanics	mattpocock/skills	skills/productivity/writing-for-agents/SKILL-MECHANICS.md	24fe0ef	heavily adapted
-tdd	mattpocock/skills	skills/engineering/tdd/SKILL.md	4ae2317
+tdd	mattpocock/skills	skills/engineering/tdd/SKILL.md	26fa27a
 tdd-mocking	mattpocock/skills	skills/engineering/tdd/mocking.md	24fe0ef
 tdd-tests	mattpocock/skills	skills/engineering/tdd/tests.md	24fe0ef
 to-questionnaire	mattpocock/skills	skills/productivity/to-questionnaire/SKILL.md	24fe0ef
