@@ -55,7 +55,7 @@ test('MCP tool schemas should not grow', async () => {
   const { mcp, servers } = await meterStatic();
   const caps = {
     'monitor server': [servers.monitor.bytes, 28564],
-    'agent-bus server': [servers['agent-bus'].bytes, 9465],
+    'agent-bus server': [servers['agent-bus'].bytes, 9464],
     'dueno profile': [mcp.dueno.bytes, 23688],
     'dueno-full profile': [mcp['dueno-full'].bytes, 38028],
   };
