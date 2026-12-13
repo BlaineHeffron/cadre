@@ -478,7 +478,7 @@ export function buildAgentBusMcpServer({
     },
     {
       name: 'room_send',
-      description: 'Post in non-DM rooms unsubscribed; DMs need membership. Owner gets only results and replies to its messages, not mentions: ask via needs-decision result or reply_to. Summary: <merged|ready|blocked|needs-decision> · PR #n · <one line>. Returns message_id, delivery_count, failed_targets.',
+      description: 'Post in any non-DM room without subscribing; DMs require membership. Owner gets only results and replies to its messages, not mentions: ask via needs-decision result or reply_to. Summary: <merged|ready|blocked|needs-decision> · PR #n · <one line>. Returns message_id, delivery_count, failed_targets.',
       inputSchema: { type: 'object', properties: {
         thread_id: { type: 'string' }, body: { type: 'string' }, summary: { type: 'string', maxLength: 200 }, reply_to: { type: 'string' },
         type: { type: 'string', enum: ['message', 'result'] },
@@ -501,7 +501,7 @@ export function buildAgentBusMcpServer({
     },
     {
       name: 'room_close',
-      description: 'Archive a room without terminating sessions. Any agent may archive a non-DM room without subscribing; DMs require membership. Pending deliveries block closure unless cancel_pending explicitly cancels them. Returns thread_id, status and session results.',
+      description: 'Archive a room without terminating sessions. Any agent may archive a non-DM room; DMs require membership. Pending deliveries block closure unless cancel_pending explicitly cancels them. Returns thread_id, status and session results.',
       inputSchema: { type: 'object', properties: { thread_id: { type: 'string' }, cancel_pending: { type: 'boolean' } },
         required: ['thread_id'], additionalProperties: false },
     },
