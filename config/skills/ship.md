@@ -78,7 +78,7 @@ git push -u origin <feature-branch>
 gh pr create --base <base-branch>
 ```
 
-Use the `pr` fleet skill (config/skills/pr.md) for the PR body. Follow the repo's PR template and conventions if present, and report the URL. Keep the worktree — PR feedback gets fixed there.
+Use the `pr` fleet skill (config/skills/pr.md) for the PR body. Follow the repo's PR template and conventions if present, and report the URL. If a plan executor's final message listed deferred minors or parked findings, copy them into the PR description under "Deferred items": the user reviews there, and it outlives the session. Keep the worktree — PR feedback gets fixed there.
 
 ### Option 2: Merge Locally
 
@@ -114,7 +114,24 @@ Merging to `main` does not deploy. The live service runs from the `cadre-live` w
 
 ## Worktree Cleanup
 
-Fleet-managed worktrees (under `~/.dueno-fleet/agent-worktrees/`) belong to the fleet — leave them in place. Only remove a worktree you created yourself in this session, and never `--force` past a "contains modified or untracked files" refusal on your own initiative: those files exist nowhere else. Show the user `git status --porcelain -uall` output and ask.
+Fleet-managed worktrees (under `~/.dueno-fleet/agent-worktrees/`) belong to the fleet — leave them in place. Only remove a worktree you created yourself in this session.
+
+**Never-committed files are not yours to delete.** Anything `git status --porcelain -uall` lists in a worktree exists nowhere else — not on any branch, not in git history. Do not delete it by any route: no `rm`, `git clean`, `git stash`, `git checkout`/`git restore`, or `git worktree remove --force`. "Clean up" or "remove the worktree" does not cover these files. If that command prints anything, stop cleanup (tests and the chosen integration can still go ahead), leave the worktree, its files and its branch as they are, and ask:
+
+```
+I stopped before removing the worktree, because these files in <path> were never committed and exist nowhere else (not in git history):
+
+<file list>
+
+a. Commit them to <branch>, then I remove the worktree
+b. Move them into <main repo root>, then I remove the worktree
+c. Delete them permanently
+d. Leave the worktree as it is
+
+Which?
+```
+
+Act only on the choice the user picks. No answer (skipped question, non-interactive session) means (d): keep the files, finish the rest of the work, and end with the file list and the question. Never pick (c) for them, and never describe deleted files as recoverable.
 
 ### If the user asks to discard the work
 
@@ -138,10 +155,16 @@ Wait for that exact confirmation, then `git branch -D <feature-branch>`.
 | "They obviously want it merged" | Integration is the user's decision. Present the menu and wait. |
 | "'Yeah, get rid of it' counts as confirmation" | Only the typed word `discard` authorizes deletion. |
 | "The PR is up, so the worktree is clutter now" | PR feedback gets fixed in that worktree. It stays until the work lands. |
+| "Removal refused — `--force` is just finishing the cleanup" | The refusal means files exist only in that worktree. `--force` destroys them permanently. Show the user and ask. |
+| "I'll delete the untracked files first, so removal works without `--force`" | Same loss as `--force`. `rm`, `git clean`, and `git stash` are all deletion here. Show the list and ask. |
+| "They said clean up, so that covers these files" | They asked to clean up a worktree. They have not seen these files. Ask about the files. |
+| "I asked, the question was skipped, so I'll use my judgment" | A skipped question is not a yes. Keep the files, leave the worktree, ask in your final message. |
+| "They're only scratch notes" | You can't know what they're worth. Only the user can. |
+| "They can be restored from git history" | Never-committed files are not in git history. Once deleted, they are gone. |
 | "The merged-result failure is probably flaky" | A failing merged result stops everything. Branch stays put while you investigate. |
 | "The base branch is obviously main" | Confirm the fork point or ask. Merging into the wrong base is expensive to undo. |
 | "The push was rejected — force-push will fix it" | A rejected push means the remote moved. Investigate; force-push only on the user's explicit request. |
 | "Merged to the issue branch, so we're done" | Finished work lands on `origin/main`. Verify with `git merge-base --is-ancestor`. |
 | "I'll prepare for production while I'm here" | Deployment is separate, authorized work. Do not expand scope. |
 
-<!-- upstream: obra/superpowers@b36e082 skills/finishing-a-development-branch/SKILL.md (adapted to fleet merge/deploy invariants) -->
+<!-- upstream: obra/superpowers@522986d skills/finishing-a-development-branch/SKILL.md (adapted to fleet merge/deploy invariants) -->
