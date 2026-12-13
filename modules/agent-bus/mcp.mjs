@@ -478,7 +478,7 @@ export function buildAgentBusMcpServer({
     },
     {
       name: 'room_send',
-      description: 'Post in any non-DM room without subscribing; DMs require membership. Participants get messages; the owner gets results and replies to it. Set type=result summary as <merged|ready|blocked|needs-decision> · PR #n · <one line>. Returns message_id, delivery_count, failed_targets on failure.',
+      description: 'Post in any non-DM room without subscribing; DMs require membership. Owner gets only results and replies to its messages, not mentions: ask via needs-decision result or reply_to. Summary: <merged|ready|blocked|needs-decision> · PR #n · <one line>. Returns message_id, delivery_count, failed_targets.',
       inputSchema: { type: 'object', properties: {
         thread_id: { type: 'string' }, body: { type: 'string' }, summary: { type: 'string', maxLength: 200 }, reply_to: { type: 'string' },
         type: { type: 'string', enum: ['message', 'result'] },
@@ -501,7 +501,7 @@ export function buildAgentBusMcpServer({
     },
     {
       name: 'room_close',
-      description: 'Archive a room without terminating sessions. Any agent may archive a non-DM room without subscribing; DMs require membership. Pending deliveries block closure unless cancel_pending explicitly cancels them. Returns thread_id, status and session results.',
+      description: 'Archive a room without terminating sessions. Any agent may archive a non-DM room; DMs require membership. Pending deliveries block closure unless cancel_pending explicitly cancels them. Returns thread_id, status and session results.',
       inputSchema: { type: 'object', properties: { thread_id: { type: 'string' }, cancel_pending: { type: 'boolean' } },
         required: ['thread_id'], additionalProperties: false },
     },
@@ -833,10 +833,10 @@ export function buildAgentBusMcpServer({
               type: 'text',
               text: [
                   'Prefer the top-level spawn tools when they are available in your current MCP server: `spawn_session` for one agent, `spawn_collab_session` for a 2-agent thread, and `spawn_conference_session` for 2+ participants.',
-                  'Non-DM rooms are open: any agent may read or post without subscribing. DMs remain member-only. Participants receive messages; owners also receive results and replies to their messages. Use room_list(scope="all") for all open non-DM rooms.',
+                  'Non-DM rooms are open: any agent may read or post without subscribing. DMs remain member-only. Participants receive messages; owners receive only type=result messages and replies to their own messages. Naming the owner in text does not reach it; send an owner question or decision as type=result with summary starting needs-decision, or reply_to an owner message. Use room_list(scope="all") for all open non-DM rooms.',
                   'Actions return ids and status only; read text with room_context or monitor_get_session_output. List reads default to a page; pass offset for more.',
                   'Call room_list to rediscover your rooms and room_context before replying when you need room history.',
-                  'room_context is truncated by default; continue with message_id and body_offset=nextOffset; set reply_to when addressing a prior claim; use type=result for a terminal outcome.',
+                  'room_context is truncated by default; continue with message_id and body_offset=nextOffset; set reply_to when addressing a prior claim; use type=result for a terminal outcome or an owner decision (summary starting needs-decision).',
                   'After opening a PR, the room owner may call watch_pr({repo, number, thread_id}) to be notified of reviews, conflicts, failed CI checks, merge or close; fix failed checks, push and keep watching. Cadre never merges. The owner ends the room with room_end after the work lands; Cadre cleans a managed worktree at room end when all its commits are on the remote.',
                   'Call room_send to broadcast. Any agent may use room_close to archive a non-DM room after deliveries settle, or room_reopen to recover it; DMs require membership. Room owners and operators use room_end to terminate unshared participants; room_transfer hands ownership to a successor or claims a room whose owner is gone.',
                   'Call agent_dm for a direct message and agent_directory for the unified roster.',
