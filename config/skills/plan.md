@@ -122,7 +122,7 @@ owns the code, in that task's own step style.]
 
 **Files:**
 - Create: `exact/path/to/file.py`
-- Modify: `exact/path/to/existing.py:123-145`
+- Modify: `exact/path/to/existing.py`
 - Test: `tests/exact/path/to/test.py`
 
 **Interfaces:**
@@ -225,4 +225,4 @@ them to review the plan and choose an execution method before implementation.
 
 Ticket-shaped work goes through the `to-tickets` fleet skill (config/skills/to-tickets.md) instead: tracer-bullet tickets published via `gh`, agent-grabbable by construction.
 
-<!-- upstream: obra/superpowers@22f0b46 skills/writing-plans/SKILL.md -->
+<!-- upstream: obra/superpowers@522986d skills/writing-plans/SKILL.md -->
