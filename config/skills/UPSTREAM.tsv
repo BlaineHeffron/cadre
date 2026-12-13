@@ -33,7 +33,7 @@ defense-in-depth	obra/superpowers	skills/systematic-debugging/defense-in-depth.m
 condition-based-waiting	obra/superpowers	skills/systematic-debugging/condition-based-waiting.md	b36e082
 verify	obra/superpowers	skills/verification-before-completion/SKILL.md	b36e082
 plan	obra/superpowers	skills/writing-plans/SKILL.md	22f0b46	fleet scope-first header added
-ship	obra/superpowers	skills/finishing-a-development-branch/SKILL.md	b36e082	fleet merge/deploy invariants
+ship	obra/superpowers	skills/finishing-a-development-branch/SKILL.md	522986d	fleet merge/deploy invariants
 web-design-review	vercel-labs/web-interface-guidelines	command.md	434b7f9	adapted; fixed local rules, no runtime fetch
 e2e	anthropics/skills	skills/webapp-testing/SKILL.md	0a64e39
 with-server	anthropics/skills	skills/webapp-testing/scripts/with_server.py	0a64e39
