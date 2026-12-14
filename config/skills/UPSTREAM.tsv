@@ -48,4 +48,4 @@ rea-javascript-applications	morluto/rea	.agents/skills/reverse-engineer-anything
 rea-android-applications	morluto/rea	.agents/skills/reverse-engineer-anything/references/android-applications.md	fc6867c	synced to rea-agents-7.0.0 release; condensed
 rea-runtime-observation	morluto/rea	.agents/skills/reverse-engineer-anything/references/runtime-observation.md	fc6867c	synced to rea-agents-7.0.0 release; condensed
 rea-evidence-workflows	morluto/rea	.agents/skills/reverse-engineer-anything/references/evidence-workflows.md	fc6867c	synced to rea-agents-7.0.0 release; condensed
-rea-connection-and-recovery	morluto/rea	.agents/skills/reverse-engineer-anything/references/connection-and-recovery.md	fc6867c	synced to rea-agents-7.0.0 release; fleet-owned registration, no setup
+rea-connection-and-recovery	morluto/rea	.agents/skills/reverse-engineer-anything/references/connection-and-recovery.md	57fb885	synced to rea-agents-7.1.0 release; fleet-owned registration, no setup
