@@ -236,13 +236,30 @@ function startSupervisorAutoCompact(session, log, enqueueSessionCommand = enqueu
   supervisorCompactInterval.unref?.();
 }
 
-function normalizeQueueOption(option = {}, index = 0) {
+// Ids come from the option's value, not its position, so a Telegram button (q:<itemId>:<id>, at most 64 bytes)
+// still answers the same option after the requester reorders them.
+function normalizeQueueOption(option = {}, index = 0, all = []) {
+  const idOf = (entry) => {
+    if (entry?.id) return String(entry.id).trim();
+    const value = String(typeof entry === 'string' ? entry : entry?.value || entry?.label || entry?.text || '').trim();
+    return value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24)
+      || `h${[...value].reduce((hash, char) => (hash * 31 + char.codePointAt(0)) >>> 0, 0).toString(36)}`;
+  };
+  // Replays the earlier options so this id differs from every id already assigned in the item.
+  const used = new Set();
+  let id;
+  for (const entry of [...all.slice(0, index), option]) {
+    const base = idOf(entry);
+    id = base;
+    for (let n = 2; used.has(id); n += 1) id = `${base}_${n}`;
+    used.add(id);
+  }
   if (typeof option === 'string') {
-    return { id: `option_${index + 1}`, label: option, value: option };
+    return { id, label: option, value: option };
   }
   const label = String(option.label || option.value || option.text || '').trim();
   return {
-    id: String(option.id || `option_${index + 1}`).trim(),
+    id,
     label,
     value: String(option.value || label).trim(),
     description: String(option.description || '').trim(),

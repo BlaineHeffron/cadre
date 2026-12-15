@@ -13,8 +13,19 @@ export function cleanTextForSpeech(text = '') {
     .replace(/```[\s\S]*?```/g, ' code block omitted ')
     .replace(/[*_`#>]/g, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 3000);
+    .trim();
+}
+
+// One gtts-cli run per chunk keeps each within its timeout; a longer message becomes several voice notes.
+const MAX_SPEECH_CHARS = 3000;
+
+export function speechChunks(text = '') {
+  const chunks = [];
+  for (const word of cleanTextForSpeech(text).split(' ').filter(Boolean)) {
+    if (chunks.length && chunks.at(-1).length + word.length < MAX_SPEECH_CHARS) chunks[chunks.length - 1] += ` ${word}`;
+    else chunks.push(word);
+  }
+  return chunks;
 }
 
 let cachedDependencyCheck = null;
@@ -39,7 +50,7 @@ export async function speechSynthesisAvailable({ execImpl = exec, force = false 
 }
 
 export async function synthesizeSpeech(text, { execImpl = exec } = {}) {
-  const speech = cleanTextForSpeech(text);
+  const speech = String(text || '').trim();
   if (!speech) throw new Error('no speakable text');
   const workDir = await mkdtemp(join(tmpdir(), 'telegram-tts-'));
   const txtPath = join(workDir, 'text.txt');

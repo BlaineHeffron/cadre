@@ -78,19 +78,19 @@ test('queue pushes and service-worker actions use the authenticated queue answer
   await nextPush;
   assert.equal(sent.length, 1);
   assert.equal(sent[0].url, `/queue?item=${item.id}`);
-  assert.deepEqual(sent[0].actions, [{ action: 'option_1', title: 'Continue' }, { action: 'option_2', title: 'Stop' }]);
+  assert.deepEqual(sent[0].actions, [{ action: 'continue', title: 'Continue' }, { action: 'stop', title: 'Stop' }]);
   await show(sent[0]);
   await click();
   assert.deepEqual(opened, [sent[0].url]);
-  await click('option_1');
+  await click('continue');
   assert.equal(commands.length, 1);
   assert.match(commands[0].text, /Continue/);
   const answered = (await request('GET', '/api/command-center/work-queue?status=all')).json().items.find((entry) => entry.id === item.id);
   assert.equal(answered.status, 'routed');
-  await click('option_2');
+  await click('stop');
   assert.equal(commands.length, 1, 'already answered action is ignored');
   assert.equal(opened.length, 2, 'stale action opens queue for review');
-  assert.equal((await request('POST', `/api/command-center/work-queue/${item.id}/answer`, { optionId: 'option_2' })).statusCode, 409);
+  assert.equal((await request('POST', `/api/command-center/work-queue/${item.id}/answer`, { optionId: 'stop' })).statusCode, 409);
   assert.equal(sent.length, 1, 'answer broadcasts do not notify again');
 
   nextPush = new Promise((resolve) => { pushed = resolve; });

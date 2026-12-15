@@ -155,7 +155,9 @@ export async function agentBusPlugin(app, { wsManager, productionControls = getP
   const delivery = createAgentBusDelivery({ app, store, adapters, wsManager, deliveryInFlight,
     sessionDeliveryInFlight, broadcast, broadcastAlert, resolveAgentSession: participants.resolveAgentSession });
 
-  registerAgentBusRoutes({ app, store, adapters, wsManager, productionControls, deliveryInFlight,
+  // Rooms whose bootstrap is still creating sessions: their reserved participants do not exist yet.
+  const bootstrappingRooms = new Set();
+  registerAgentBusRoutes({ app, store, adapters, wsManager, productionControls, deliveryInFlight, bootstrappingRooms,
     readProviderPreferences: () => getAgentProviderPreferencesSync(), broadcast, broadcastAlert, broadcastThreadSnapshot,
     broadcastThreadSummary, enrichThread, normalizeThreadSummary, threadMatchesStatusFilter, buildStateSnapshotEntry,
     normalizeCollectionLimit, participantKey, participantRef, threadHasParticipant, threadHasOwner, uniqueAgentRefs, isAgentRef,
@@ -164,7 +166,8 @@ export async function agentBusPlugin(app, { wsManager, productionControls = getP
   // Sessions removed without the delete hook (pruned external sessions, rooms stranded by older builds) leave their
   // rooms through it. Ended sessions that can still resume keep theirs. Rooms are read first so a mid-sweep joiner is kept.
   async function sweepStaleRooms() {
-    const refs = new Map(store.listThreads({ status: 'open' }).flatMap((thread) => thread.participants || [])
+    const refs = new Map(store.listThreads({ status: 'open' }).filter((thread) => !bootstrappingRooms.has(thread.id))
+      .flatMap((thread) => thread.participants || [])
       .filter((ref) => adapters[ref.kind]).map((ref) => [participantKey(ref), participantRef(ref)]));
     for (const [kind, adapter] of Object.entries(adapters)) {
       // A kind that cannot list its sessions (disabled or failing) keeps its rooms.
@@ -177,6 +180,8 @@ export async function agentBusPlugin(app, { wsManager, productionControls = getP
       if (gone) await notifyAgentSessionDeleted(ref);
     }
   }
+
+  app.agentBusLifecycle.sweepStaleRooms = sweepStaleRooms;
 
   // A worker's bus is empty: its observer would reap live collab worktrees as orphans.
   if (config.role !== 'worker') createAgentBusObserver({ app, store, adapters, wsManager, deliveryInFlight, sweepStaleRooms,

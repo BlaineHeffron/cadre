@@ -535,7 +535,7 @@ export class TelegramSender {
       const messages = await readJsonFile(this.messagesPath(), {});
       const recorded = {
         session_id: session.session_id || '',
-        text: String(session.text || '').slice(0, 4000),
+        text: String(session.text || ''),
         short: session.short || shortSessionId(session.session_id),
         cwd: session.cwd || '',
         tmux_session: session.tmux_session || '',
