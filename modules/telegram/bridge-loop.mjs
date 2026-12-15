@@ -63,14 +63,17 @@ function queueItemText(item = {}, limit) {
     `❓ ${item.title} [${item.priority}]`,
     item.sessionId ? `From: ${item.sessionKind}:${item.sessionId}` : '',
     item.question !== item.title ? item.question : '',
+    (item.options || []).map((option, index) => `${index + 1}. ${option.label}`).join('\n'),
     item.details,
   ].filter(Boolean).join('\n\n'), limit - Array.from(footer).length - 2);
   return footer ? `${body}\n\n${footer}` : body;
 }
 
-// After a requester edit, option indices on an already-delivered button may point at a different option.
-function queueButtonsLive(item = {}) {
-  return item.status === 'open' && !item.operatorAction && !(item.events || []).some((event) => event.type === 'updated');
+// Keyed by option id, so they stay live across requester edits; Telegram caps callback_data at 64 bytes.
+function queueButtons(item = {}) {
+  if (item.status !== 'open' || item.operatorAction) return [];
+  return (item.options || []).map((option) => ({ text: option.label, callback_data: `q:${item.id}:${option.id}` }))
+    .filter((button) => Buffer.byteLength(button.callback_data) <= 64);
 }
 
 function updateMessage(update = {}) {
@@ -365,10 +368,10 @@ export class TelegramBridgeLoop {
     }
 
     const queueMessages = await readJsonFile(this.queueMessagesPath(), {});
-    const [queueTag, queueItemId, optionIndex] = String(callback?.data || '').split(':');
+    const [queueTag, queueItemId, ...optionId] = String(callback?.data || '').split(':');
     if (queueTag === 'q') {
       const recorded = queueMessages[queueItemId] === Number(message.message_id);
-      return this.handleQueueAnswer({ updateId, processed, message, callback, itemId: recorded ? queueItemId : '', optionIndex: Number(optionIndex) });
+      return this.handleQueueAnswer({ updateId, processed, message, callback, itemId: recorded ? queueItemId : '', optionId: optionId.join(':') });
     }
     const repliedQueueItemId = !callback && Object.keys(queueMessages)
       .find((itemId) => queueMessages[itemId] === Number(message.reply_to_message?.message_id));
@@ -557,7 +560,7 @@ export class TelegramBridgeLoop {
   }
 
   // Answers go through the same HTTP route as the dashboard, so routing and operator-action auth are unchanged.
-  async handleQueueAnswer({ updateId, processed, message, callback = null, itemId, optionIndex, text }) {
+  async handleQueueAnswer({ updateId, processed, message, callback = null, itemId, optionId, text }) {
     if (callback?.id) {
       await this.sender.answerCallbackQuery(callback.id, 'Answering…').catch((error) => {
         this.logger?.warn?.(`telegram callback ack failed: ${error.message || error}`);
@@ -570,11 +573,11 @@ export class TelegramBridgeLoop {
       try {
         const queue = await this.requestImpl('/api/command-center/work-queue?status=all');
         const item = queue?.items?.find((entry) => entry.id === itemId);
-        const option = callback ? item?.options?.[optionIndex] : null;
+        const option = callback ? item?.options?.find((entry) => entry.id === optionId) : null;
         if (!item) throw new Error('Queue item not found');
         if (item.status !== 'open') throw new Error(item.answer ? 'Already answered' : `Status: ${item.status}`);
-        if (callback && !queueButtonsLive(item)) throw new Error(item.operatorAction ? 'Answer in the dashboard' : 'Options changed; answer in the dashboard');
-        if (callback ? !option : !item.allowFreeform || !text) throw new Error('Choose one of the options');
+        if (item.operatorAction && callback) throw new Error('Answer in the dashboard');
+        if (callback ? !option : !item.allowFreeform || !text) throw new Error(callback ? 'Options changed; answer in the dashboard' : 'Choose one of the options');
         await this.requestImpl(`/api/command-center/work-queue/${encodeURIComponent(itemId)}/answer`, {
           method: 'POST',
           body: option ? { optionId: option.id } : { answer: text },
@@ -610,9 +613,7 @@ export class TelegramBridgeLoop {
     const text = queueItemText(item, (await this.sender.loadConfig()).maxMsgLength);
     // Checked after the local reads so a stop() that races a just-queued sync still wins.
     if (!this.running) return null;
-    const buttons = queueButtonsLive(item)
-      ? item.options.map((option, index) => ({ text: option.label, callback_data: `q:${item.id}:${index}` }))
-      : [];
+    const buttons = queueButtons(item);
     if (messages[item.id]) return this.sender.editMessageText(messages[item.id], text, { buttons });
     if (item.status !== 'open') return null;
     const { threadId } = await this.sender.resolveTopic(QUEUE_ROUTE);

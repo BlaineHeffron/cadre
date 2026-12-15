@@ -37,6 +37,17 @@ describe('telegram transcript extraction', () => {
     assert.equal(extractClaudeAssistantText(content), 'first\n\nsecond');
   });
 
+  it('skips Claude api-request-blob copies of earlier assistant messages', () => {
+    const ask = { type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'Old?', choices: [{ label: 'A' }] }] } };
+    const content = jsonl([
+      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'new reply' }] } },
+      { type: 'api-request-blob', sessionId: 's', hash: 'h', message: { role: 'assistant', content: [{ type: 'text', text: 'earlier reply' }, ask] } },
+    ]);
+
+    assert.equal(extractClaudeAssistantText(content), 'new reply');
+    assert.equal(extractClaudeOperatorQuestion(content), null);
+  });
+
   it('renders Claude user and assistant turns with dividers', () => {
     const content = jsonl([
       { message: { role: 'user', content: 'show $x^2$' } },

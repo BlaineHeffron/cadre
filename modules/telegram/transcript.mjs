@@ -129,7 +129,8 @@ export function extractClaudeAssistantText(content = '') {
   for (const record of parseJsonLines(content)) {
     const message = record?.message && typeof record.message === 'object' ? record.message : record;
     const role = message?.role || record?.role;
-    if (role !== 'assistant' && record?.type !== 'assistant') continue;
+    // Claude Code's api-request-blob lines replay earlier assistant messages; Pi types its records 'message'.
+    if (record?.type !== 'assistant' && (role !== 'assistant' || (record?.type && record.type !== 'message'))) continue;
     const body = message?.content ?? record?.content;
     const text = textFromClaudeContent(body).trim();
     if (text) messages.push(text);
@@ -142,7 +143,8 @@ export function extractClaudeOperatorQuestion(content = '') {
   for (const record of parseJsonLines(content)) {
     const message = record?.message && typeof record.message === 'object' ? record.message : record;
     const role = message?.role || record?.role;
-    if (role !== 'assistant' && record?.type !== 'assistant') continue;
+    // Claude Code's api-request-blob lines replay earlier assistant messages; Pi types its records 'message'.
+    if (record?.type !== 'assistant' && (role !== 'assistant' || (record?.type && record.type !== 'message'))) continue;
     const body = message?.content ?? record?.content;
     if (!Array.isArray(body)) continue;
     for (const block of body) {
