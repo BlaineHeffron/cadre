@@ -245,8 +245,15 @@ function normalizeQueueOption(option = {}, index = 0, all = []) {
     return value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24)
       || `h${[...value].reduce((hash, char) => (hash * 31 + char.codePointAt(0)) >>> 0, 0).toString(36)}`;
   };
-  const duplicates = all.slice(0, index).filter((entry) => idOf(entry) === idOf(option)).length;
-  const id = duplicates ? `${idOf(option)}_${duplicates + 1}` : idOf(option);
+  // Replays the earlier options so this id differs from every id already assigned in the item.
+  const used = new Set();
+  let id;
+  for (const entry of [...all.slice(0, index), option]) {
+    const base = idOf(entry);
+    id = base;
+    for (let n = 2; used.has(id); n += 1) id = `${base}_${n}`;
+    used.add(id);
+  }
   if (typeof option === 'string') {
     return { id, label: option, value: option };
   }

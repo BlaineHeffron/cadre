@@ -129,10 +129,10 @@ describe('telegram Command Queue topic', () => {
   it('keeps an old button on its option after the requester reorders the options', async () => {
     const { loop, sent } = await bridge();
     const requester = { type: 'agent', kind: 'codex', sessionId: 'sess-1' };
-    const item = await addItem({ options: ['Ship it', 'Hold', 'Hold'] }, { principal: requester });
+    const item = await addItem({ options: ['Ship it', 'Hold', 'Hold', 'Hold 2'] }, { principal: requester });
     await loop.queueSync;
     const [, hold] = sent()[0].body.reply_markup.inline_keyboard.flat();
-    assert.deepEqual(item.options.map((option) => option.id), ['ship_it', 'hold', 'hold_2']);
+    assert.deepEqual(item.options.map((option) => option.id), ['ship_it', 'hold', 'hold_2', 'hold_2_2']);
     await queue.updateHumanQueueItem(item.id, { options: ['Roll back', 'Hold', 'Ship it'] },
       { persist: false, principal: requester });
     await loop.queueSync;
