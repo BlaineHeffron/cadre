@@ -611,6 +611,40 @@ describe('telegram bridge inbound loop', () => {
     });
   });
 
+  it('voices every page of a paged message when Listen is tapped', async () => {
+    await withTempState(async (stateDir) => {
+      const sent = [];
+      const voices = [];
+      const sender = new TelegramSender({
+        stateDir,
+        ttsAvailable: async () => true,
+        fetchImpl: async (url, options = {}) => {
+          if (url.endsWith('/sendVoice')) voices.push(options.body);
+          if (url.endsWith('/createForumTopic')) return response({ ok: true, result: { message_thread_id: 177 } });
+          if (!url.endsWith('/sendMessage')) return response({ ok: true, result: true });
+          sent.push({ message_id: 900 + sent.length, ...JSON.parse(options.body) });
+          return response({ ok: true, result: { message_id: sent.at(-1).message_id } });
+        },
+      });
+      const speeches = [];
+      const loop = new TelegramBridgeLoop({ sender, stateDir, listSessions: async () => [session()],
+        synthesizeSpeech: async (text) => { speeches.push(text); return Buffer.from('OGG'); }, logger: { warn() {} } });
+      const text = Array.from({ length: 1500 }, (_, i) => `word${i}`).join(' ');
+      await sender.deliver({ route: { sessionId: 'session-123456', key: 'session:session-123456', name: 'demo' }, text });
+      assert.ok(sent.length > 1);
+      const listen = sent.find((page) => page.reply_markup?.inline_keyboard.flat().some((b) => b.callback_data === 'tts'));
+
+      await loop.handleUpdate({ update_id: 30, callback_query: { id: 'cb-pages', data: 'tts',
+        message: { message_id: listen.message_id, chat: { id: -100123 }, message_thread_id: 177, text: listen.text } } });
+      await loop.drainTtsJobs();
+
+      assert.equal(speeches.join(' '), text);
+      assert.ok(speeches.length > 1 && speeches.every((speech) => speech.length <= 3000));
+      assert.equal(voices.length, speeches.length);
+      assert.ok(voices.every((form) => form.get('reply_to_message_id') === String(listen.message_id)));
+    });
+  });
+
   it('resolves thread-scoped topics to a live bus participant when the recorded session is gone', async () => {
     await withTempState(async (stateDir) => {
       await writeFile(join(stateDir, 'topics.json'), JSON.stringify({

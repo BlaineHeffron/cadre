@@ -126,6 +126,24 @@ describe('telegram Command Queue topic', () => {
     assert.deepEqual(edit.body.reply_markup.inline_keyboard, []);
   });
 
+  it('keeps an old button on its option after the requester reorders the options', async () => {
+    const { loop, sent } = await bridge();
+    const requester = { type: 'agent', kind: 'codex', sessionId: 'sess-1' };
+    const item = await addItem({ options: ['Ship it', 'Hold', 'Hold'] }, { principal: requester });
+    await loop.queueSync;
+    const [, hold] = sent()[0].body.reply_markup.inline_keyboard.flat();
+    assert.deepEqual(item.options.map((option) => option.id), ['ship_it', 'hold', 'hold_2']);
+    await queue.updateHumanQueueItem(item.id, { options: ['Roll back', 'Hold', 'Ship it'] },
+      { persist: false, principal: requester });
+    await loop.queueSync;
+
+    assert.equal(await loop.handleUpdate(callback(11, hold.callback_data, 500)), true);
+    await loop.drainQueueAnswerJobs();
+    loop.stop();
+    assert.equal(item.answer.optionId, 'hold');
+    assert.equal(commands.at(-1).text, `Answer for Command Center queue item ${item.id}:\nHold`);
+  });
+
   it('keeps polling and acks later taps while a queue answer request is parked', { timeout: 2000 }, async () => {
     const { loop, calls } = await bridge();
     const item = await addItem();

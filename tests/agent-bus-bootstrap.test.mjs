@@ -69,6 +69,28 @@ test('failed real launch closes the room, terminates created peers, and preserve
   assert.equal((await run('tmux', ['has-session', '-t', 'attached'])).code, 0);
 });
 
+test('a stale-room sweep during bootstrap keeps participants still being created', async (t) => {
+  const h = await createAgentBusHarness(); t.after(() => h.cleanup());
+  h.createResponders.claude = async () => { await h.app.agentBusLifecycle.sweepStaleRooms(); };
+  const response = await h.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: h.authHeaders, payload: {
+    participants: [{ kind: 'codex', create: true }, { kind: 'claude', create: true }],
+  } });
+  assert.equal(response.statusCode, 200, response.body);
+  const { id } = response.json().thread;
+  const claude = { kind: 'claude', sessionId: h.createdSessions.claude[0].sessionId };
+  assert.deepEqual(h.store.getThread(id).thread.participants.map((p) => p.kind), ['codex', 'claude']);
+  assert.equal(h.store.getThread(id).messages.some((m) => m.from.sessionId === 'agent-bus'), false);
+
+  // A real deletion still leaves every room and tells an owner.
+  const owner = { kind: 'codex', sessionId: 'codex-1' };
+  const owned = await h.store.createThread({ title: 'owned', createdBy: owner, participants: [owner, claude] });
+  h.sessionCatalog.claude.delete(claude.sessionId);
+  await h.app.agentBusLifecycle.sweepStaleRooms();
+  assert.deepEqual(h.store.getThread(id).thread.participants.map((p) => p.kind), ['codex']);
+  assert.deepEqual(h.store.getThread(owned.id).messages.map((m) => m.body),
+    [`claude:${claude.sessionId} was deleted before posting a result.`]);
+});
+
 test('onboarding without a room channel omits collab workflow and tools', () => {
   const prompt = renderCollabOnboarding({ self: { kind: 'codex', sessionId: 'solo' }, busAvailable: false });
   assert.match(prompt, /This session has no shared room channel/);

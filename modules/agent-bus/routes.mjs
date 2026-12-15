@@ -73,7 +73,7 @@ function createdByFromRequest(req) {
   return { kind: String(principal.kind), sessionId: String(principal.sessionId) };
 }
 
-export function registerAgentBusRoutes({ app, store, adapters, wsManager, productionControls, deliveryInFlight,
+export function registerAgentBusRoutes({ app, store, adapters, wsManager, productionControls, deliveryInFlight, bootstrappingRooms,
   broadcast, broadcastAlert, broadcastThreadSnapshot, broadcastThreadSummary, enrichThread, normalizeThreadSummary,
   threadMatchesStatusFilter, buildStateSnapshotEntry, normalizeCollectionLimit, participantKey, participantRef,
   threadHasParticipant, threadHasOwner, uniqueAgentRefs, isAgentRef, resolveAgentSession, planParticipant, executeParticipantPlan,
@@ -253,6 +253,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
         threadId: roomId, title: req.body.title, initialTask: req.body.initialTask,
         participantTask: requested[index]?.initialTask, merge: (worktree || Object.values(remote)[0])?.merge,
       }));
+      bootstrappingRooms.add(roomId);
       thread = await store.createThread({ id: roomId, title: req.body.title, projectKey: req.body.projectKey,
         participants: roster.map(participantRef), metadata: { source: 'bootstrap', ...(worktree ? { worktree } : {}),
           ...(Object.keys(remote).length ? { machineWorktrees: Object.fromEntries(Object.entries(remote).map(([machine, metadata]) => [machine,
@@ -315,6 +316,8 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
       for (const [machine, metadata] of Object.entries(remote)) machineWorktrees[machine] = await app.machineWorktree(machine, { cleanup: metadata, spawnFailed: true });
       if (thread) await broadcastThreadSummary(thread.id);
       return reply.code(400).send({ ...(result ? { worktree: result } : {}), ...(Object.keys(remote).length ? { machineWorktrees } : {}), error: err.message, ...(err.rollbackError ? { rollbackError: err.rollbackError, worktree: { removed: false, report: `worktree: kept (${err.rollbackError})` } } : {}), ...(err.code ? { code: err.code } : {}) });
+    } finally {
+      bootstrappingRooms.delete(roomId);
     }
   });
 

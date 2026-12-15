@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { TELEGRAM_OPERATOR_POLICY } from '../platform/auth.mjs';
 import { buildSentStore, listSessionsFromRegistry } from './relay.mjs';
-import { synthesizeSpeech } from './tts.mjs';
+import { speechChunks, synthesizeSpeech } from './tts.mjs';
 
 const DEFAULT_STATE_DIR = join(homedir(), '.claude/telegram');
 const DEFAULT_POLL_TIMEOUT_SEC = 5;
@@ -647,11 +647,13 @@ export class TelegramBridgeLoop {
   enqueueTtsJob({ text, message }) {
     const job = (async () => {
       try {
-        const voice = await this.synthesizeSpeech(text);
-        await this.sender.sendVoiceMessage(voice, {
-          threadId: Number(message.message_thread_id) || undefined,
-          replyToMessageId: message.message_id,
-        });
+        for (const chunk of speechChunks(text)) {
+          const voice = await this.synthesizeSpeech(chunk);
+          await this.sender.sendVoiceMessage(voice, {
+            threadId: Number(message.message_thread_id) || undefined,
+            replyToMessageId: message.message_id,
+          });
+        }
       } catch (error) {
         this.logger?.warn?.(`telegram tts failed: ${error.message || error}`);
       }
