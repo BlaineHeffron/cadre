@@ -105,13 +105,13 @@ describe('telegram Command Queue topic', () => {
     assert.deepEqual(calls.find((call) => call.method === 'createForumTopic').body.name, 'Command Queue');
     const [post] = sent();
     assert.equal(post.body.message_thread_id, 77);
-    assert.match(post.body.text, /Deploy\? \[high\][\s\S]*From: codex:sess-1[\s\S]*Deploy the release now\?[\s\S]*Tests are green\./);
+    assert.match(post.body.text, /Deploy\? \[high\][\s\S]*From: codex:sess-1[\s\S]*Deploy the release now\?\n\n1\. Ship it\n2\. Hold\n\nTests are green\./);
     assert.deepEqual(post.body.reply_markup.inline_keyboard, [
-      [{ text: 'Ship it', callback_data: `q:${item.id}:0` }],
-      [{ text: 'Hold', callback_data: `q:${item.id}:1` }],
+      [{ text: 'Ship it', callback_data: `q:${item.id}:yes` }],
+      [{ text: 'Hold', callback_data: `q:${item.id}:no` }],
     ]);
 
-    assert.equal(await loop.handleUpdate(callback(1, `q:${item.id}:1`, 500)), true);
+    assert.equal(await loop.handleUpdate(callback(1, `q:${item.id}:no`, 500)), true);
     await loop.drainQueueAnswerJobs();
     await loop.queueSync;
     loop.stop();
@@ -144,7 +144,7 @@ describe('telegram Command Queue topic', () => {
       }
       return request(path, options);
     };
-    loop.sender.getUpdates = async () => [callback(7, `q:${item.id}:0`, 500), callback(8, `q:${second.id}:0`, 501)];
+    loop.sender.getUpdates = async () => [callback(7, `q:${item.id}:yes`, 500), callback(8, `q:${second.id}:yes`, 501)];
     try {
       await loop.pollOnce();
       await started;
@@ -168,7 +168,7 @@ describe('telegram Command Queue topic', () => {
     let release;
     deliveryGate = new Promise((resolve) => { release = resolve; });
     try {
-      await loop.handleUpdate(callback(10, `q:${item.id}:0`, 500));
+      await loop.handleUpdate(callback(10, `q:${item.id}:yes`, 500));
       while (!commands.some((command) => command.text.includes(item.id))) await new Promise((resolve) => setImmediate(resolve));
       await loop.queueSync;
       const edit = calls.find((call) => call.method === 'editMessageText');
@@ -188,7 +188,7 @@ describe('telegram Command Queue topic', () => {
     const item = await addItem();
     await loop.queueSync;
     await app.inject({ method: 'POST', url: `/api/command-center/work-queue/${item.id}/answer`, payload: { optionId: 'yes' } });
-    assert.equal(await loop.handleUpdate(callback(8, `q:${item.id}:0`, 500)), true);
+    assert.equal(await loop.handleUpdate(callback(8, `q:${item.id}:yes`, 500)), true);
     await loop.drainQueueAnswerJobs();
     assert.equal(sent().at(-1).body.text, 'Already answered');
     assert.equal(sent().at(-1).body.message_thread_id, 77);
@@ -204,7 +204,7 @@ describe('telegram Command Queue topic', () => {
       if (options?.method === 'POST') throw new Error('Answer unavailable; try again');
       return request(path, options);
     };
-    assert.equal(await loop.handleUpdate(callback(9, `q:${item.id}:0`, 500)), true);
+    assert.equal(await loop.handleUpdate(callback(9, `q:${item.id}:yes`, 500)), true);
     await loop.drainQueueAnswerJobs();
     assert.equal(sent().at(-1).body.text, 'Answer unavailable; try again');
     assert.equal(sent().at(-1).body.message_thread_id, 77);
@@ -247,8 +247,11 @@ describe('telegram Command Queue topic', () => {
     assert.match(edits[0].text, /Status: (answered|routed) · Ship it/);
     assert.match(edits[1].text, /Status: routed · Ship it/);
     assert.equal(edits[2].message_id, 501);
-    assert.match(edits[2].text, /Rebase onto main\?/);
-    assert.deepEqual(edits[2].reply_markup.inline_keyboard, []);
+    assert.match(edits[2].text, /Rebase onto main\?\n\n1\. Ship it\n2\. Hold/);
+    assert.deepEqual(edits[2].reply_markup.inline_keyboard, [
+      [{ text: 'Ship it', callback_data: `q:${withdrawn.id}:yes` }],
+      [{ text: 'Hold', callback_data: `q:${withdrawn.id}:no` }],
+    ]);
     assert.match(edits[3].text, /Status: withdrawn/);
     assert.deepEqual(edits[3].reply_markup.inline_keyboard, []);
   });
@@ -262,12 +265,32 @@ describe('telegram Command Queue topic', () => {
     assert.deepEqual(post.body.reply_markup, undefined);
 
     // A forged approve callback is refused.
-    assert.equal(await loop.handleUpdate(callback(3, `q:${item.id}:0`, 500)), true);
+    assert.equal(await loop.handleUpdate(callback(3, `q:${item.id}:yes`, 500)), true);
     await loop.drainQueueAnswerJobs();
     assert.equal(loop.status().lastIgnoredUpdate.reason, 'queue_answer_failed');
     loop.stop();
     assert.equal(item.status, 'open');
     assert.equal(sent().at(-1).body.text, 'Answer in the dashboard');
+  });
+
+  it('keeps an updated item answerable from its buttons, resolving the option by id', async () => {
+    const { loop, calls } = await bridge();
+    const agent = { type: 'agent', kind: 'codex', sessionId: 'sess-1' };
+    const item = await addItem({}, { principal: agent });
+    await loop.queueSync;
+    await queue.updateHumanQueueItem(item.id, { options: [{ id: 'no', label: 'Hold' }, { id: 'later', label: 'Ship tomorrow' }, { id: 'yes', label: 'Ship it' }] }, { persist: false, principal: agent });
+    await loop.queueSync;
+    const edit = calls.filter((call) => call.method === 'editMessageText').at(-1).body;
+    assert.match(edit.text, /1\. Hold\n2\. Ship tomorrow\n3\. Ship it/);
+    assert.deepEqual(edit.reply_markup.inline_keyboard.map(([button]) => button.callback_data), ['no', 'later', 'yes'].map((id) => `q:${item.id}:${id}`));
+
+    // The button delivered before the edit still answers with the option it showed.
+    assert.equal(await loop.handleUpdate(callback(11, `q:${item.id}:yes`, 500)), true);
+    await loop.drainQueueAnswerJobs();
+    await loop.queueSync;
+    loop.stop();
+    assert.equal(item.answer.optionId, 'yes');
+    assert.equal(item.answer.text, 'Ship it');
   });
 
   it('rejects a button tapped after the options changed', async () => {
@@ -276,7 +299,7 @@ describe('telegram Command Queue topic', () => {
     const item = await addItem({}, { principal: agent });
     await queue.updateHumanQueueItem(item.id, { options: ['Hold', 'Ship it'] }, { persist: false, principal: agent });
     await loop.queueSync;
-    assert.equal(await loop.handleUpdate(callback(5, `q:${item.id}:0`, 500)), true);
+    assert.equal(await loop.handleUpdate(callback(5, `q:${item.id}:yes`, 500)), true);
     await loop.drainQueueAnswerJobs();
     assert.equal(loop.status().lastIgnoredUpdate.reason, 'queue_answer_failed');
     loop.stop();
@@ -290,7 +313,7 @@ describe('telegram Command Queue topic', () => {
     await addItem({ title: 'Second' });
     await loop.queueSync;
     // Message 501 belongs to the second item; a payload naming the first item there is refused.
-    assert.equal(await loop.handleUpdate(callback(6, `q:${first.id}:0`, 501)), true);
+    assert.equal(await loop.handleUpdate(callback(6, `q:${first.id}:yes`, 501)), true);
     await loop.drainQueueAnswerJobs();
     assert.equal(loop.status().lastIgnoredUpdate.reason, 'queue_answer_failed');
     loop.stop();
@@ -323,7 +346,7 @@ describe('telegram Command Queue topic', () => {
     const { loop } = await bridge();
     const item = await addItem();
     await loop.queueSync;
-    assert.equal(await loop.handleUpdate(callback(4, `q:${item.id}:0`, 500, -999)), false);
+    assert.equal(await loop.handleUpdate(callback(4, `q:${item.id}:yes`, 500, -999)), false);
     loop.stop();
     assert.equal(loop.status().lastIgnoredUpdate.reason, 'wrong_chat');
     assert.equal(item.status, 'open');

@@ -416,7 +416,8 @@ export class TelegramSender {
     return result.lastMessageId;
   }
 
-  async sendMessagePages(text, { threadId, buttons, header = '', ping = false } = {}) {
+  // startPage skips pages already sent; onPage runs after each page lands.
+  async sendMessagePages(text, { threadId, buttons, header = '', ping = false, startPage = 0, onPage } = {}) {
     const config = await this.loadConfig();
     const messageIds = [];
     const cleanHeader = String(header || '').trim();
@@ -434,6 +435,7 @@ export class TelegramSender {
     const inlineKeyboard = telegramButtons(buttons);
     const pinged = this.claimPing(ping);
     for (const [index, page] of pages.entries()) {
+      if (index < startPage) continue;
       // A paged message pings once, on its last page.
       const pageText = cleanHeader ? `${cleanHeader}\n${page}` : page;
       const payload = { text: pageText, ...linkEntities(pageText), disable_notification: !(pinged && index === pages.length - 1) };
@@ -444,9 +446,10 @@ export class TelegramSender {
       const result = await this.telegramPost('sendMessage', payload);
       const messageId = Number(result.message_id);
       if (Number.isFinite(messageId)) messageIds.push(messageId);
+      await onPage?.(index, messageId);
     }
     const lastMessageId = messageIds.at(-1);
-    if (!Number.isFinite(lastMessageId)) {
+    if (!Number.isFinite(lastMessageId) && startPage < pages.length) {
       throw new Error('Telegram sendMessage response missing message_id');
     }
     return { lastMessageId, messageIds };
@@ -578,7 +581,7 @@ export class TelegramSender {
     });
   }
 
-  async deliver({ route, text, buttons, header = '', ping = false } = {}) {
+  async deliver({ route, text, buttons, header = '', ping = false, startPage = 0, onPage } = {}) {
     let resolved = await this.resolveTopic(route);
     let includeTtsButton = false;
     try {
@@ -590,27 +593,39 @@ export class TelegramSender {
       ...(Array.isArray(buttons) ? buttons : []),
       ...(includeTtsButton ? [{ text: '🔊 Listen', callback_data: 'tts' }] : []),
     ];
-    let sent;
+    const messageIds = [];
+    const send = () => this.sendMessagePages(text, {
+      threadId: resolved.threadId,
+      buttons: allButtons,
+      header,
+      ping,
+      startPage,
+      onPage: async (index, msgId) => {
+        startPage = index + 1;
+        if (Number.isFinite(msgId)) {
+          messageIds.push(msgId);
+          await this.recordMessage(msgId, {
+            session_id: route.sessionId || '',
+            short: route.short || shortSessionId(route.sessionId),
+            cwd: route.cwd || '',
+            tmux_session: route.tmux_session || '',
+            backend: route.backend || '',
+            text,
+            thread_id: resolved.threadId,
+            topic_key: resolved.topicKey,
+          });
+        }
+        await onPage?.(index, msgId);
+      },
+    });
     try {
-      sent = await this.sendMessagePages(text, { threadId: resolved.threadId, buttons: allButtons, header, ping });
+      await send();
     } catch (error) {
       if (!isMissingThreadError(error)) throw error;
       resolved = await this.resolveTopic(route, { recreate: true });
-      sent = await this.sendMessagePages(text, { threadId: resolved.threadId, buttons: allButtons, header, ping });
+      await send();
     }
-    for (const msgId of sent.messageIds) {
-      await this.recordMessage(msgId, {
-        session_id: route.sessionId || '',
-        short: route.short || shortSessionId(route.sessionId),
-        cwd: route.cwd || '',
-        tmux_session: route.tmux_session || '',
-        backend: route.backend || '',
-        text,
-        thread_id: resolved.threadId,
-        topic_key: resolved.topicKey,
-      });
-    }
-    return { msgId: sent.lastMessageId, messageIds: sent.messageIds, threadId: resolved.threadId, topicKey: resolved.topicKey };
+    return { msgId: messageIds.at(-1), messageIds, threadId: resolved.threadId, topicKey: resolved.topicKey };
   }
 }
 

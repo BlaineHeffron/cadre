@@ -218,6 +218,52 @@ describe('telegram relay loop', () => {
     });
   });
 
+  it('never resends pages that landed when a later page fails', async () => {
+    await withTempDir(async (stateDir) => {
+      await writeFile(join(stateDir, 'config.env'), 'TELEGRAM_BOT_TOKEN="t"\nTELEGRAM_CHAT_ID=-100123\nMAX_MSG_LENGTH=100\n');
+      const sends = [];
+      let failPage = 2;
+      const sender = new TelegramSender({
+        stateDir,
+        sleep: async () => {},
+        logger: { warn() {} },
+        fetchImpl: async (url, options = {}) => {
+          const body = JSON.parse(options.body || '{}');
+          if (url.endsWith('/createForumTopic')) return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_thread_id: 177, name: body.name } }) };
+          const page = Number(/\[(\d+)\/\d+\]/.exec(body.text)?.[1]);
+          if (page === failPage) {
+            failPage = 0;
+            return { ok: false, status: 400, json: async () => ({ ok: false, description: 'Bad Request' }) };
+          }
+          sends.push(page);
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 100 + sends.length } }) };
+        },
+      });
+      const path = join(stateDir, 'rollout.jsonl');
+      const bindingStore = buildBindingStore({ stateDir });
+      await bindingStore.load();
+      await bindingStore.bind('session-123456', { path, anchor: 'identity', ino: 1, runtime: 'codex', workDir: '/tmp/project' });
+      const text = Array.from({ length: 12 }, (_, index) => `line ${index} of a long reply`).join('\n');
+      const loop = buildLoop({
+        stateDir,
+        sessions: [session()],
+        deliveries: [],
+        bindingStore,
+        sender,
+        logger: { warn() {}, error() {} },
+        transcriptDeltas: { [path]: (offset) => (offset < 50 ? { text, nextOffset: 50, path } : { text: '', nextOffset: offset, path }) },
+        states: { 'session-123456': ['working'] },
+      });
+
+      await loop.step();
+      assert.deepEqual(sends, [1], 'page 2 failed after page 1 landed');
+      await loop.step();
+      await loop.step();
+      assert.ok(sends.length > 3);
+      assert.deepEqual(sends, Array.from({ length: sends.length }, (_, index) => (index === 0 ? 1 : index + 1)), 'the retry resumes at page 2 and sends each page once');
+    });
+  });
+
   it('pings once per finished turn or blocked prompt, never for mid-turn output, with one cooldown across topics', async () => {
     await withTempDir(async (stateDir) => {
       await writeFile(join(stateDir, 'config.env'), 'TELEGRAM_BOT_TOKEN="t"\nTELEGRAM_CHAT_ID=-100123\n');

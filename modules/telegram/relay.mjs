@@ -660,6 +660,8 @@ export class TelegramRelayLoop {
       this.transcriptBytesAdvanced += nextOffset - startOffset;
       return false;
     }
+    // Pages that landed are never resent, even if the range grows before a retry: paging is prefix-stable.
+    const pagesKey = transcriptRangeKey({ ...range, nextOffset: 0 });
     const delivery = await this.sender.deliver({
       route,
       header: sessionHeader({
@@ -670,6 +672,13 @@ export class TelegramRelayLoop {
       }),
       text: body,
       ping,
+      startPage: previous?.transcript_pages_key === pagesKey ? Number(previous.transcript_pages_sent) || 0 : 0,
+      onPage: (index) => this.sentStore.set(session.id, {
+        ...(this.sentStore.get(session.id) || {}),
+        session_id: session.id,
+        transcript_pages_key: pagesKey,
+        transcript_pages_sent: index + 1,
+      }),
     });
     const hash = transcriptHash(session.id, body);
     await this.sentStore.set(session.id, {
@@ -681,7 +690,7 @@ export class TelegramRelayLoop {
       transcript_ino: range.ino,
       transcript_start_offset: range.startOffset,
       transcript_end_offset: range.nextOffset,
-      message_id: delivery.msgId,
+      message_id: delivery.msgId ?? previous?.message_id,
       thread_id: delivery.threadId,
       topic_key: delivery.topicKey,
       ts: this.now() / 1000,
