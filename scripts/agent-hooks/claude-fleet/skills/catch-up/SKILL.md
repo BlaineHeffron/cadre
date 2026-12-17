@@ -15,7 +15,7 @@ Use only read-only commands in this step (`git fetch` is fine).
 - `git fetch origin`, then check:
   - Is the PR or issue already merged or closed?
   - Does the problem still exist on the fresh default branch, or was it fixed, removed or made obsolete?
-  - Is another PR or session further along? Search with `gh pr list --search` and `gh search prs`.
+  - Is another PR or session further along? Search with `gh pr list --state all --search "<keywords>"`.
 
 ## 2. Verdict
 
@@ -40,7 +40,7 @@ Never do more than read a teammate's PR or branch. Never close a PR or issue, de
 
 ## 3. Clean up safely
 
-On a drop, stop what this session started and no longer needs.
+Once a drop is approved, stop what this session started and no longer needs.
 
 - Stop a process or resource only by the handle recorded when this session launched it (pid, session id, task id). Never find it by port, process name or pattern. No recorded handle means leave it running.
 - Leave shared data and uncommitted changes alone.
