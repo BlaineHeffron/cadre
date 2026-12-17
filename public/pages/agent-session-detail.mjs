@@ -17,10 +17,10 @@ import {
   linkedThreadsForSession,
 } from '../app/agent-bus-ui.mjs';
 import { expandQuickTokens, quickTokenLabel } from '../app/skill-tokens.mjs';
-import { subscribe } from '../app/ws-client.mjs';
+import { connectWs, subscribe } from '../app/ws-client.mjs';
 import { shouldReduceNetworkActivity } from '../app/network-profile.mjs';
 import { FULL_LINES, INITIAL_LINES, initialState, reduce } from '../lib/agent-session-detail-state.mjs';
-import { addToast, agentThreads, markSessionSeenForKind, markSessionAttentionSeen, markSessionTurnSeen, removeSessionForKind } from '../app/state.mjs';
+import { addToast, agentThreads, wsOpens, markSessionSeenForKind, markSessionAttentionSeen, markSessionTurnSeen, removeSessionForKind } from '../app/state.mjs';
 import { isEditableTarget, mapKeyboardEventToTmux } from '../app/terminal-input.mjs';
 import { Terminal, CliStatus, stripAnsi } from '../components/terminal.mjs';
 import { foldAnsweredMenu, splitCliFooter, permissionMode } from '../lib/ansi-to-html.mjs';
@@ -111,6 +111,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         if (data.attention) markSessionAttentionSeen(providerKind, data);
       }
     }, { lines: initialLines });
+    // The stream pushes only changes, so a reopened socket (low data mode drops it while hidden) refetches what it missed.
+    const opensAtMount = wsOpens.value || 1;
+    const stopReopenRefetch = wsOpens.subscribe((opens) => {
+      if (opens > opensAtMount) loadContent(id, state.value.loadedLines, descriptor, () => !cancelled);
+    });
 
     const markViewed = () => {
       if (document.visibilityState === 'visible') markSessionTurnSeen(providerKind, { id, state: state.value.sessionState });
@@ -121,6 +126,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       cancelled = true;
       document.removeEventListener('visibilitychange', markViewed);
       unsub();
+      stopReopenRefetch();
     };
   }, [id, providerKind, providerApiBase]);
 
@@ -269,6 +275,8 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     try {
       const result = await api.post(`${descriptor.apiBase}/sessions/${id}/input`, { text, enter: true, source: 'ui' });
       if (result?.state === 'queued') addToast('Message queued for delivery', 'success');
+      // A socket waiting out a reconnect backoff would leave the reply unseen; its reopen refetches the view.
+      connectWs();
     } catch (e) {
       dispatch({ type: 'message_send_failed', raw });
       addToast(`Failed: ${e.message}`, 'error');
