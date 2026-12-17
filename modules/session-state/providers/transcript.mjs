@@ -33,7 +33,8 @@ function claudeRecordActivity(record = {}) {
   const content = Array.isArray(message.content) ? message.content : [];
   if (role === 'user' || record.type === 'user') return 'working';
   if (role === 'assistant' || record.type === 'assistant') {
-    return content.some((block) => block?.type === 'tool_use') ? 'working' : 'terminal';
+    // Each content block is its own row, so text can precede its message's tool call.
+    return message.stop_reason === 'tool_use' || content.some((block) => block?.type === 'tool_use') ? 'working' : 'terminal';
   }
   return '';
 }

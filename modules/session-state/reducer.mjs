@@ -279,15 +279,18 @@ export function reduce(previousSnapshot, observationSet, now = Date.now()) {
   // create another turn; transcript writtenAt and native Stop are fact times.
   let completedTurnAt = previous.completedTurnAt || 0;
   let turnStartedAt = previous.turnStartedAt || 0;
+  const lastTurn = newest(fresh, (observation) => observation.kind === 'last_turn');
   if (['working', 'thinking'].includes(execution)) {
     // Keep one start per turn, however often its state flickers. A launch, compaction or local command is no turn.
+    // A pane cannot tell those apart, so it needs a newer turn record when the provider has any.
     const { activity, turn } = executionObservation.value;
-    if (turnStartedAt <= completedTurnAt && activity !== 'starting' && turn !== false) {
+    const unrecorded = executionSource === 'pane' && lastTurn && lastTurn.value.at <= completedTurnAt;
+    if (turnStartedAt <= completedTurnAt && activity !== 'starting' && turn !== false && !unrecorded) {
       turnStartedAt = factTime(executionObservation);
     }
   } else if (!completedTurnAt) {
     // State is in memory: after a restart, the provider's own history dates the last turn.
-    completedTurnAt = newest(fresh, (observation) => observation.kind === 'last_turn')?.value.at || 0;
+    completedTurnAt = lastTurn?.value.at || 0;
   }
   if (executionIdle && !blocked && !deliveryPending) {
     if (turnStartedAt > completedTurnAt) {

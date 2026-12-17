@@ -90,6 +90,43 @@ test('a reconnect or compaction seen live starts no turn', async (t) => {
   assert.equal(sessionActivityAt(await session.read(at + 200_000)), TURN_END);
 });
 
+test('a compaction spinner after an /mcp reconnect starts no turn, but the next prompt does', async (t) => {
+  const session = await claudeSession(t);
+  const at = TURN_END + HOUR;
+  const rows = [...turn, ...reconnect(at)];
+  await session.write(rows, at);
+  await session.read(at + 10_000);
+  const spinning = await session.read(at + 60_000, { pane: 'thinking' });
+  assert.equal(spinning.state.execution, 'thinking');
+  assert.equal(sessionActivityAt(spinning), TURN_END);
+  rows.push(...compaction(at + 120_000));
+  await session.write(rows, at + 120_000);
+  assert.equal(sessionActivityAt(await session.read(at + 130_000)), TURN_END);
+  const prompt = at + 200_000;
+  await session.write([...rows, row(prompt, 'user', 'Next')], prompt);
+  assert.equal((await session.read(prompt + 10_000, { pane: 'working' })).state.turnStartedAt, prompt + 10_000);
+});
+
+test('text written ahead of its tool call neither ends nor restarts the turn', async (t) => {
+  const session = await claudeSession(t);
+  const start = TURN_END + HOUR;
+  const block = (at, content) => {
+    const item = row(at, 'assistant', [content]);
+    item.message.stop_reason = 'tool_use';
+    return item;
+  };
+  const rows = [...turn, row(start, 'user', 'Next')];
+  for (const next of [null, block(start + 60_000, { type: 'text', text: 'Checking.' }), block(start + 75_000, { type: 'tool_use', name: 'Bash' })]) {
+    if (next) rows.push(next);
+    const at = Date.parse(rows.at(-1).timestamp);
+    await session.write(rows, at);
+    for (const wait of [500, 10_000]) {
+      const { state } = await session.read(at + wait, { pane: 'working' });
+      assert.deepEqual([state.execution, state.turnStartedAt, state.completedTurnAt], ['working', start, 0]);
+    }
+  }
+});
+
 test('a running turn ranks by its start, holds through flicker, and completes once', async (t) => {
   const session = await claudeSession(t);
   await session.write(turn, TURN_END);
