@@ -87,6 +87,7 @@ export function createInitialSnapshot(sessionId, now = 0) {
     lifecycle: 'starting',
     execution: 'unknown',
     executionSource: '',
+    turnStartedAt: 0,
     completedTurnAt: 0,
     interaction: {
       kind: 'none',
@@ -216,6 +217,7 @@ export function projectCompatibility(snapshot) {
     lifecycle: snapshot.lifecycle,
     execution: snapshot.execution,
     executionSource: snapshot.executionSource || '',
+    turnStartedAt: snapshot.turnStartedAt || 0,
     completedTurnAt: snapshot.completedTurnAt || 0,
     interaction: clone(snapshot.interaction),
     runtime: clone(snapshot.runtime),

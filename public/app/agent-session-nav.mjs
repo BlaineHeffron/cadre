@@ -27,10 +27,10 @@ export function sessionCreatedAt(session) {
   return value > 1e12 ? value : value * 1000;
 }
 
-// A session's last real activity: its newest completed turn, else its start. state.updatedAt is
+// A session's last real activity: its newest turn start or end, else its creation. state.updatedAt is
 // left out because it moves with every state change, which would reshuffle the list mid-turn.
 export function sessionActivityAt(session) {
-  return Math.max(Number(session?.state?.completedTurnAt) || 0, sessionCreatedAt(session));
+  return Math.max(session?.state?.turnStartedAt || 0, session?.state?.completedTurnAt || 0, sessionCreatedAt(session));
 }
 
 const AGENT_SORT_KEY = 'dueno_agents_sort';
