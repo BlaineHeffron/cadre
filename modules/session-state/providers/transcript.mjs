@@ -3,6 +3,7 @@ import { open, stat } from 'node:fs/promises';
 import { normalizeObservation } from '../contract.mjs';
 
 const DEFAULT_TAIL_BYTES = 64 * 1024;
+const MAX_TAIL_BYTES = 512 * 1024;
 // sessions/index.mjs background observer interval. Terminal TTL is derived from this.
 export const TRANSCRIPT_OBSERVER_CADENCE_MS = 15_000;
 // Working is only as fresh as the last write. Keep this tight so a quiet tool_use
@@ -63,14 +64,26 @@ function codexRecordActivity(record = {}) {
   return '';
 }
 
-function latestActivity(provider, records) {
+// Claude logs slash commands, harness notes and compaction summaries as user rows; none is a turn.
+function isTurnRecord(record) {
+  return !record.isMeta && !record.isCompactSummary
+    && !/^\s*<(?:local-command|command-name)/.test(record.message?.content);
+}
+
+// A record's own time. File mtime is only its upper bound: Claude Code touches idle transcripts hourly.
+function recordTime(record, mtime) {
+  const at = Date.parse(record.timestamp);
+  return at > 0 ? Math.min(at, mtime) : mtime;
+}
+
+function latestActivity(provider, records, accept = () => true) {
   const providerId = String(provider || '').toLowerCase();
   const classify = providerId === 'codex'
     ? codexRecordActivity
     : providerId === 'pi' ? piRecordActivity : claudeRecordActivity;
   for (let index = records.length - 1; index >= 0; index -= 1) {
     const activity = classify(records[index]);
-    if (activity) return { activity, record: records[index] };
+    if (activity && accept(records[index])) return { activity, record: records[index] };
   }
   return null;
 }
@@ -104,16 +117,14 @@ export function observeTranscriptContent(content, {
     .digest('hex')
     .slice(0, 24);
   const observedAtMs = Number(observedAt);
-  const writtenAtMs = Number.isFinite(Number(writtenAt)) && Number(writtenAt) > 0
-    ? Number(writtenAt)
-    : observedAtMs;
+  const writtenAtMs = recordTime(latest.record, Number(writtenAt) > 0 ? Number(writtenAt) : observedAtMs);
   const expiresAtMs = expiresAt === undefined
     ? observedAtMs + freshnessForActivity(latest.activity)
     : Number(expiresAt);
   return Object.freeze([normalizeObservation({
     source: 'transcript',
     kind: 'execution',
-    value: { execution, activity: latest.activity, writtenAt: writtenAtMs },
+    value: { execution, activity: latest.activity, writtenAt: writtenAtMs, turn: isTurnRecord(latest.record) },
     observedAt: observedAtMs,
     expiresAt: expiresAtMs,
     fingerprint: `transcript:${execution}:${digest}`,
@@ -143,7 +154,15 @@ export async function observeTranscriptFile(filePath, {
   let content = buffer.toString('utf8');
   if (start > 0) content = content.slice(Math.max(0, content.indexOf('\n') + 1));
 
-  const latest = latestActivity(provider, parseJsonLines(content));
+  const records = parseJsonLines(content);
+  const turn = latestActivity(provider, records, isTurnRecord);
+  // A compaction can push the last turn out of the tail.
+  if (!turn && start > 0 && length < MAX_TAIL_BYTES) {
+    return observeTranscriptFile(filePath, {
+      provider, now, freshnessMs, workingFreshnessMs, terminalFreshnessMs, tailBytes: MAX_TAIL_BYTES,
+    });
+  }
+  const latest = latestActivity(provider, records);
   if (!latest) return Object.freeze([]);
 
   const nowMs = Number(now);
@@ -156,14 +175,17 @@ export async function observeTranscriptFile(filePath, {
   const mtimeObservedAt = Math.min(Math.max(0, Math.floor(fileStat.mtimeMs)), nowMs);
   // Working is only as fresh as the last write. Terminal is a latching last-record
   // fact, so stamp it at read time; otherwise an old mtime discards it.
-  const observedAt = isWorking ? mtimeObservedAt : nowMs;
+  const observedAt = isWorking ? recordTime(latest.record, mtimeObservedAt) : nowMs;
   const expiresAt = observedAt + windowMs;
-  if (isWorking && expiresAt <= nowMs) return Object.freeze([]);
-
-  return observeTranscriptContent(content, {
+  const execution = isWorking && expiresAt <= nowMs ? [] : observeTranscriptContent(content, {
     provider,
     observedAt,
     expiresAt,
     writtenAt: mtimeObservedAt,
   });
+  if (!isWorking || !turn) return execution;
+  const at = recordTime(turn.record, mtimeObservedAt);
+  return Object.freeze([...execution, normalizeObservation({
+    source: 'transcript', kind: 'last_turn', value: { at }, observedAt: nowMs, expiresAt: 0, fingerprint: `last-turn:${at}`,
+  })]);
 }

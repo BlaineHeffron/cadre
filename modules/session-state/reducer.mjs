@@ -65,7 +65,7 @@ function pickExecutionObservation(observations) {
 
   // Hook vs transcript is ordered by fact time, not observation freshness.
   // Transcript terminal stamps observedAt at read time so it stays fresh across
-  // the 15s observer; writtenAt is the file mtime (when the record was written).
+  // the 15s observer; writtenAt is when the record was written.
   // Hook observedAt is the event time. Compare those, or a stale completed turn
   // always outranks a live UserPromptSubmit.
   let ranked = null;
@@ -278,8 +278,19 @@ export function reduce(previousSnapshot, observationSet, now = Date.now()) {
   // Completion survives evidence expiry. Capture-time refreshes must not
   // create another turn; transcript writtenAt and native Stop are fact times.
   let completedTurnAt = previous.completedTurnAt || 0;
+  let turnStartedAt = previous.turnStartedAt || 0;
+  if (['working', 'thinking'].includes(execution)) {
+    // Keep one start per turn, however often its state flickers. A launch, compaction or local command is no turn.
+    const { activity, turn } = executionObservation.value;
+    if (turnStartedAt <= completedTurnAt && activity !== 'starting' && turn !== false) {
+      turnStartedAt = factTime(executionObservation);
+    }
+  } else if (!completedTurnAt) {
+    // State is in memory: after a restart, the provider's own history dates the last turn.
+    completedTurnAt = newest(fresh, (observation) => observation.kind === 'last_turn')?.value.at || 0;
+  }
   if (executionIdle && !blocked && !deliveryPending) {
-    if (['working', 'thinking'].includes(previous.execution)) {
+    if (turnStartedAt > completedTurnAt) {
       completedTurnAt = Math.max(completedTurnAt, factTime(executionObservation));
     }
     if (executionObservation?.value?.activity === 'terminal'
@@ -295,6 +306,7 @@ export function reduce(previousSnapshot, observationSet, now = Date.now()) {
     lifecycle,
     execution,
     executionSource,
+    turnStartedAt,
     completedTurnAt,
     interaction: {
       kind: interaction.kind,

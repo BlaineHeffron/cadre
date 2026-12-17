@@ -1364,7 +1364,7 @@ describe('hook and transcript observation providers', () => {
       for (const elapsed of [0, TRANSCRIPT_WORKING_FRESHNESS_MS, 15_000, 60_000]) {
         timestamp = writtenAt + elapsed;
         const transcript = await observeTranscriptFile(filePath, { provider: 'pi', now: timestamp });
-        assert.equal(transcript.length, elapsed === 0 ? 1 : 0);
+        assert.equal(transcript.filter((item) => item.kind === 'execution').length, elapsed === 0 ? 1 : 0);
         const state = tracker.observe('pi-long-tool', [
           observation('process', 'lifecycle', { lifecycle: 'running' }, {
             observedAt: timestamp, expiresAt: timestamp + PROCESS_LIFECYCLE_FRESH_MS,
@@ -1469,7 +1469,7 @@ describe('hook and transcript observation providers', () => {
         provider: 'claude',
         now,
       });
-      assert.deepEqual(observations, []);
+      assert.deepEqual(observations.filter((item) => item.kind === 'execution'), []);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

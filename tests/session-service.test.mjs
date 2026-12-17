@@ -195,18 +195,21 @@ describe('SessionService', () => {
 
     let restartedTransportCount = 0;
     const restartedJournal = new FileJournalStore({ rootDir: join(first.root, 'journal') });
-    const restarted = new SessionService({ journal: restartedJournal, transportFactory: () => {
+    const restarted = new SessionService({ journal: restartedJournal, stateTracker: createSessionStateTracker(), transportFactory: () => {
       restartedTransportCount += 1;
       return new FakeTransport();
     } });
     await restarted.init();
     const restored = restarted.get(created.id);
+    const restoredState = restored.canonicalState;
     assert.equal(restored.lifecycle, 'interrupted');
     assert.equal(restored.nonResumable, true);
     assert.equal(restored.endedWithHistory, true);
     assert.equal(restored.turns[0].status, 'unknown');
     assert.equal(restored.turns[0].evidence.accepted, true);
     assert.equal(restored.turns[0].evidence.settled, false);
+    assert.equal(restoredState.turnStartedAt, restored.turns[0].createdAt, 'a restart does not redate the turn');
+    assert.equal(restoredState.completedTurnAt, restored.turns[0].createdAt);
     assert.equal(restored.transcript[0].blocks[0].text, 'uncertain work');
     const restoredDeltas = restored.transcript.filter((entry) => entry.delta?.text === 'one durable delta');
     assert.equal(restoredDeltas.length, 1);

@@ -1029,8 +1029,11 @@ export class SessionService {
     // A timed-out answer keeps the session blocked but not answerable until the provider settles it.
     const fenced = openInteraction?.status === 'answer_timeout';
     const observedAt = this.now();
+    const turnTime = (turn) => turn?.settledAt || turn?.createdAt || 0;
+    const lastTurnAt = turnTime(session.turns.findLast((turn) => !ACTIVE_TURNS.has(turn.status)));
     try {
       this.stateTracker.observe(canonicalSessionStateId(session.provider, session.id), [
+        { source: 'protocol', kind: 'last_turn', value: { at: lastTurnAt }, observedAt, expiresAt: 0, fingerprint: `protocol:last-turn:${lastTurnAt}` },
         ...(session.model ? [{ source: 'protocol', kind: 'requested_runtime', value: { requestedModel: session.model },
           observedAt, expiresAt: 0, fingerprint: `protocol:requested:${session.model}` }] : []),
         ...(session.negotiated?.effectiveModel ? [{ source: 'protocol', kind: 'effective_runtime',
@@ -1038,7 +1041,7 @@ export class SessionService {
             evidence: clone(session.negotiated.modelEvidence) }, observedAt, expiresAt: 0,
           fingerprint: `protocol:effective:${session.revision}` }] : []),
         { source: 'protocol', kind: 'lifecycle', value: { lifecycle, clear: false }, observedAt, expiresAt: 0, fingerprint: `protocol:lifecycle:${session.revision}` },
-        { source: 'protocol', kind: 'execution', value: { execution }, observedAt, expiresAt: 0, fingerprint: `protocol:execution:${session.revision}` },
+        { source: 'protocol', kind: 'execution', value: { execution, writtenAt: turnTime(session.turns.at(-1)) }, observedAt, expiresAt: 0, fingerprint: `protocol:execution:${session.revision}` },
         {
           source: 'protocol', kind: 'interaction',
           value: openInteraction ? {
