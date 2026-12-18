@@ -120,10 +120,11 @@ export default async function duenoPiMcp(pi) {
     },
   });
 
-  // Turn starts and ends go to Cadre's hook state like Claude's hooks, so a returnResults child returns each finished turn.
+  // Turn starts and ends go to Cadre's hook log like Claude's hooks, so a returnResults child returns each finished turn.
+  // Log only: Pi's session state does not read hook state, so a limit stop must not claim to hold its room deliveries.
   // An error stop is recorded like Claude's StopFailure (the spawner hears of it); an aborted turn returns nothing.
   const hook = (payload) => recordHookPayload({ session_id: readEnv('DUENO_SESSION_ID'), cwd: process.cwd(), ...payload },
-    { provider: 'pi', duenoSessionId: readEnv('DUENO_SESSION_ID'), workDir: readEnv('DUENO_SESSION_WORK_DIR') }).catch(() => {});
+    { provider: 'pi', duenoSessionId: readEnv('DUENO_SESSION_ID'), workDir: readEnv('DUENO_SESSION_WORK_DIR'), logOnly: true }).catch(() => {});
   pi.on('before_agent_start', async (event) => { await hook({ hook_event_name: 'UserPromptSubmit', prompt: event.prompt || '' }); });
   pi.on('agent_end', async ({ messages = [] }) => {
     const last = messages.findLast((message) => message.role === 'assistant');

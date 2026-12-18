@@ -10,6 +10,7 @@ import { buildHookSessionPaths, CODEX_NOTIFY_ARGS, recordHookPayload, registerHo
 import { spawnerMetadata } from '../modules/agent-bus/coordinator-policy.mjs';
 import { buildSessionDeliveryAuditStore } from '../modules/sessions/delivery-audit.mjs';
 import { withCadreEnv } from '../modules/platform/cadre-env.mjs';
+import { readHookDerivedState } from '../modules/session-state/providers/hook.mjs';
 import { createAgentBusHarness } from './helpers/agent-bus-test-harness.mjs';
 
 const spawner = { kind: 'codex', sessionId: 'codex-1' };
@@ -523,12 +524,17 @@ test('a returnResults Pi child returns each finished turn through its Cadre exte
   const results = () => h.store.listMessages().filter((message) => message.metadata.dm && message.type === 'result'
     && message.from.kind === 'pi' && message.from.sessionId === 'pi-2').map((message) => message.body);
 
+  // In a room, a limit stop would be reported there if it reached hook state; Pi's turns go to the hook log only.
+  await h.store.createThread({ title: 'Collab', createdBy: spawner, participants: [{ kind: 'pi', sessionId: 'pi-2' }] });
   await turn('task', said('calling a tool', 'toolUse'), said('Pi answer'));
   assert.ok(await settle(() => results().length === 1));
   await turn('stop', said('half', 'aborted'));
   await turn('again', said('', 'error', { errorMessage: 'HTTP 429 rate limited' }));
   assert.ok(await settle(() => results().length === 2));
   assert.deepEqual(results(), ['Pi answer', 'pi stopped with an error: HTTP 429 rate limited']);
+  await delay(200);
+  assert.notEqual((await readHookDerivedState({ workDir: h.stateDir, provider: 'pi', sessionId: 'pi-2' })).activity, 'provider_limit');
+  assert.equal(h.store.listMessages().some((message) => message.metadata.providerLimit), false);
   assert.equal(h.injected.codex.filter((text) => text.includes('Pi answer')).length, 1);
 });
 

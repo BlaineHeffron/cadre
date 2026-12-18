@@ -995,6 +995,7 @@ export class SessionService {
 
   // Turn starts and ends go to Cadre's hook log like Claude's hooks (structured Claude's CLI reports its own), so a
   // returnResults child returns each finished turn. A failed turn is recorded like Claude's StopFailure; a cancelled one returns nothing.
+  // Log only: structured sessions hold no deliveries on hook state, so a limit stop must not claim to.
   async #recordTurnHook(session, event) {
     const settled = event.type === 'transport.event' && event.data.disposition === 'applied' && event.data.event?.type === 'turn.settled';
     if (event.type !== 'turn.created' && !settled) return;
@@ -1005,7 +1006,7 @@ export class SessionService {
       : turn?.error ? { hook_event_name: 'StopFailure', error: turn.error.message || turn.error.code || '' }
         : { hook_event_name: 'Stop', last_assistant_message: turn?.status === 'settled' && turn.stopReason !== 'cancelled' ? text(reply?.blocks) : '' };
     await recordHookPayload({ session_id: session.id, cwd: session.workDir, ...payload },
-      { provider: this.provider, duenoSessionId: session.id, workDir: session.workDir }).catch(() => {});
+      { provider: this.provider, duenoSessionId: session.id, workDir: session.workDir, logOnly: true }).catch(() => {});
   }
 
   #notify(session, event) {
