@@ -916,6 +916,7 @@ describe('multi-machine slice 7', () => {
       await until(async () => { await hubTimers.fire(); return results(id).length === 1; }, `the ${kind} result`);
       assert.ok(hub.store.listMessages().some((message) => message.type === 'result' && message.metadata.dm
         && message.from.kind === kind && message.from.sessionId === id && message.body === `${kind} returned`));
+      assert.equal((await hub.app.inject({ method: 'DELETE', url: `/api/${kind}/sessions/${id}`, headers: hub.authHeaders })).statusCode, 200);
     }
   });
 
