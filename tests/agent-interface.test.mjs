@@ -115,13 +115,13 @@ describe('agent interface', () => {
         const backend = path.split('/')[2];
         return { id: `${backend}_1`, ...(backend === 'pi' ? { mcpCapabilities: { serverIds: opts.body.mcpServers ? [] : ['dueno'] } } : {}) };
       },
-      getPreferences: async () => ({ claudeEnabled: true, codexEnabled: true, xaiEnabled: true, agyEnabled: true, deepseekEnabled: true }),
+      getPreferences: async () => ({ claudeEnabled: true, codexEnabled: true, xaiEnabled: true, deepseekEnabled: true }),
     });
     const codes = async (input) => ((await api.createInteractiveSessionIdempotent({ workDir: '/tmp/project', ...input })).warnings || []).map((warning) => warning.code);
     const returning = { metadata: { returnToSpawner: true } };
     assert.deepEqual(await codes({ provider: 'xai', model: 'grok-4.3', mcpServers: { remove: ['dueno'] }, ...returning }), ['return_results_unsupported']);
     assert.deepEqual(await codes({ provider: 'xai', model: 'grok-4.3', mcpServers: { remove: ['dueno'] } }), []);
-    for (const provider of ['xai', 'claude', 'codex', 'agy', 'deepseek']) assert.deepEqual(await codes({ provider, ...returning }), [], provider);
+    for (const provider of ['xai', 'claude', 'codex', 'deepseek']) assert.deepEqual(await codes({ provider, ...returning }), [], provider);
   });
 
   it('runs one-off tasks through ephemeral session fallback and deletes the session afterward', async () => {
