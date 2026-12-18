@@ -889,7 +889,7 @@ describe('multi-machine slice 7', () => {
     assert.equal((await addMachine('w11', await pair())).ok, true);
     workDir = await mkdtemp(join(root, 'repo-'));
     parent = (await prepareAgentBusCredentialLaunch({ backendType: 'claude', sessionId: 'claude-1', credentialStore: busStore })).token;
-    // returnResults is Claude's, here as on the hub; a Codex or Pi child answers its spawner over the bus.
+    // These children opt out of returnResults; the next test returns theirs.
     const minted = {
       codex: async (id) => (await readFile(mcpClientCredentialPath('codex', id), 'utf8')).trim(),
       pi: async (id) => { const { url, headers } = JSON.parse(await readFile(mcpClientConfigPath('pi', id), 'utf8')).mcpServers.dueno;
@@ -905,6 +905,18 @@ describe('multi-machine slice 7', () => {
       const reply = await tool(token, 'agent_dm', { kind: 'claude', session_id: 'claude-1', body: `${kind} answer` });
       assert.equal(reply.isError, false, reply.text);
       assert.ok(hub.store.listMessages().some((message) => message.from.sessionId === id && message.body === `${kind} answer`));
+    }
+  });
+
+  it('a remote returnResults Codex or Pi child returns its finished turn from the worker\'s hook log for its kind', async () => {
+    for (const [provider, kind] of [['codex', 'codex'], ['xai', 'pi']]) {
+      const { session_id: id } = await spawn({ provider });
+      await running(kind, id);
+      await turn(kind, id, `${kind} returned`);
+      await until(async () => { await hubTimers.fire(); return results(id).length === 1; }, `the ${kind} result`);
+      assert.ok(hub.store.listMessages().some((message) => message.type === 'result' && message.metadata.dm
+        && message.from.kind === kind && message.from.sessionId === id && message.body === `${kind} returned`));
+      assert.equal((await hub.app.inject({ method: 'DELETE', url: `/api/${kind}/sessions/${id}`, headers: hub.authHeaders })).statusCode, 200);
     }
   });
 

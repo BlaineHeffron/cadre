@@ -9,6 +9,7 @@ import { buildNonoArgs, nonoProfilePath, prepareNonoLaunch, resolveSandbox } fro
 import { createAgentSessionsProvider, renderAgentSessionLaunch } from '../modules/sessions/index.mjs';
 import { RESEARCH_PROFILE_ID } from '../modules/integrations/research-profile.mjs';
 import { seedClaudeWorkspaceTrust } from '../modules/platform/mcp-seed.mjs';
+import { CODEX_NOTIFY_ARGS } from '../modules/agent/hook-events.mjs';
 
 const run = promisify(execFile);
 const git = (cwd, ...args) => run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args]);
@@ -159,7 +160,7 @@ test('the pane command preserves the unsandboxed launch contract', () => {
   const { paneCommand } = renderAgentSessionLaunch({ backendType: 'codex', sessionBinary: '/bin/codex', launchLogPath: '/state/launch.log',
     sessionId: 'abcd1234', provider: 'openai', buildOptions: { workDir: '/work',
       mcpLaunch: { codexArgs: ['-c', 'mcp_servers={}'], credentialPath: '/state/cred', credentialEnvVar: 'DUENO_AGENT_BUS_TOKEN' } } });
-  assert.equal(paneCommand, "export CADRE_SESSION_ID='abcd1234'; export DUENO_SESSION_ID='abcd1234'; export CADRE_PROVIDER='openai'; export DUENO_PROVIDER='openai'; export CADRE_SESSION_WORK_DIR='/work'; export DUENO_SESSION_WORK_DIR='/work'; export CODEX_INTERNAL_ORIGINATOR_OVERRIDE='dueno-abcd1234'; export DUENO_AGENT_BUS_TOKEN=\"$(< '/state/cred')\"; export CADRE_AGENT_BUS_TOKEN=\"$DUENO_AGENT_BUS_TOKEN\"; '/bin/codex' '--dangerously-bypass-approvals-and-sandbox' '--cd' '/work' '-c' 'model_provider=\"openai\"' '-c' 'features.hooks=true' '-c' 'check_for_update_on_startup=false' '-c' 'plugins.\"browser@openai-bundled\".enabled=false' '--no-alt-screen' '-c' 'mcp_servers={}' 2> >(tee -a '/state/launch.log' >&2)");
+  assert.equal(paneCommand, `export CADRE_SESSION_ID='abcd1234'; export DUENO_SESSION_ID='abcd1234'; export CADRE_PROVIDER='openai'; export DUENO_PROVIDER='openai'; export CADRE_SESSION_WORK_DIR='/work'; export DUENO_SESSION_WORK_DIR='/work'; export CODEX_INTERNAL_ORIGINATOR_OVERRIDE='dueno-abcd1234'; export DUENO_AGENT_BUS_TOKEN="$(< '/state/cred')"; export CADRE_AGENT_BUS_TOKEN="$DUENO_AGENT_BUS_TOKEN"; '/bin/codex' '--dangerously-bypass-approvals-and-sandbox' '--cd' '/work' '-c' 'model_provider="openai"' '-c' 'features.hooks=true' '-c' 'check_for_update_on_startup=false' '-c' 'plugins."browser@openai-bundled".enabled=false' '--no-alt-screen' '-c' 'mcp_servers={}' '-c' '${CODEX_NOTIFY_ARGS[1]}' 2> >(tee -a '/state/launch.log' >&2)`);
 });
 
 test('seedClaudeWorkspaceTrust writes to an explicit config path', async (t) => {

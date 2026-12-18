@@ -5,6 +5,8 @@ import { deriveHookState } from '../session-state/providers/hook.mjs';
 
 // Claude Code plugin that forwards lifecycle hooks to scripts/agent-hooks/log-event.mjs.
 export const CLAUDE_FLEET_PLUGIN_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../scripts/agent-hooks/claude-fleet');
+// Codex runs it as its notify program at each turn end (`-c notify=[...]`, one session's launch only).
+export const CODEX_NOTIFY_ARGS = ['-c', `notify=${JSON.stringify([process.execPath, resolve(dirname(fileURLToPath(import.meta.url)), '../../scripts/agent-hooks/log-event.mjs'), '--provider', 'codex'])}`];
 
 // agy's first input on launch and resume: a priming turn its workspace hook ends before any model call.
 export const AGY_CONNECT_INPUT = 'cadre:connect';
@@ -247,6 +249,8 @@ export async function recordHookPayload(payload = {}, {
   provider = '',
   duenoSessionId = '',
   workDir = '',
+  // Only the event log, which returnResults reads: for a reporter whose events are not reliable session state.
+  logOnly = false,
 } = {}) {
   const sessionId = normalizeText(payload.session_id);
   const storageSessionId = normalizeText(duenoSessionId) || sessionId;
@@ -291,7 +295,7 @@ export async function recordHookPayload(payload = {}, {
 
     await mkdir(paths.hooksDir, { recursive: true });
     await appendFile(paths.eventsPath, `${JSON.stringify(event)}\n`);
-    await writeJsonFile(paths.statePath, mergedState);
+    if (!logOnly) await writeJsonFile(paths.statePath, mergedState);
     return { event, stopDecision: null };
   });
 
@@ -364,6 +368,18 @@ export async function agyHookPayload(payload = {}) {
       ...(payload.fullyIdle === false ? { background_tasks: ['agy'] } : {}),
     } : {}),
   };
+}
+
+/**
+ * Maps a Codex notify payload onto the Claude fields recordHookPayload reads. agent-turn-complete is Codex's only turn
+ * event (no turn start, nothing for an interrupted or failed turn), so it yields the turn's prompt and its Stop together,
+ * logged only: a Stop with no turn start would leave a working session looking idle.
+ */
+export function codexNotifyPayloads(payload = {}) {
+  if (payload.type !== 'agent-turn-complete') return [];
+  const turn = { session_id: payload['thread-id'], cwd: payload.cwd, turn_id: payload['turn-id'] };
+  return [{ ...turn, hook_event_name: 'UserPromptSubmit', prompt: (payload['input-messages'] || []).join('\n') },
+    { ...turn, hook_event_name: 'Stop', last_assistant_message: payload['last-assistant-message'] || '' }];
 }
 
 export async function recordRuntimeHookEvent({

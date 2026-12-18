@@ -269,10 +269,11 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     // A returnResults child's prompt and stop hook events after `cursor`, read from the append-only log they are recorded in.
     app.get('/api/machine/hook-events', async (req) => {
       if (req.duenoAuth?.principal?.type !== 'hub-peer') throw fail('Hub credential required', 'forbidden', 403);
-      const { sessionId = '', cursor = 0 } = req.query;
-      const detail = /^[a-f0-9]{8,32}$/.test(sessionId) && await app.inject({ url: `/api/claude/sessions/${sessionId}?lines=50`, headers: { authorization: req.headers.authorization } });
+      const { kind = 'claude', sessionId = '', cursor = 0 } = req.query;
+      const detail = KINDS.includes(kind) && /^[a-f0-9]{8,32}$/.test(sessionId)
+        && await app.inject({ url: `/api/${kind}/sessions/${sessionId}?lines=50`, headers: { authorization: req.headers.authorization } });
       if (detail?.statusCode !== 200 || !detail.json().workDir) return { cursor: Number(cursor) || 0, events: [] };
-      const read = await readHookEventsSince({ workDir: detail.json().workDir, provider: 'claude', sessionId, cursor });
+      const read = await readHookEventsSince({ workDir: detail.json().workDir, provider: kind, sessionId, cursor });
       return { cursor: read.cursor, events: read.events.filter((event) => ['UserPromptSubmit', 'Stop'].includes(event.eventName))
         .map(({ loggedAt, eventName, lastAssistantMessage, payload }) => ({ loggedAt, eventName, lastAssistantMessage, payload: { background_tasks: payload?.background_tasks } })) };
     });
@@ -401,9 +402,9 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
   mkdirSync(hookFile({}).workDir, { recursive: true, mode: 0o700 });
   writeFileSync(join(hookFile({}).workDir, '.git'), '', { flag: 'a' });
   const returning = () => Object.values(store.read().sessions || {}).filter((entry) => entry.status === 'live' && entry.metadata?.spawnedBy);
-  const unregisterHooks = registerHookSessionRegistry('claude', () => returning().map((entry) => [entry.sessionId,
-    { workDir: hookFile(entry).workDir, metadata: entry.metadata, created: entry.created, lifecycle: entry.state?.status }]));
-  app.addHook('onClose', async () => unregisterHooks());
+  const unregisterHooks = KINDS.map((kind) => registerHookSessionRegistry(kind, () => returning().filter((entry) => entry.kind === kind)
+    .map((entry) => [entry.sessionId, { workDir: hookFile(entry).workDir, metadata: entry.metadata, created: entry.created, lifecycle: entry.state?.status }])));
+  app.addHook('onClose', async () => unregisterHooks.forEach((unregister) => unregister()));
   const hookCursors = new Map();
   let lastStamp = 0;
   async function mirrorHooks(name, row) {
@@ -413,7 +414,7 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       // Read once per hub process: the mirror's last line, or the cursor of a batch with no prompt or stop (which wrote no line).
       if (!hookCursors.has(key)) hookCursors.set(key, Math.max((await readHookEventsSince(hookFile(entry))).events.at(-1)?.machineCursor || 0, entry.hookCursor || 0));
       const cursor = hookCursors.get(key);
-      const result = await send(row, 'GET', `/api/machine/hook-events?sessionId=${entry.sessionId}&cursor=${cursor}`).catch(() => null);
+      const result = await send(row, 'GET', `/api/machine/hook-events?kind=${entry.kind}&sessionId=${entry.sessionId}&cursor=${cursor}`).catch(() => null);
       const { events = [], cursor: next } = result?.status === 200 ? parse(result.text) : {};
       if (!(next > cursor)) continue;
       if (events.length) { fetched.push({ entry, key, events, next }); continue; }

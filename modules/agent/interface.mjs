@@ -329,7 +329,10 @@ export function buildAgentInterface({
       }),
     });
 
-    const warnings = [...(result.warnings || []), ...codeModeWarnings(input.codeMode, result)];
+    const warnings = [...(result.warnings || []), ...codeModeWarnings(input.codeMode, result),
+      // A Pi session reports its turns from Cadre's MCP extension, which a launch with no MCP servers does not load.
+      ...(input.metadata?.returnToSpawner === true && selection.backendType === 'pi' && result.mcpCapabilities?.serverIds?.length === 0
+        ? [{ code: 'return_results_unsupported', message: 'A Pi session with no MCP servers cannot return results; add one, or use a parentThreadId room.' }] : [])];
     try {
       const injection = {
         injected: result.initialPromptInjected === true,

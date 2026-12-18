@@ -11,7 +11,7 @@ import { canonicalSessionStateId } from '../session-state/contract.mjs';
 import { sessionStateTracker } from '../session-state/tracker.mjs';
 import { recordSessionDeliveryAudit } from './delivery-audit.mjs';
 import { assertSessionDeletable } from './journal-store.mjs';
-import { registerHookSessionRegistry, removeSessionHookFiles } from '../agent/hook-events.mjs';
+import { recordHookPayload, registerHookSessionRegistry, removeSessionHookFiles } from '../agent/hook-events.mjs';
 
 const ACTIVE_TURNS = new Set(['queued', 'admitted', 'inflight']);
 const UNSETTLED_INTERACTIONS = new Set(['open', 'answer_timeout']);
@@ -989,7 +989,24 @@ export class SessionService {
     reduceSessionEvent(session, event);
     this.#observeProtocol(session);
     this.#notify(session, event);
+    if (this.provider !== 'claude') await this.#recordTurnHook(session, event);
     return event;
+  }
+
+  // Turn starts and ends go to Cadre's hook log like Claude's hooks (structured Claude's CLI reports its own), so a
+  // returnResults child returns each finished turn. A failed turn is recorded like Claude's StopFailure; a cancelled one returns nothing.
+  // Log only: structured sessions hold no deliveries on hook state, so a limit stop must not claim to.
+  async #recordTurnHook(session, event) {
+    const settled = event.type === 'transport.event' && event.data.disposition === 'applied' && event.data.event?.type === 'turn.settled';
+    if (event.type !== 'turn.created' && !settled) return;
+    const text = (blocks = []) => blocks.filter((block) => block?.type === 'text').map((block) => block.text).join('\n');
+    const turn = session.turns.find((item) => item.turnId === (event.data.turnId || event.data.event?.turnId));
+    const reply = session.transcript.findLast((entry) => entry.type === 'message.committed' && entry.turnId === turn?.turnId);
+    const payload = event.type === 'turn.created' ? { hook_event_name: 'UserPromptSubmit', prompt: text(event.data.blocks) }
+      : turn?.error ? { hook_event_name: 'StopFailure', error: turn.error.message || turn.error.code || '' }
+        : { hook_event_name: 'Stop', last_assistant_message: turn?.status === 'settled' && turn.stopReason !== 'cancelled' ? text(reply?.blocks) : '' };
+    await recordHookPayload({ session_id: session.id, cwd: session.workDir, ...payload },
+      { provider: this.provider, duenoSessionId: session.id, workDir: session.workDir, logOnly: true }).catch(() => {});
   }
 
   #notify(session, event) {
