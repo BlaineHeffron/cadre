@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
-import { agyHookPayload, recordHookPayload } from '../../modules/agent/hook-events.mjs';
+import { agyHookPayload, codexNotifyPayloads, recordHookPayload } from '../../modules/agent/hook-events.mjs';
 import { readEnv } from '../../modules/platform/cadre-env.mjs';
 
 function parseArgs(argv = []) {
@@ -23,19 +23,24 @@ async function readStdin() {
 
 async function main() {
   const { provider } = parseArgs(process.argv.slice(2));
-  const raw = await readStdin();
   const envProvider = String(readEnv('DUENO_PROVIDER') || '').trim();
-  const parsed = raw.trim() ? JSON.parse(raw) : {};
-  const payload = (provider || envProvider) === 'agy' ? await agyHookPayload(parsed) : parsed;
-  if (!payload) return;
+  const name = provider || envProvider;
+  // Codex's notify (CODEX_NOTIFY_ARGS) passes its payload as the last argument; its stdin is not ours to read.
+  const notify = provider === 'codex';
+  const payloads = notify ? codexNotifyPayloads(JSON.parse(process.argv.at(-1)))
+    : await readStdin().then(async (raw) => {
+      const parsed = raw.trim() ? JSON.parse(raw) : {};
+      return [name === 'agy' ? await agyHookPayload(parsed) : parsed];
+    });
   const duenoSessionId = String(readEnv('DUENO_SESSION_ID') || '').trim();
-  const { stopDecision } = await recordHookPayload(payload, {
-    provider: provider || envProvider,
-    duenoSessionId: duenoSessionId || undefined,
-    workDir: readEnv('DUENO_SESSION_WORK_DIR'),
-  });
-  if (stopDecision) {
-    process.stdout.write(`${JSON.stringify(stopDecision)}\n`);
+  for (const payload of payloads.filter(Boolean)) {
+    const { stopDecision } = await recordHookPayload(payload, {
+      provider: name,
+      duenoSessionId: duenoSessionId || undefined,
+      workDir: readEnv('DUENO_SESSION_WORK_DIR'),
+      logOnly: notify,
+    });
+    if (stopDecision) process.stdout.write(`${JSON.stringify(stopDecision)}\n`);
   }
 }
 

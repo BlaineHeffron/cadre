@@ -14,7 +14,7 @@ import { saveImageToWorkspace, buildAgentImagePrompt, buildImageAttachmentResult
 import { AttachmentStore } from '../agent/attachment-store.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { getAgentProviderPreferences } from '../agent/provider-preferences.mjs';
-import { readHookEventsSince, recordRuntimeHookEvent, registerHookSessionRegistry, removeSessionHookFiles } from '../agent/hook-events.mjs';
+import { CODEX_NOTIFY_ARGS, readHookEventsSince, recordRuntimeHookEvent, registerHookSessionRegistry, removeSessionHookFiles } from '../agent/hook-events.mjs';
 import { readHookDerivedState, readHookSessionMetadata } from '../session-state/providers/hook.mjs';
 import { canonicalSessionStateId, projectCompatibility } from '../session-state/contract.mjs';
 import { isFinishedWorkEdge, nextRememberedStatus } from '../session-state/attention-edge.mjs';
@@ -227,6 +227,7 @@ const PROVIDER_CONFIGS = {
   // Codex hooks are project-level (.codex/hooks.json) only — no per-session
   // --settings equivalent. Installing there would collide for multiple sessions
   // in one worktree. Codex stays scrape + transcript until a per-session path exists.
+  // Its per-session notify (CODEX_NOTIFY_ARGS) logs turn ends for returnResults only.
   codex: {
     id: 'codex',
     displayName: 'Codex',
@@ -255,7 +256,7 @@ const PROVIDER_CONFIGS = {
     buildArgs({ args = [], model = '', thinkingLevel = '', workDir = '', runtime = 'codex', mcpLaunch = {}, promptLaunch = {}, researchSafeRuntime = false, codexPlugins, modelProvider } = {}) {
       return [
         ...buildAgentRuntimeLaunchArgs({ runtime, args, model, thinkingLevel, workDir, safeRuntime: researchSafeRuntime, codexPlugins, modelProvider }),
-        ...(mcpLaunch.codexArgs || []),
+        ...(mcpLaunch.codexArgs || []), ...CODEX_NOTIFY_ARGS,
         ...buildPromptLaunchArgs({ runtime: 'codex', promptLaunch }),
       ];
     },
@@ -264,7 +265,7 @@ const PROVIDER_CONFIGS = {
       if (!resumeId) throw new Error('Codex resume requires a CLI session id');
       return [
         ...buildAgentRuntimeLaunchArgs({ runtime, args: [], model, thinkingLevel, workDir, safeRuntime: researchSafeRuntime, codexPlugins, modelProvider }),
-        ...(mcpLaunch.codexArgs || []),
+        ...(mcpLaunch.codexArgs || []), ...CODEX_NOTIFY_ARGS,
         ...buildPromptLaunchArgs({ runtime: 'codex', promptLaunch }),
         'resume',
         resumeId,

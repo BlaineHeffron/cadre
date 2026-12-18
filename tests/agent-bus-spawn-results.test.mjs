@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { buildHookSessionPaths, recordHookPayload, registerHookSessionRegistry } from '../modules/agent/hook-events.mjs';
+import { buildHookSessionPaths, CODEX_NOTIFY_ARGS, recordHookPayload, registerHookSessionRegistry } from '../modules/agent/hook-events.mjs';
 import { spawnerMetadata } from '../modules/agent-bus/coordinator-policy.mjs';
 import { buildSessionDeliveryAuditStore } from '../modules/sessions/delivery-audit.mjs';
 import { withCadreEnv } from '../modules/platform/cadre-env.mjs';
@@ -529,3 +531,72 @@ test('a returnResults Pi child returns each finished turn through its Cadre exte
   assert.deepEqual(results(), ['Pi answer', 'pi stopped with an error: HTTP 429 rate limited']);
   assert.equal(h.injected.codex.filter((text) => text.includes('Pi answer')).length, 1);
 });
+
+const childResults = (h, kind, sessionId) => h.store.listMessages().filter((message) => message.metadata.dm && message.type === 'result'
+  && message.from.kind === kind && message.from.sessionId === sessionId).map((message) => message.body);
+
+test('a returnResults tmux Codex child returns each finished turn through its notify program', async (t) => {
+  const h = await createAgentBusHarness({ pollMs: 20 });
+  await mkdir(join(h.stateDir, '.git'), { recursive: true });
+  h.sessionCatalog.codex.add('codex-2');
+  const unregister = registerHookSessionRegistry('codex', () => new Map([['codex-2', { workDir: h.stateDir, metadata: { spawnedBy: spawner } }]]));
+  t.after(async () => { unregister(); await h.cleanup(); });
+  // Codex runs the notify command from its launch args with the turn's payload appended, in the session's environment.
+  const [command, ...args] = JSON.parse(CODEX_NOTIFY_ARGS[1].slice('notify='.length));
+  const env = { PATH: process.env.PATH, ...(process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {}),
+    ...withCadreEnv({ DUENO_SESSION_ID: 'codex-2', DUENO_SESSION_WORK_DIR: h.stateDir }) };
+  const notify = (turn, answer) => promisify(execFile)(command, [...args, JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'thread-1',
+    'turn-id': turn, cwd: h.stateDir, client: 'codex-tui', 'input-messages': [`task ${turn}`], 'last-assistant-message': answer })], { env });
+  await notify('1', 'Codex answer');
+  assert.ok(await settle(() => childResults(h, 'codex', 'codex-2').length === 1));
+  await notify('2', 'Second answer');
+  assert.ok(await settle(() => childResults(h, 'codex', 'codex-2').length === 2));
+  assert.deepEqual(childResults(h, 'codex', 'codex-2'), ['Codex answer', 'Second answer']);
+});
+
+// A minimal ACP agent (DeepSeek's protocol): one reply chunk, then the end of the turn.
+const ACP_AGENT = String.raw`
+let buffer = '';
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+process.stdin.setEncoding('utf8').on('data', (chunk) => {
+  const lines = (buffer += chunk).split('\n');
+  buffer = lines.pop();
+  for (const { id, method } of lines.filter(Boolean).map((line) => JSON.parse(line))) {
+    if (method === 'initialize') send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    if (method === 'session/new') send({ id, result: { sessionId: 'acp-1' } });
+    if (method === 'session/prompt') {
+      send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'DeepSeek answer' } } } });
+      send({ id, result: { stopReason: 'end_turn' } });
+    }
+  }
+});`;
+const codexAppServer = resolve('tests/fixtures/codex-app-server/provider.mjs');
+const codexSchema = async () => ({ source: 'subprocess_fixture', cliVersion: 'fixture/0.153.4', steerExpectedTurnId: true,
+  methods: ['initialize', 'thread/start', 'thread/read', 'thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt', 'mcpServerStatus/list'] });
+const codexTransport = async () => {
+  const { CodexAppServerTransport } = await import('../modules/agent/codex-app-server-transport.mjs');
+  return () => new CodexAppServerTransport({ binary: process.execPath, argsPrefix: [codexAppServer, 'normal', ''], env: {}, allowedEnvKeys: [], schemaReader: codexSchema });
+};
+const acpTransport = async () => {
+  const { AcpTransport } = await import('../modules/agent/acp-transport.mjs');
+  return () => new AcpTransport({ binary: process.execPath, configPath: '/tmp/fake-acp.yml' });
+};
+for (const [provider, transportFactory, spec, answer] of [
+  ['codex', codexTransport, { model: 'fixture-model' }, 'answer'],
+  ['deepseek', acpTransport, { args: ['-e', ACP_AGENT] }, 'DeepSeek answer'],
+]) {
+  test(`a returnResults structured ${provider} child returns its finished turn through its transport's turn end`, async (t) => {
+    const h = await createAgentBusHarness({ pollMs: 20 });
+    await mkdir(join(h.stateDir, '.git'), { recursive: true });
+    // Imported late, like the structured Claude test above.
+    const { FileJournalStore } = await import('../modules/sessions/journal-store.mjs');
+    const { SessionService } = await import('../modules/sessions/session-service.mjs');
+    const service = new SessionService({ provider, journal: new FileJournalStore({ rootDir: join(h.stateDir, 'journal') }), transportFactory: await transportFactory() });
+    t.after(async () => { await service.close(); service.unregisterHookSessions?.(); await h.cleanup(); });
+    const { id } = await service.start({ workDir: h.stateDir, permissionMode: 'workspace-write', metadata: { spawnedBy: spawner }, ...spec });
+    h.sessionCatalog[provider]?.add(id);
+    await service.prompt(id, { blocks: [{ type: 'text', text: 'task' }] });
+    assert.ok(await settle(() => childResults(h, provider, id).length === 1), JSON.stringify(h.store.listMessages()));
+    assert.deepEqual(childResults(h, provider, id), [answer]);
+  });
+}

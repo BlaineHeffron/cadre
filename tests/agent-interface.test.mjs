@@ -108,6 +108,22 @@ describe('agent interface', () => {
     assert.equal(result.providers.some((entry) => entry.id === 'openai'), false);
   });
 
+  it('warns that returnResults cannot return a Pi session launched with no MCP servers, and only that session', async () => {
+    const api = buildAgentInterface({
+      // Each backend's create response as its session route returns it: a Pi launch reports the MCP servers it got.
+      async requestImpl(path, opts = {}) {
+        const backend = path.split('/')[2];
+        return { id: `${backend}_1`, ...(backend === 'pi' ? { mcpCapabilities: { serverIds: opts.body.mcpServers ? [] : ['dueno'] } } : {}) };
+      },
+      getPreferences: async () => ({ claudeEnabled: true, codexEnabled: true, xaiEnabled: true, agyEnabled: true, deepseekEnabled: true }),
+    });
+    const codes = async (input) => ((await api.createInteractiveSessionIdempotent({ workDir: '/tmp/project', ...input })).warnings || []).map((warning) => warning.code);
+    const returning = { metadata: { returnToSpawner: true } };
+    assert.deepEqual(await codes({ provider: 'xai', model: 'grok-4.3', mcpServers: { remove: ['dueno'] }, ...returning }), ['return_results_unsupported']);
+    assert.deepEqual(await codes({ provider: 'xai', model: 'grok-4.3', mcpServers: { remove: ['dueno'] } }), []);
+    for (const provider of ['xai', 'claude', 'codex', 'agy', 'deepseek']) assert.deepEqual(await codes({ provider, ...returning }), [], provider);
+  });
+
   it('runs one-off tasks through ephemeral session fallback and deletes the session afterward', async () => {
     const requests = [];
     let pollCount = 0;
