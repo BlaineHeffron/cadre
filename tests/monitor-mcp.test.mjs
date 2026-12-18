@@ -589,7 +589,7 @@ describe('Monitor MCP server', () => {
     assert.deepEqual(result, { thread_id: null, participants: [{ kind: 'claude', session_id: 'claude_10', display_name: 'claude-10' }] });
   });
 
-  it('only requests result return when spawn_session gets returnResults on a parentless claude or agy spawn', async () => {
+  it('only requests result return when spawn_session gets returnResults on a parentless claude, agy or Pi spawn', async () => {
     const bodies = [];
     const server = buildMonitorMcpServer({
       async requestImpl(path, opts = {}) { if (path === '/api/agents/sessions') bodies.push(opts.body); return { id: 'claude_10', provider: 'claude', backendType: 'claude' }; },
@@ -604,6 +604,10 @@ describe('Monitor MCP server', () => {
     assert.deepEqual(bodies.at(-1).metadata, { returnToSpawner: true });
     await spawn({ provider: 'agy', returnResults: true });
     assert.deepEqual(bodies.at(-1).metadata, { returnToSpawner: true });
+    await spawn({ provider: 'xai', model: 'grok-4.7', returnResults: true });
+    assert.deepEqual(bodies.at(-1).metadata, { returnToSpawner: true });
+    await spawn({ provider: 'deepseek', returnResults: true });
+    assert.equal(bodies.at(-1).metadata, undefined);
   });
 
   it('accepts parentThreadId on spawn_session and attaches the participant best-effort', async () => {

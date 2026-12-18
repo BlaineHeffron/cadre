@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { buildHookSessionPaths, recordHookPayload, registerHookSessionRegistry } from '../modules/agent/hook-events.mjs';
 import { spawnerMetadata } from '../modules/agent-bus/coordinator-policy.mjs';
 import { buildSessionDeliveryAuditStore } from '../modules/sessions/delivery-audit.mjs';
+import { withCadreEnv } from '../modules/platform/cadre-env.mjs';
 import { createAgentBusHarness } from './helpers/agent-bus-test-harness.mjs';
 
 const spawner = { kind: 'codex', sessionId: 'codex-1' };
@@ -492,3 +493,39 @@ for (const [name, args, count] of [['omitted', {}, 0], ['false', { returnResults
     assert.equal(delivered('first') + delivered('second'), count);
   });
 }
+
+test('a returnResults Pi child returns each finished turn through its Cadre extension', async (t) => {
+  const h = await createAgentBusHarness({ pollMs: 20 });
+  await mkdir(join(h.stateDir, '.git'), { recursive: true });
+  h.sessionCatalog.pi.add('pi-2');
+  const unregister = registerHookSessionRegistry('pi', () => new Map([['pi-2', { workDir: h.stateDir, metadata: { spawnedBy: spawner } }]]));
+  const config = join(h.stateDir, 'pi-mcp.json');
+  await writeFile(config, JSON.stringify({ mcpServers: {} }));
+  const env = withCadreEnv({ DUENO_PI_MCP_CONFIG: config, DUENO_SESSION_ID: 'pi-2', DUENO_SESSION_WORK_DIR: h.stateDir });
+  const saved = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
+  t.after(async () => {
+    unregister();
+    for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+    await h.cleanup();
+  });
+  // Pi loads the extension with its API; the handlers it registers are the ones Pi calls at each turn.
+  const handlers = {};
+  await (await import('../modules/integrations/pi-mcp-extension.mjs')).default({ registerTool() {}, on: (name, fn) => { handlers[name] = fn; } });
+  const turn = async (prompt, ...messages) => {
+    await handlers.before_agent_start({ type: 'before_agent_start', messageType: 'user', prompt });
+    await handlers.agent_end({ type: 'agent_end', messages: [{ role: 'user', content: prompt }, ...messages] });
+  };
+  const said = (text, stopReason = 'stop', extra = {}) => ({ role: 'assistant', stopReason, ...extra,
+    content: [{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text }] });
+  const results = () => h.store.listMessages().filter((message) => message.metadata.dm && message.type === 'result'
+    && message.from.kind === 'pi' && message.from.sessionId === 'pi-2').map((message) => message.body);
+
+  await turn('task', said('calling a tool', 'toolUse'), said('Pi answer'));
+  assert.ok(await settle(() => results().length === 1));
+  await turn('stop', said('half', 'aborted'));
+  await turn('again', said('', 'error', { errorMessage: 'HTTP 429 rate limited' }));
+  assert.ok(await settle(() => results().length === 2));
+  assert.deepEqual(results(), ['Pi answer', 'pi stopped with an error: HTTP 429 rate limited']);
+  assert.equal(h.injected.codex.filter((text) => text.includes('Pi answer')).length, 1);
+});

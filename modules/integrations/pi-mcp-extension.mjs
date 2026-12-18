@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { Type } from '@sinclair/typebox';
 import { registerPiMcpTools } from './pi-mcp-tool-name.mjs';
 import { readEnv } from '../platform/cadre-env.mjs';
+import { recordHookPayload } from '../agent/hook-events.mjs';
 
 const connections = new Map();
 const CHILD_ENV_ALLOWLIST = new Set([
@@ -117,6 +118,18 @@ export default async function duenoPiMcp(pi) {
       );
       return { ...result, details: { server, tool } };
     },
+  });
+
+  // Turn starts and ends go to Cadre's hook state like Claude's hooks, so a returnResults child returns each finished turn.
+  // An error stop is recorded like Claude's StopFailure (the spawner hears of it); an aborted turn returns nothing.
+  const hook = (payload) => recordHookPayload({ session_id: readEnv('DUENO_SESSION_ID'), cwd: process.cwd(), ...payload },
+    { provider: 'pi', duenoSessionId: readEnv('DUENO_SESSION_ID'), workDir: readEnv('DUENO_SESSION_WORK_DIR') }).catch(() => {});
+  pi.on('before_agent_start', async (event) => { await hook({ hook_event_name: 'UserPromptSubmit', prompt: event.prompt || '' }); });
+  pi.on('agent_end', async ({ messages = [] }) => {
+    const last = messages.findLast((message) => message.role === 'assistant');
+    const reply = last?.stopReason === 'aborted' ? '' : (last?.content || []).filter((part) => part.type === 'text').map((part) => part.text).join('\n');
+    await hook(last?.stopReason === 'error' ? { hook_event_name: 'StopFailure', error: last.errorMessage || '' }
+      : { hook_event_name: 'Stop', last_assistant_message: reply });
   });
 
   pi.on('session_shutdown', async () => {
