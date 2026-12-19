@@ -169,7 +169,8 @@ class ClaudeRuntimeHarness extends AgentRuntimeHarness {
       CLAUDE_FLEET_PLUGIN_DIR,
     ];
     // Registers the local session with claude.ai so the Claude app can drive it. Outbound only.
-    if (remoteControl) nextArgs.push('--remote-control');
+    // A string names the session the Claude app lists; `true` lets Claude name it.
+    if (remoteControl) nextArgs.push('--remote-control', ...(typeof remoteControl === 'string' ? [remoteControl] : []));
     const sessionId = String(cliSessionId || '').trim();
     if (sessionId) nextArgs.push('--session-id', sessionId);
     if (model) nextArgs.push('--model', model);

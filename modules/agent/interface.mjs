@@ -20,6 +20,9 @@ const BUSY_ONE_OFF_STATUSES = new Set(['working', 'thinking', 'awaiting_response
 const HANDOFF_SOURCE_KINDS = ['claude', 'codex', 'pi', 'agy'];
 const HANDOFF_RECENT_MESSAGES = 40;
 // Selections a target provider may refuse; the handoff then starts without them and says so.
+// Claude prints this link (the /rc footer and the /remote-control reply) once Remote Control is connected.
+const REMOTE_CONTROL_URL_RE = /https:\/\/claude\.ai\/code\/session_[\w-]+/;
+const REMOTE_CONTROL_URL_POLLS = 15;
 const HANDOFF_DROPPABLE_ERROR = /^(mcp_|prompt_profile_|launch_skill_)/;
 const DEFAULT_IDEMPOTENCY_TTL_MS = 3_600_000;
 const DEFAULT_IDEMPOTENCY_STORE_FILE = runtimeStatePath('agent_session_idempotency.json');
@@ -545,25 +548,59 @@ export function buildAgentInterface({
     throw Object.assign(new Error(`Session not found: ${sessionId}`), { statusCode: 404, code: 'session_not_found' });
   }
 
-  // Starts a session on another provider or model from a text-only brief of this one. The source is left
-  // as it is (idle and resumable); a source mid-turn is refused rather than interrupted.
-  async function handoffSession(sessionId, input = {}) {
+  // A session the caller may act on while it is idle: an agent only one it spawned, the operator (UI, token) any.
+  async function findIdleSource(sessionId, input, action) {
     const id = normalizeText(sessionId);
     const { kind, detail } = await findHandoffSource(id);
-    // An agent may hand off only a session it spawned; the operator (UI, token) may hand off any.
     const principal = input._serverAuthContext?.principal;
     if (principal?.type === 'agent' && !(detail.spawner?.kind === String(principal.kind) && detail.spawner?.sessionId === String(principal.sessionId))) {
-      throw Object.assign(new Error(`Session ${id} was not spawned by this agent; an agent may hand off only sessions it spawned`), {
+      throw Object.assign(new Error(`Session ${id} was not spawned by this agent; an agent may ${action} only sessions it spawned`), {
         statusCode: 403, code: 'handoff_not_owner',
       });
     }
     const status = String(detail?.state?.status || '');
-    // A provider-limit stop shows as blocked but holds no turn; handing it off is the point.
+    // A provider-limit stop shows as blocked but holds no turn.
     if (BUSY_ONE_OFF_STATUSES.has(status) || (status === 'blocked' && detail.state.interaction?.kind !== 'provider_limit')) {
-      throw Object.assign(new Error(`Session ${id} is mid-turn (${status}); wait for it to finish or interrupt it before handing off`), {
+      throw Object.assign(new Error(`Session ${id} is mid-turn (${status}); wait for it to finish or interrupt it first`), {
         statusCode: 409, code: 'handoff_source_busy',
       });
     }
+    return { id, kind, detail };
+  }
+
+  // Lets the operator chat with an idle Claude session from the Claude app (Code tab), in full context, while it
+  // keeps running here. A live session without Code Mode turns Remote Control on in place; otherwise the same
+  // conversation relaunches with it and without Code Mode. The session keeps both choices on later resumes.
+  async function makeSessionChattable(sessionId, input = {}) {
+    const { id, kind, detail } = await findIdleSource(sessionId, input, 'make chattable');
+    if (kind !== 'claude') {
+      throw Object.assign(new Error(`Remote Control is a Claude Code feature; to talk to this ${kind} session from your phone, use the Telegram voice line`), {
+        statusCode: 400, code: 'remote_control_unsupported',
+      });
+    }
+    const path = `${sessionBasePath(kind)}/${encodeURIComponent(id)}`;
+    const name = (normalizeText(detail.displayName).replace(/\s+/g, ' ').replace(/^-+/, '') || `Cadre ${id}`).slice(0, 80);
+    if (detail.codeMode || detail.sessionEnded) {
+      await request(`${path}/restart`, { method: 'POST', body: { remoteControl: name } });
+    } else {
+      await request(`${path}/input`, { method: 'POST', body: { text: `/remote-control ${name}`, enter: true } });
+      await request(path, { method: 'PUT', body: { remoteControl: name } });
+    }
+    let url = '';
+    for (let poll = 0; !url && poll < REMOTE_CONTROL_URL_POLLS; poll += 1) {
+      if (poll) await sleep(1000);
+      url = (await request(`${path}?lines=50`).catch(() => ({}))).content?.match(REMOTE_CONTROL_URL_RE)?.[0] || '';
+    }
+    return {
+      id, name, url, relaunched: Boolean(detail.codeMode || detail.sessionEnded),
+      instructions: `Open the Claude app → Code → ${name}${url ? ` (or ${url})` : ''}.`,
+    };
+  }
+
+  // Starts a session on another provider or model from a text-only brief of this one. The source is left
+  // as it is (idle and resumable); a source mid-turn is refused rather than interrupted.
+  async function handoffSession(sessionId, input = {}) {
+    const { id, kind, detail } = await findIdleSource(sessionId, input, 'hand off');
     const transcript = `${sessionBasePath(kind)}/${encodeURIComponent(id)}/transcript`;
     const [recent, earliest] = await Promise.all([
       request(`${transcript}?limit=${HANDOFF_RECENT_MESSAGES}`).catch(() => ({})),
@@ -625,6 +662,7 @@ export function buildAgentInterface({
     listLaunchSkills,
     createInteractiveSession,
     handoffSession,
+    makeSessionChattable,
     createInteractiveSessionIdempotent,
     runOneOffTask,
   };
@@ -675,6 +713,14 @@ export async function agentInterfacePlugin(app, opts = {}) {
   app.post('/api/agents/sessions/:id/handoff', async (req, reply) => {
     try {
       return await api.handoffSession(req.params.id, { ...(req.body || {}), _serverAuthContext: req.duenoAuth || null });
+    } catch (error) {
+      return reply.code(error.statusCode || 500).send({ error: error.message, code: error.code || error.payload?.code || null });
+    }
+  });
+
+  app.post('/api/agents/sessions/:id/remote-control', async (req, reply) => {
+    try {
+      return await api.makeSessionChattable(req.params.id, { _serverAuthContext: req.duenoAuth || null });
     } catch (error) {
       return reply.code(error.statusCode || 500).send({ error: error.message, code: error.code || error.payload?.code || null });
     }
