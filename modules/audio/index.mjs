@@ -168,7 +168,7 @@ function transcriptText(raw) {
 // FLEET_WHISPER_*) the inbox transcriber uses. The engine runs in its own process group; at the
 // deadline, on abort, or if anything in the group outlives the wrapper, the group gets TERM, then
 // KILL after five seconds, and cleanup waits until the group is gone.
-async function transcribeClip(audio, ext, signal) {
+export async function transcribeClip(audio, ext, signal) {
   const dir = await mkdtemp(resolve(tmpdir(), 'cadre-ptt-'));
   let child;
   let stopping;

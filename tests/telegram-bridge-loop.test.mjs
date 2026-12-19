@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { defaultSendSessionInput, TelegramBridgeLoop } from '../modules/telegram/bridge-loop.mjs';
 import { TelegramSender } from '../modules/telegram/sender.mjs';
+import { buildSentStore, TelegramRelayLoop } from '../modules/telegram/relay.mjs';
+import { buildBindingStore } from '../modules/telegram/binding.mjs';
 import { AgentBusStore } from '../modules/agent-bus/store.mjs';
 
 async function withTempState(fn) {
@@ -1145,6 +1147,127 @@ describe('telegram bridge inbound loop', () => {
       }), true);
       assert.equal(inputs[0].session.id, 'reply-session');
       assert.equal(inputs[0].session.runtime, 'claude');
+    });
+  });
+});
+
+describe('telegram voice line', () => {
+  // Stub Telegram API: getFile and the file URL serve a voice note; sends are recorded.
+  function voiceSender(stateDir, calls) {
+    return new TelegramSender({
+      stateDir,
+      fetchImpl: async (url, options = {}) => {
+        if (url.includes('/getFile?')) return response({ ok: true, result: { file_path: 'voice/file_7.oga' } });
+        if (url.endsWith('/file/botsecret-token/voice/file_7.oga')) {
+          return { ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode('OPUS').buffer };
+        }
+        const body = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
+        calls.push({ method: url.split('/').pop(), body });
+        if (url.endsWith('/createForumTopic')) return response({ ok: true, result: { message_thread_id: 177 } });
+        return response({ ok: true, result: { message_id: 950 + calls.length } });
+      },
+    });
+  }
+
+  function voiceLoop(stateDir, { calls, inputs, transcribe, speeches = [], speaking = null }) {
+    return new TelegramBridgeLoop({
+      sender: voiceSender(stateDir, calls),
+      stateDir,
+      listSessions: async () => [session()],
+      sendSessionInput: async (input) => { inputs.push(input); return { ok: true }; },
+      transcribe,
+      synthesizeSpeech: async (text) => { await speaking; speeches.push(text); return Buffer.from('OGG'); },
+      now: () => 5000,
+      logger: { warn() {} },
+    });
+  }
+
+  const topics = { 'session:session-123456': { thread_id: 177, session_id: 'session-123456', backend: 'codex' } };
+  const voiceUpdate = (updateId) => ({
+    update_id: updateId,
+    message: { message_id: 40 + updateId, chat: { id: -100123 }, message_thread_id: 177, voice: { file_id: 'voice-file', duration: 3 } },
+  });
+  const texts = (calls) => calls.filter((call) => call.method === 'sendMessage').map((call) => call.body.text);
+
+  it('delivers a transcribed voice note to the session as typed text and echoes it', async () => {
+    await withTempState(async (stateDir) => {
+      await writeFile(join(stateDir, 'topics.json'), JSON.stringify(topics));
+      const calls = [];
+      const inputs = [];
+      const clips = [];
+      const loop = voiceLoop(stateDir, { calls, inputs, transcribe: async (audio, ext) => { clips.push({ audio: String(audio), ext }); return ' run the tests '; } });
+
+      assert.equal(await loop.handleUpdate(voiceUpdate(1)), true);
+
+      assert.deepEqual(clips, [{ audio: 'OPUS', ext: 'ogg' }]);
+      assert.equal(inputs.length, 1);
+      assert.equal(inputs[0].session.id, 'session-123456');
+      assert.equal(inputs[0].text, 'run the tests');
+      assert.deepEqual(texts(calls), ['🎙 run the tests']);
+      const processed = await readJson(join(stateDir, 'processed_updates.json'));
+      assert.equal(processed['1'].session_id, 'session-123456');
+    });
+  });
+
+  it('replies with an error and delivers nothing when transcription fails', async () => {
+    await withTempState(async (stateDir) => {
+      await writeFile(join(stateDir, 'topics.json'), JSON.stringify(topics));
+      const calls = [];
+      const inputs = [];
+      const loop = voiceLoop(stateDir, { calls, inputs, transcribe: async () => { throw new Error('fleet-transcribe exited 3'); } });
+
+      assert.equal(await loop.handleUpdate(voiceUpdate(2)), false);
+
+      assert.equal(inputs.length, 0);
+      assert.deepEqual(texts(calls), ['🎙 Could not transcribe that voice note; nothing was sent.']);
+      assert.equal(loop.status().lastIgnoredUpdate.reason, 'transcription_failed');
+    });
+  });
+
+  it('voices every relayed reply in a topic with /voice on, and none after /voice off', async () => {
+    await withTempState(async (stateDir) => {
+      const calls = [];
+      const inputs = [];
+      const speeches = [];
+      let finishSpeaking;
+      const speaking = new Promise((resolve) => { finishSpeaking = resolve; });
+      const loop = voiceLoop(stateDir, { calls, inputs, speeches, speaking });
+      let transcript = '';
+      const relay = new TelegramRelayLoop({
+        config: { enabled: true },
+        sender: loop.sender,
+        sentStore: buildSentStore({ stateDir }),
+        bindingStore: buildBindingStore({ stateDir }),
+        listSessions: async () => [session()],
+        resolveBinding: async () => ({ path: '/tmp/rollout.jsonl', anchor: 'identity', ino: 1 }),
+        readTranscriptDelta: async (path, offset) => ({ text: transcript.slice(offset), nextOffset: transcript.length, path }),
+        readHookEvents: async () => ({ events: [] }),
+        onReply: (reply) => loop.voiceReply(reply),
+        logger: { warn() {} },
+      });
+      const toggle = (id, text) => loop.handleUpdate({ update_id: id, message: { message_id: 60 + id, chat: { id: -100123 }, message_thread_id: 177, text } });
+      const voiceNotes = () => calls.filter((call) => call.method === 'sendVoice');
+
+      assert.equal(await toggle(10, '/voice on'), true);
+      const long = Array.from({ length: 1500 }, (_, i) => `word${i}`).join(' ');
+      transcript = long;
+      // The relay step finishes while speech synthesis is still running.
+      assert.equal(await relay.step(), true);
+      assert.equal(speeches.length, 0);
+      finishSpeaking();
+      await loop.drainTtsJobs();
+      assert.ok(speeches.length > 1);
+      assert.equal(speeches.join(' '), long);
+      assert.equal(voiceNotes().length, speeches.length);
+      assert.ok(voiceNotes().every((call) => call.body.get('message_thread_id') === '177'));
+
+      assert.equal(await toggle(11, '/voice off'), true);
+      transcript += ' and a second reply';
+      await relay.step();
+      await loop.drainTtsJobs();
+      assert.equal(voiceNotes().length, speeches.length);
+      assert.ok(texts(calls).some((text) => text.includes('and a second reply')));
+      assert.equal(inputs.length, 0);
     });
   });
 });

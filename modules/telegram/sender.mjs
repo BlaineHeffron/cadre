@@ -411,6 +411,18 @@ export class TelegramSender {
     return body.result || {};
   }
 
+  // getFile, then the file URL. Telegram voice notes are Ogg Opus saved as .oga.
+  async downloadFile(fileId) {
+    const { file_path: path = '' } = await this.telegramGet('getFile', { file_id: fileId });
+    const { botToken } = await this.loadConfig();
+    const response = await this.fetchImpl(`${TELEGRAM_API_BASE}/file/bot${botToken}/${path}`, {
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    });
+    if (!response?.ok) throw new Error(`Telegram file download failed: HTTP ${response?.status || 'unknown'}`);
+    const ext = (path.match(/\.(\w+)$/)?.[1] || 'ogg').toLowerCase();
+    return { audio: Buffer.from(await response.arrayBuffer()), ext: ext === 'oga' ? 'ogg' : ext };
+  }
+
   async sendMessage(text, { threadId, buttons, ping = false } = {}) {
     const result = await this.sendMessagePages(text, { threadId, buttons, ping });
     return result.lastMessageId;

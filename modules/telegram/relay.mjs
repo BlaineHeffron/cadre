@@ -364,9 +364,11 @@ export class TelegramRelayLoop {
     readTranscriptDelta: readTranscriptDeltaImpl = readTranscriptDelta,
     readHookEvents: readHookEventsImpl = readHookEventsSince,
     agentBusStatePaths = DEFAULT_AGENT_BUS_STATE_PATHS,
+    onReply = null,
     now = () => Date.now(),
     logger = console,
   } = {}) {
+    this.onReply = onReply;
     this.config = {
       enabled: false,
       tickIntervalSec: 5,
@@ -696,6 +698,7 @@ export class TelegramRelayLoop {
       ts: this.now() / 1000,
     });
     await this.advanceTranscriptOffset(session.id, { path: binding.path, nextOffset });
+    await this.onReply?.({ threadId: delivery.threadId, messageId: delivery.messageIds?.[0] ?? delivery.msgId, text: body });
     this.transcriptDeliveries += 1;
     this.transcriptBytesAdvanced += nextOffset - startOffset;
     return true;

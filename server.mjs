@@ -34,7 +34,7 @@ import { buildGithubAgentRepoStore } from './modules/integrations/github-agents.
 import { cloudSessionsPlugin } from './modules/integrations/cloud-sessions-plugin.mjs';
 import { scheduledAgentsPlugin } from './modules/integrations/scheduled-agents-plugin.mjs';
 import { buildScheduledAgentStore, closeSessionVia, listEnabledAgentBackendKinds, lookupSessionStateVia } from './modules/integrations/scheduled-agents.mjs';
-import { audioPlugin } from './modules/audio/index.mjs';
+import { audioPlugin, transcribeClip } from './modules/audio/index.mjs';
 import { quickCapturePlugin } from './modules/integrations/quick-capture.mjs';
 import { pushPlugin } from './modules/platform/push.mjs';
 import { researchWorkbenchPlugin } from './modules/integrations/research-workbench.mjs';
@@ -669,6 +669,7 @@ function startTelegramBridge() {
     listSessions: listTelegramSessions,
     requestImpl: internalRequest,
     watchQueue: onHumanQueueChange,
+    transcribe: transcribeClip,
     logger: app.log,
   });
   const started = telegramBridge.start();
@@ -727,6 +728,7 @@ function buildTelegramRelayLoop() {
     bindingStore: buildBindingStore({ stateDir }),
     listSessions: listTelegramSessions,
     resolveBinding: relayBinding(internalRequest),
+    onReply: (reply) => telegramBridge?.voiceReply(reply),
     logger: app.log,
   });
 }
