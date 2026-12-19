@@ -464,6 +464,7 @@ export async function claudeStreamJsonSessionsPlugin(app, {
   app.get(`/api/${kind}/sessions/:id/transcript`, async (req, reply) => {
     try {
       const session = requireSession(req.params.id);
+      if (req.query?.cursor !== undefined) return { ino: 0, ...(await service.repliesSince(session.id, req.query.cursor)) };
       return { text: content(session), entries: session.transcript, messages: conversationMessages(session), source: TRANSCRIPT[kind].source, transcriptGrade: 'committed_text' };
     } catch (error) { return errorReply(reply, error); }
   });

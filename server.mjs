@@ -387,11 +387,11 @@ async function listTelegramSessions() {
     });
     const sessions = Array.isArray(payload?.sessions) ? payload.sessions : [];
     for (const session of sessions) {
-      if (!session?.id || !session?.tmuxSession || !session?.workDir) continue;
+      if (!session?.id || !session?.workDir) continue;
       const busThread = busThreads.get(busThreadParticipantKey(kind, session.id)) || null;
       output.push({
         id: session.id,
-        tmuxSession: session.tmuxSession,
+        tmuxSession: session.tmuxSession || '',
         workDir: session.workDir,
         runtime: kind,
         state: session.state || null,

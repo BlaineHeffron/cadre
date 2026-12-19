@@ -465,11 +465,7 @@ export class TelegramRelayLoop {
       await this.bindingStore.load();
       await this.importLegacyOffsets();
       const sessions = (await this.listSessions())
-        .filter((session) =>
-          session?.id
-          && session?.tmuxSession
-          && session?.workDir
-        );
+        .filter((session) => session?.id && session?.workDir);
       const liveSessions = sessions;
       this.sessionsSeen = liveSessions.length;
       this.terminalSessionsSeen = liveSessions.filter((session) =>

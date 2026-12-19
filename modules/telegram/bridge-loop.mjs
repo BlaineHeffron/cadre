@@ -106,14 +106,8 @@ function sessionBusThreadId(session = {}) {
   return String(session.busThreadId || session.bus_thread_id || '').trim();
 }
 
-function sessionInputPath(runtime, sessionId) {
-  const kind = ['claude', 'codex', 'pi', 'agy'].includes(runtime) ? runtime : 'codex';
-  return `/api/${kind}/sessions/${encodeURIComponent(sessionId)}/input`;
-}
-
-function sessionKeysPath(runtime, sessionId) {
-  const kind = ['claude', 'codex', 'pi', 'agy'].includes(runtime) ? runtime : 'codex';
-  return `/api/${kind}/sessions/${encodeURIComponent(sessionId)}/keys`;
+function sessionPath(runtime, sessionId, action) {
+  return `/api/${encodeURIComponent(runtime)}/sessions/${encodeURIComponent(sessionId)}/${action}`;
 }
 
 export async function defaultSendSessionInput({
@@ -137,7 +131,7 @@ export async function defaultSendSessionInput({
   const key = blocking && /^[1-9]\d*$/.test(text) ? session.state?.interaction?.options?.[text - 1]?.key : null;
   if (key) text = String(key);
   const response = await requestImpl(
-    dialogKeyAnswer ? sessionKeysPath(runtime, session.id) : sessionInputPath(runtime, session.id), {
+    sessionPath(runtime, session.id, dialogKeyAnswer ? 'keys' : 'input'), {
     method: 'POST',
     body: {
       ...(dialogKeyAnswer ? { keys: text } : { text, enter: true, source: 'telegram_answer' }),
