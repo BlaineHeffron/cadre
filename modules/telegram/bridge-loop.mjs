@@ -166,6 +166,7 @@ export class TelegramBridgeLoop {
     sendSessionInput = (input) => defaultSendSessionInput({ ...input, requestImpl }),
     sentStore = buildSentStore({ stateDir }),
     synthesizeSpeech: synthesizeSpeechImpl = synthesizeSpeech,
+    transcribe = async () => { throw new Error('no transcriber configured'); },
     pollTimeoutSec = DEFAULT_POLL_TIMEOUT_SEC,
     errorBackoffMs = DEFAULT_ERROR_BACKOFF_MS,
     updateTimeoutMs = DEFAULT_UPDATE_TIMEOUT_MS,
@@ -182,6 +183,7 @@ export class TelegramBridgeLoop {
     this.sendSessionInput = sendSessionInput;
     this.sentStore = sentStore;
     this.synthesizeSpeech = synthesizeSpeechImpl;
+    this.transcribe = transcribe;
     this.pollTimeoutSec = pollTimeoutSec;
     this.errorBackoffMs = errorBackoffMs;
     this.updateTimeoutMs = updateTimeoutMs;
@@ -190,6 +192,7 @@ export class TelegramBridgeLoop {
     this.running = false;
     this.timer = null;
     this.ttsJobs = new Set();
+    this.ttsTail = Promise.resolve();
     this.queueAnswerJobs = new Set();
     this.lastPollAt = null;
     this.lastError = null;
@@ -384,8 +387,28 @@ export class TelegramBridgeLoop {
     }
 
     const threadId = Number(message.message_thread_id);
-    const text = String(message.text || '').trim();
+    let text = String(message.text || '').trim();
     if (!Number.isFinite(threadId)) return this.ignoreUpdate(updateId, 'missing_thread', { messageId: message.message_id || null });
+    const voiceToggle = !callback && /^\/voice(?:@\w+)?\s+(on|off)$/i.exec(text);
+    if (voiceToggle) return this.setAutoVoice(threadId, voiceToggle[1].toLowerCase() === 'on');
+    const media = !callback && !text && (message.voice || message.audio);
+    if (media) {
+      // Local engine only: the audio goes from Telegram to this machine's transcriber and nowhere else.
+      try {
+        const { audio, ext } = await this.sender.downloadFile(media.file_id);
+        text = String(await this.transcribe(audio, ext) || '').trim();
+        if (!text) throw new Error('no speech recognized');
+      } catch (error) {
+        this.logger?.warn?.(`telegram voice transcription failed: ${error.message || error}`);
+        await this.sender.sendMessage('🎙 Could not transcribe that voice note; nothing was sent.', { threadId }).catch((sendError) => {
+          this.logger?.warn?.(`telegram transcription notice failed: ${sendError.message || sendError}`);
+        });
+        return this.ignoreUpdate(updateId, 'transcription_failed', { threadId, messageId: message.message_id || null });
+      }
+      await this.sender.sendMessage(`🎙 ${text}`, { threadId }).catch((error) => {
+        this.logger?.warn?.(`telegram transcript echo failed: ${error.message || error}`);
+      });
+    }
     if (!text) return this.ignoreUpdate(updateId, 'empty_text', { threadId, messageId: message.message_id || null });
 
     const messageId = Number(message.message_id || 0) || null;
@@ -644,8 +667,28 @@ export class TelegramBridgeLoop {
     return true;
   }
 
+  // /voice on|off: per-topic auto-voice, kept in the bridge state file.
+  async setAutoVoice(threadId, on) {
+    const state = await readJsonFile(this.statePath(), {});
+    const threads = new Set(state.voice_threads || []);
+    if (on) threads.add(threadId);
+    else threads.delete(threadId);
+    await writeJsonAtomic(this.statePath(), { ...state, voice_threads: [...threads] });
+    await this.sender.sendMessage(on ? '🔊 Auto-voice on: replies here also arrive as voice notes.' : '🔇 Auto-voice off.', { threadId })
+      .catch((error) => this.logger?.warn?.(`telegram voice toggle notice failed: ${error.message || error}`));
+    return true;
+  }
+
+  // The relay calls this after each reply lands; topics with auto-voice on also get it as voice notes.
+  async voiceReply({ threadId, messageId, text }) {
+    const { voice_threads: threads = [] } = await readJsonFile(this.statePath(), {});
+    if (!threads.includes(Number(threadId))) return null;
+    return this.enqueueTtsJob({ text, message: { message_thread_id: threadId, message_id: messageId } });
+  }
+
+  // Jobs run one at a time so voice notes arrive in the order their replies did.
   enqueueTtsJob({ text, message }) {
-    const job = (async () => {
+    const job = this.ttsTail = this.ttsTail.then(async () => {
       try {
         for (const chunk of speechChunks(text)) {
           const voice = await this.synthesizeSpeech(chunk);
@@ -657,7 +700,7 @@ export class TelegramBridgeLoop {
       } catch (error) {
         this.logger?.warn?.(`telegram tts failed: ${error.message || error}`);
       }
-    })();
+    });
     this.ttsJobs.add(job);
     job.finally(() => this.ttsJobs.delete(job));
     return job;
