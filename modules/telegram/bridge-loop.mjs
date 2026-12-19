@@ -405,9 +405,6 @@ export class TelegramBridgeLoop {
         });
         return this.ignoreUpdate(updateId, 'transcription_failed', { threadId, messageId: message.message_id || null });
       }
-      await this.sender.sendMessage(`🎙 ${text}`, { threadId }).catch((error) => {
-        this.logger?.warn?.(`telegram transcript echo failed: ${error.message || error}`);
-      });
     }
     if (!text) return this.ignoreUpdate(updateId, 'empty_text', { threadId, messageId: message.message_id || null });
 
@@ -518,6 +515,12 @@ export class TelegramBridgeLoop {
       ts: this.now() / 1000,
     };
     await writeJsonAtomic(this.processedPath(), processed);
+    // After the marker, so a retried update cannot echo the same note twice.
+    if (media) {
+      await this.sender.sendMessage(`🎙 ${text}`, { threadId }).catch((error) => {
+        this.logger?.warn?.(`telegram transcript echo failed: ${error.message || error}`);
+      });
+    }
 
     if (rejected) {
       const reason = rejected.statusCode === 403
@@ -682,8 +685,8 @@ export class TelegramBridgeLoop {
   // The relay calls this after each reply lands; topics with auto-voice on also get it as voice notes.
   async voiceReply({ threadId, messageId, text }) {
     const { voice_threads: threads = [] } = await readJsonFile(this.statePath(), {});
-    if (!threads.includes(Number(threadId))) return null;
-    return this.enqueueTtsJob({ text, message: { message_thread_id: threadId, message_id: messageId } });
+    // Not awaited: the relay must not wait for speech synthesis.
+    if (threads.includes(Number(threadId))) this.enqueueTtsJob({ text, message: { message_thread_id: threadId, message_id: messageId } });
   }
 
   // Jobs run one at a time so voice notes arrive in the order their replies did.

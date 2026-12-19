@@ -1169,14 +1169,14 @@ describe('telegram voice line', () => {
     });
   }
 
-  function voiceLoop(stateDir, { calls, inputs, transcribe, speeches = [] }) {
+  function voiceLoop(stateDir, { calls, inputs, transcribe, speeches = [], speaking = null }) {
     return new TelegramBridgeLoop({
       sender: voiceSender(stateDir, calls),
       stateDir,
       listSessions: async () => [session()],
       sendSessionInput: async (input) => { inputs.push(input); return { ok: true }; },
       transcribe,
-      synthesizeSpeech: async (text) => { speeches.push(text); return Buffer.from('OGG'); },
+      synthesizeSpeech: async (text) => { await speaking; speeches.push(text); return Buffer.from('OGG'); },
       now: () => 5000,
       logger: { warn() {} },
     });
@@ -1229,7 +1229,9 @@ describe('telegram voice line', () => {
       const calls = [];
       const inputs = [];
       const speeches = [];
-      const loop = voiceLoop(stateDir, { calls, inputs, speeches });
+      let finishSpeaking;
+      const speaking = new Promise((resolve) => { finishSpeaking = resolve; });
+      const loop = voiceLoop(stateDir, { calls, inputs, speeches, speaking });
       let transcript = '';
       const relay = new TelegramRelayLoop({
         config: { enabled: true },
@@ -1249,7 +1251,10 @@ describe('telegram voice line', () => {
       assert.equal(await toggle(10, '/voice on'), true);
       const long = Array.from({ length: 1500 }, (_, i) => `word${i}`).join(' ');
       transcript = long;
-      await relay.step();
+      // The relay step finishes while speech synthesis is still running.
+      assert.equal(await relay.step(), true);
+      assert.equal(speeches.length, 0);
+      finishSpeaking();
       await loop.drainTtsJobs();
       assert.ok(speeches.length > 1);
       assert.equal(speeches.join(' '), long);
