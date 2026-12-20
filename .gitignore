@@ -26,6 +26,7 @@ __pycache__/
 .cleanup-backups/
 *.pdf
 *.png
+!docs/images/*.png
 !public/icons/*.png
 ~/
 ..*.tmp

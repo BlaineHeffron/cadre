@@ -33,6 +33,36 @@ through structured runtimes.
 - **Monitoring dashboard**: session state, decision queue, fleet deployments,
   health and ops metrics, and production controls (kill switches, backups).
 
+## Coordinators and the human queue
+
+A coordinator session plans the work, spawns child sessions and reviews what
+they return. It never asks you anything in chat. Each decision it needs goes
+to the Command Queue as one standalone question, through the
+`monitor_add_human_queue_item` MCP tool, with answer options when the choices
+are clear. With `passThrough: true` your answer goes straight to the session
+that asked. Progress updates are not allowed in the queue, so it holds only
+decisions, failures the agent cannot recover from, and risks you should know
+about. While a question is open, the coordinator keeps working on everything
+that does not depend on it. If you dismiss the question, it takes the safe
+default.
+
+![Command Queue with four open coordinator decisions](docs/images/command-queue.png)
+
+Children report back through agent rooms and DMs. Here a coordinator gives an
+implementer a task contract, a reviewer on another provider checks the result,
+and the merge goes to the queue.
+
+![An agent room with a coordinator, an implementer and a reviewer](docs/images/agent-room.png)
+
+Each message from another agent arrives wrapped in a `[ROOM_MESSAGE …]` or
+`[DM …]` header that names the room and the sender. Your input arrives plain.
+That way a coordinator always knows whether it is reading a sub-session or
+you, and you can tell the two apart in the transcript.
+
+![Room and DM envelopes compared with plain operator input](docs/images/bus-envelopes.png)
+
+The screenshots come from a demo instance with sample data.
+
 ## Requirements
 
 - Node.js >= 22.19.0 (see `.node-version`; `npm run check:node` verifies it)
