@@ -36,15 +36,16 @@ through structured runtimes.
 ## Coordinators and the human queue
 
 A coordinator session plans the work, spawns child sessions and reviews what
-they return. It never asks you anything in chat. Each decision it needs goes
-to the Command Queue as one standalone question, through the
+they return. It can still ask you things in chat, but its prompt tells it to
+send decisions to the Command Queue instead, so they don't get lost in agent
+traffic. Each decision becomes one standalone question, filed with the
 `monitor_add_human_queue_item` MCP tool, with answer options when the choices
 are clear. With `passThrough: true` your answer goes straight to the session
-that asked. Progress updates are not allowed in the queue, so it holds only
-decisions, failures the agent cannot recover from, and risks you should know
-about. While a question is open, the coordinator keeps working on everything
-that does not depend on it. If you dismiss the question, it takes the safe
-default.
+that asked. The prompt also keeps progress updates out of the queue, so it
+holds only decisions, failures the agent cannot recover from, and risks you
+should know about. While a question is open, the coordinator is told to keep
+working on everything that does not depend on it, and to take the safe default
+if you dismiss the question.
 
 ![Command Queue with four open coordinator decisions](docs/images/command-queue.png)
 
