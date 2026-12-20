@@ -458,6 +458,7 @@ export async function deepseekSessionsPlugin(app, {
   app.get('/api/deepseek/sessions/:id/transcript', async (req, reply) => {
     try {
       const session = requireSession(req.params.id);
+      if (req.query?.cursor !== undefined) return { ino: 0, ...(await service.repliesSince(session.id, req.query.cursor)) };
       return { text: contentFromTranscript(session), entries: session.transcript, source: 'acp_committed_text', transcriptGrade: 'committed_text' };
     } catch (error) { return errorReply(reply, error); }
   });

@@ -187,15 +187,17 @@ export function assertWorkerHost(host) {
   if (!ips.includes(String(host))) throw new Error(`CADRE_ROLE=worker requires HOST to be this node's Tailscale IP (${ips.join(', ') || 'tailscale unavailable'}), got ${host}`);
 }
 
-// The Telegram relay keeps a remote session's cursor on the hub. The binding names the worker's transcript by inode, and each
-// tick pulls what follows the hub's offset through the proxied transcript route; while the worker is away the pull throws,
-// so nothing is sent and the offset stays.
+// The Telegram relay keeps a remote or structured (paneless) session's cursor on the hub. The binding names the transcript
+// by inode, and each tick pulls what follows the hub's offset through the session's transcript route; while a worker is away
+// the pull throws, so nothing is sent and the offset stays.
 export const relayBinding = (request) => async (session, options = {}) => {
-  if (!session.machine) return resolveBinding(session, options);
+  if (!session.machine && session.tmuxSession) return resolveBinding(session, options);
   const prefix = `machine:${session.runtime}:${session.id}:`;
   const previous = options.previous?.transcript_path?.startsWith(prefix) ? options.previous : null;
   const ino = Number(previous?.transcript_path.slice(prefix.length)) || 0;
   const delta = await request(`/api/${session.runtime}/sessions/${session.id}/transcript?cursor=${Number(previous?.offset) || 0}&ino=${ino}`);
+  // A session first seen already ended is bound at its end instead of replaying its history.
+  if (!previous && session.state?.status === 'ended') delta.text = '';
   return { path: `${prefix}${delta.ino}`, anchor: 'machine', ino: delta.ino, startOffset: 0, reused: delta.ino === ino && Boolean(previous), delta };
 };
 

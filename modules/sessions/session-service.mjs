@@ -885,6 +885,21 @@ export class SessionService {
 
   cursor(sessionId, options) { return this.journal.read(sessionId, options); }
 
+  // Reply text committed after journal seq `after`, in the shape of a transcript delta, for pull relays such as Telegram's.
+  async repliesSince(sessionId, after = 0) {
+    const startOffset = Math.max(0, Number(after) || 0);
+    const replies = [];
+    let page = { cursor: startOffset, hasMore: true };
+    while (page.hasMore) {
+      page = await this.journal.read(sessionId, { after: page.cursor, limit: 10_000 });
+      for (const { type, data } of page.events) {
+        if (type !== 'transport.event' || data.disposition !== 'applied' || data.event?.type !== 'message.committed') continue;
+        replies.push((data.event.blocks || []).filter((block) => block?.type === 'text').map((block) => block.text).join('').trim());
+      }
+    }
+    return { text: replies.filter(Boolean).join('\n\n'), startOffset, nextOffset: page.cursor, pendingBytes: 0 };
+  }
+
   subscribe(listener) {
     if (typeof listener !== 'function') throw new TypeError('listener is required');
     this.listeners.add(listener);
