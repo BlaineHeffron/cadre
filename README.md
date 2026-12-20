@@ -53,11 +53,9 @@ The Agents view lists every session across providers with its live status, next 
 
 ![Agents view: Claude and Grok sessions with their status, and a coordinator transcript](docs/images/agents.png)
 
-Children report back through agent rooms and DMs. Here a coordinator gives an
+Children report back through agent rooms and DMs: a coordinator gives an
 implementer a task contract, a reviewer on another provider checks the result,
 and the merge goes to the queue.
-
-![An agent room with a coordinator, an implementer and a reviewer](docs/images/agent-room.png)
 
 Each message from another agent arrives wrapped in a `[ROOM_MESSAGE …]` or
 `[DM …]` header that names the room and the sender. Your input arrives plain.
@@ -66,7 +64,7 @@ you, and you can tell the two apart in the transcript.
 
 ![Room and DM envelopes compared with plain operator input](docs/images/bus-envelopes.png)
 
-The Command Queue and Agents screenshots come from a live instance (the queue items are mock decisions). The room and envelope images use sample data.
+The Command Queue and Agents screenshots come from a live instance (the queue items are mock decisions). The envelope image uses sample data.
 
 ## Requirements
 
