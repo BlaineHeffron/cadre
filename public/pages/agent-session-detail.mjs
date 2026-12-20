@@ -430,6 +430,17 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     }
   }
 
+  // Remote Control: the Claude app (Code tab) chats with this session while it keeps running here.
+  async function makeChattable() {
+    try {
+      const data = await api.post(`/agents/sessions/${encodeURIComponent(id)}/remote-control`);
+      addToast(`Chattable. ${data.instructions}`, 'success');
+    } catch (e) {
+      addToast(`Make chattable failed: ${e.message}`, 'error');
+    }
+    await loadContent(id, state.value.loadedLines);
+  }
+
   async function resumeSession() {
     try {
       const data = await api.post(`${descriptor.apiBase}/sessions/${id}/resume`);
@@ -657,6 +668,9 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
             }, 'Rendered transcript'),
             !isRustManagedReadOnly && ['claude', 'codex', 'pi', 'agy'].includes(descriptor.kind)
               ? h('button', { class: 'btn', onClick: openHandoff, title: 'Start a new session on another provider or model from a brief of this one; this session stays as it is' }, 'Hand off…')
+              : null,
+            descriptor.kind === 'claude' && !isRustManagedReadOnly && !machine && sessionInfo.attachCommand
+              ? h('button', { class: 'btn', onClick: makeChattable, title: 'Chat with this session from the Claude app (Code tab) via Remote Control; it keeps running here' }, 'Make chattable')
               : null,
             h('button', { class: 'btn', onClick: copySessionId }, 'Copy ID'),
             (!machine && sessionInfo.sessionName && sessionInfo.attachCommand && sessionInfo.source !== 'bare-process')

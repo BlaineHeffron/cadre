@@ -549,6 +549,17 @@ export function buildMonitorMcpServer({ requestImpl }) {
       },
     },
     {
+      name: 'monitor_make_session_chattable',
+      description: 'Make an idle Claude terminal session chattable in the Claude app (Code tab) via Remote Control, keeping its conversation. Returns the name, URL and what to open.',
+      inputSchema: {
+        type: 'object',
+        properties: { session_id: { type: 'string', minLength: 1, pattern: '\\S' } },
+        required: ['session_id'],
+        additionalProperties: false,
+      },
+      handler: async ({ session_id }) => request(`/api/agents/sessions/${encodeURIComponent(String(session_id).trim())}/remote-control`, { method: 'POST', body: {} }),
+    },
+    {
       name: 'monitor_terminate_session',
       description: 'Terminate a session and verify it. Returns session_id and status: terminated, already_gone, refused, failed or not_found (failures are never reported as success).',
       inputSchema: {
@@ -1456,6 +1467,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
     'monitor_list_pi_sessions',
     'spawn_session',
     'handoff_session',
+    'monitor_make_session_chattable',
     'monitor_terminate_session',
     'monitor_list_agent_providers',
     'monitor_list_mcp_servers',

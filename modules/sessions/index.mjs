@@ -325,13 +325,14 @@ const PROVIDER_CONFIGS = {
         ...buildPromptLaunchArgs({ runtime: 'claude', promptLaunch }),
       ];
     },
-    buildResumeArgs({ cliSessionId = '', model = '', thinkingLevel = '', workDir = '', mcpLaunch = {}, promptLaunch = {}, codeMode = false } = {}) {
+    // remoteControl: the session's own Remote Control name, set when it was made chattable.
+    buildResumeArgs({ cliSessionId = '', model = '', thinkingLevel = '', workDir = '', mcpLaunch = {}, promptLaunch = {}, codeMode = false, remoteControl = '' } = {}) {
       const resumeId = String(cliSessionId || '').trim();
       if (!resumeId) throw new Error('Claude resume requires a CLI session id');
       return [
         ...buildClaudeLaunchArgs({
           args: [], model, thinkingLevel, workDir,
-          remoteControl: appConfig.agentInterface.claudeRemoteControlEnabled && !codeMode,
+          remoteControl: !codeMode && (remoteControl || appConfig.agentInterface.claudeRemoteControlEnabled),
         }),
         ...(mcpLaunch.claudeConfigPath ? ['--mcp-config', mcpLaunch.claudeConfigPath, '--strict-mcp-config'] : []),
         ...buildPromptLaunchArgs({ runtime: 'claude', promptLaunch }),
@@ -1524,6 +1525,7 @@ async function resumeSession(id, { loopRegistrationPolicy = null, busCredential 
         researchSafeRuntime: config.id === 'codex' && hasResearchWorkbenchLaunchProfile(refreshed.metadata),
         codexPlugins: refreshed.codexPlugins,
         codeMode: refreshed.codeMode === true,
+        remoteControl: refreshed.remoteControl || '',
       },
     });
     scopeLaunch = buildAgentScopeLaunch(paneCommand, { kind: config.id, sessionId: id });
@@ -1903,6 +1905,7 @@ function sessionLaunchSelection(meta = {}) {
     promptProfile: meta.promptProfile?.profileId || '',
     skills: meta.skills || [],
     codeMode: meta.codeMode === true,
+    remoteControl: meta.remoteControl || '',
     handoffFrom: meta.metadata?.handoffFrom || null,
     handoffTo: meta.metadata?.handoffTo || null,
     spawner: meta.metadata?.spawner || meta.metadata?.spawnedBy || null,
@@ -2857,12 +2860,15 @@ async function sessionsPlugin(app, {
       await checkResumable(id);
       // A model in the body relaunches the same conversation on that model (the Fable-to-Opus fallback).
       const model = req.body?.model ? await config.assertModel(String(req.body.model), { provider: sessions.get(id)?.provider }) : '';
+      // A Remote Control name relaunches it chattable from the Claude app, which Code Mode would prevent.
+      const remoteControl = config.id === 'claude' ? normalizeText(req.body?.remoteControl) : '';
       const result = await terminateSessionRuntime(id, sessions.get(id));
       if (!result.ok) {
         return reply.code(409).send({ error: result.error || result.reason, code: result.reason || 'termination_failed', residual: result.residual || [], stopped });
       }
       stopped = true;
       if (model) sessions.set(id, { ...sessions.get(id), model });
+      if (remoteControl) sessions.set(id, { ...sessions.get(id), remoteControl, codeMode: false });
       const resumed = await resumeSession(id, {
         loopRegistrationPolicy: operatorResumeLoopRegistrationPolicy(req.duenoAuth?.principal, sessions.get(id)?.metadata),
       });
@@ -2883,6 +2889,7 @@ async function sessionsPlugin(app, {
     if (!meta) return reply.code(404).send({ error: `Session not found: ${id}` });
 
     if (req.body?.handoffTo) meta.metadata = { ...meta.metadata, handoffTo: req.body.handoffTo };
+    else if (req.body?.remoteControl) meta.remoteControl = normalizeText(req.body.remoteControl);
     else meta.displayName = normalizeDisplayName(req.body?.displayName);
     sessions.set(id, meta);
     invalidateSessionCaches();
