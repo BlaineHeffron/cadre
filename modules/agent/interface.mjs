@@ -19,10 +19,10 @@ const DEFAULT_TASK_LINES = 400;
 const BUSY_ONE_OFF_STATUSES = new Set(['working', 'thinking', 'awaiting_response']);
 const HANDOFF_SOURCE_KINDS = ['claude', 'codex', 'pi', 'agy'];
 const HANDOFF_RECENT_MESSAGES = 40;
-// Selections a target provider may refuse; the handoff then starts without them and says so.
 // Claude prints this link (the /rc footer and the /remote-control reply) once Remote Control is connected.
 const REMOTE_CONTROL_URL_RE = /https:\/\/claude\.ai\/code\/session_[\w-]+/;
 const REMOTE_CONTROL_URL_POLLS = 15;
+// Selections a target provider may refuse; the handoff then starts without them and says so.
 const HANDOFF_DROPPABLE_ERROR = /^(mcp_|prompt_profile_|launch_skill_)/;
 const DEFAULT_IDEMPOTENCY_TTL_MS = 3_600_000;
 const DEFAULT_IDEMPOTENCY_STORE_FILE = runtimeStatePath('agent_session_idempotency.json');
@@ -579,10 +579,11 @@ export function buildAgentInterface({
       });
     }
     const path = `${sessionBasePath(kind)}/${encodeURIComponent(id)}`;
-    const name = (normalizeText(detail.displayName).replace(/\s+/g, ' ').replace(/^-+/, '') || `Cadre ${id}`).slice(0, 80);
+    const name = normalizeText(detail.remoteControl) || (normalizeText(detail.displayName).replace(/\s+/g, ' ').replace(/^-+/, '') || `Cadre ${id}`).slice(0, 80);
     if (detail.codeMode || detail.sessionEnded) {
       await request(`${path}/restart`, { method: 'POST', body: { remoteControl: name } });
-    } else {
+    } else if (!detail.remoteControl) {
+      // On a connected session /remote-control opens its disconnect dialog, so it is sent only once.
       await request(`${path}/input`, { method: 'POST', body: { text: `/remote-control ${name}`, enter: true } });
       await request(path, { method: 'PUT', body: { remoteControl: name } });
     }

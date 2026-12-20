@@ -22,14 +22,14 @@ after(() => Promise.all(roots.map((root) => rm(root, { recursive: true, force: t
 const RC_PANE = await readFile(new URL('./fixtures/session-state/panes/claude-795ad3c7-osc-rc-footer.pane', import.meta.url), 'utf8');
 
 // The real agent interface over stub Claude/Codex session routes, as the handoff tests use.
-async function buildApp({ kind = 'claude', status = 'ready', codeMode = false } = {}) {
+async function buildApp({ kind = 'claude', status = 'ready', codeMode = false, remoteControl = '' } = {}) {
   const app = Fastify({ logger: false });
   const calls = [];
-  const fake = { content: '● Done.' };
+  const fake = { content: remoteControl ? RC_PANE : '● Done.' };
   for (const each of ['claude', 'codex', 'pi', 'agy']) {
     app.get(`/api/${each}/sessions`, async () => ({ sessions: each === kind ? [{ id: 's1' }] : [] }));
   }
-  app.get(`/api/${kind}/sessions/:id`, async () => ({ id: 's1', displayName: 'Login fix', state: { status }, codeMode, content: fake.content }));
+  app.get(`/api/${kind}/sessions/:id`, async () => ({ id: 's1', displayName: 'Login fix', state: { status }, codeMode, remoteControl, content: fake.content }));
   for (const [method, url] of [['POST', '/input'], ['POST', '/restart'], ['PUT', '']]) {
     app.route({ method, url: `/api/${kind}/sessions/:id${url}`, handler: async (req) => {
       calls.push({ method, url, body: req.body });
@@ -60,6 +60,16 @@ describe('POST /api/agents/sessions/:id/remote-control', () => {
         id: 's1', name: 'Login fix', url: 'https://claude.ai/code/session_00000000', relaunched: false,
         instructions: 'Open the Claude app → Code → Login fix (or https://claude.ai/code/session_00000000).',
       });
+    } finally { await app.close(); }
+  });
+
+  it('only reports the link for a session already chattable, typing nothing into its pane', async () => {
+    const { app, calls, makeChattable } = await buildApp({ remoteControl: 'Login fix' });
+    try {
+      const res = await makeChattable();
+      assert.equal(res.statusCode, 200, res.body);
+      assert.deepEqual(calls, []);
+      assert.deepEqual([res.json().name, res.json().url], ['Login fix', 'https://claude.ai/code/session_00000000']);
     } finally { await app.close(); }
   });
 
