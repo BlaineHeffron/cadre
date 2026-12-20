@@ -47,7 +47,11 @@ should know about. While a question is open, the coordinator is told to keep
 working on everything that does not depend on it, and to take the safe default
 if you dismiss the question.
 
-![Command Queue with four open coordinator decisions](docs/images/command-queue.png)
+![Command Queue with open coordinator decisions, each with answer buttons](docs/images/command-queue.png)
+
+The Agents view lists every session across providers with its live status, next to the selected session's transcript and composer.
+
+![Agents view: Claude and Grok sessions with their status, and a coordinator transcript](docs/images/agents.png)
 
 Children report back through agent rooms and DMs. Here a coordinator gives an
 implementer a task contract, a reviewer on another provider checks the result,
@@ -62,7 +66,7 @@ you, and you can tell the two apart in the transcript.
 
 ![Room and DM envelopes compared with plain operator input](docs/images/bus-envelopes.png)
 
-The screenshots come from a demo instance with sample data.
+The Command Queue and Agents screenshots come from a live instance (the queue items are mock decisions). The room and envelope images use sample data.
 
 ## Requirements
 
