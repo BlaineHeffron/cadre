@@ -215,7 +215,7 @@ function JobProvidersCard({ prefs, save }) {
     <div class="card">
       <div class="card-header"><span class="card-title">Job Providers</span></div>
       <p class="note" style="margin-bottom:8px">
-        Provider and model for each scheduled job. A saved value overrides the env default from the next launch; a disabled provider runs on claude / claude-opus-5-5.
+        Provider and model for each scheduled job. A saved value overrides the env default from the next launch; a disabled provider runs on claude / claude-opus-5-6.
       </p>
       ${Object.keys(defaults).map((job) => {
         const saved = prefs.jobProviders?.[job];

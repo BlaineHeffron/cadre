@@ -129,7 +129,7 @@ function buildSessions() {
     const lifecycle = { source: 'process', kind: 'lifecycle', value: { lifecycle: 'running' }, observedAt: NOW, expiresAt: 0, fingerprint: 'process' };
     const state = projectCompatibility(tracker.observe(key, [lifecycle, ...observeClaudePane(pane, { observedAt: NOW, expiresAt: 0 })]));
     const created = Math.floor((NOW - minutesAgo * 60_000) / 1000);
-    const session = { id, name: id, displayName, created, workDir: WORKDIR, model: 'claude-opus-5-5', provider: 'claude', runtime: 'claude', source: 'dashboard', tmuxSession: `cadre-${id}`, state };
+    const session = { id, name: id, displayName, created, workDir: WORKDIR, model: 'claude-opus-5-6', provider: 'claude', runtime: 'claude', source: 'dashboard', tmuxSession: `cadre-${id}`, state };
     return { session, detail: { ...session, sessionName: session.tmuxSession, content: pane, lines: pane.split('\n').length } };
   });
 }

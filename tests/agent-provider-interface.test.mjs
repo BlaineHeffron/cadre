@@ -25,7 +25,7 @@ describe('Agent provider interface', () => {
   it('resolves Claude aliases to Claude sessions with canonical model ids', () => {
     assert.equal(
       resolveAgentProviderSelection({ provider: 'claude' }).model,
-      'claude-opus-5-5',
+      'claude-opus-5-6',
     );
 
     assert.deepEqual(

@@ -538,7 +538,7 @@ describe('config.skillsUpstream', () => {
 describe('config.architectureWatch', () => {
   it('defaults to the claude pair and honors env overrides', async () => {
     const defaults = await importConfigWithEnv({ CADRE_ARCHITECTURE_WATCH_PROVIDER: undefined, CADRE_ARCHITECTURE_WATCH_MODEL: undefined });
-    assert.deepEqual(defaults.config.architectureWatch, { provider: 'claude', model: 'claude-opus-5-5' });
+    assert.deepEqual(defaults.config.architectureWatch, { provider: 'claude', model: 'claude-opus-5-6' });
     const override = await importConfigWithEnv({ CADRE_ARCHITECTURE_WATCH_PROVIDER: 'codex', CADRE_ARCHITECTURE_WATCH_MODEL: 'gpt-5.5' });
     assert.deepEqual(override.config.architectureWatch, { provider: 'codex', model: 'gpt-5.5' });
   });
@@ -558,7 +558,7 @@ describe('config.repoQuality', () => {
 
     assert.deepEqual(config.repoQuality.repoPaths, {});
     assert.equal(config.repoQuality.provider, 'claude');
-    assert.equal(config.repoQuality.model, 'claude-opus-5-5');
+    assert.equal(config.repoQuality.model, 'claude-opus-5-6');
     assert.equal(config.repoQuality.intervalSeconds, 604800);
     assert.equal(config.repoQuality.maxFanout, 2);
     assert.equal(config.repoQuality.topN, 10);

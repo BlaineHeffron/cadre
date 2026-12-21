@@ -2434,7 +2434,7 @@ describe('scheduled agents routes', () => {
 describe('architecture watch', () => {
   const day = 86_400_000;
   const archConfig = (repoPaths) => ({
-    repoQuality: { repoPaths }, architectureWatch: { provider: 'claude', model: 'claude-opus-5-5' }, fleet: { repoPaths: {} }, githubAgents: { repoPaths: {} },
+    repoQuality: { repoPaths }, architectureWatch: { provider: 'claude', model: 'claude-opus-5-6' }, fleet: { repoPaths: {} }, githubAgents: { repoPaths: {} },
   });
 
   it('spawns one deepening agent per repo per day in a fresh worktree, skipping repos with an open watch PR', async () => {
@@ -2457,13 +2457,13 @@ describe('architecture watch', () => {
     const setup = (await app.inject({ method: 'POST', url: '/api/fleet/architecture-watch/setup' })).json();
     assert.equal(setup.id, 'sched_architecture_watch_daily');
     assert.equal(setup.intervalSeconds, 86400);
-    assert.deepEqual([setup.provider, setup.model], ['claude', 'claude-opus-5-5']);
+    assert.deepEqual([setup.provider, setup.model], ['claude', 'claude-opus-5-6']);
     assert.equal(launches.length, 0, 'setup does not launch');
 
     const run = (await app.inject({ method: 'POST', url: '/api/fleet/architecture-watch/run-now' })).json();
     assert.equal(run.step.spawned, 1);
     assert.deepEqual(worktrees.map((w) => [w.repoPath, w.branchPrefix]), [['/repo/a', 'dueno-fleet/architecture'], ['/repo/c', 'dueno-fleet/architecture']]);
-    assert.deepEqual(launches.map((l) => [l.workDir, l.provider, l.model]), [['/wt/1', 'claude', 'claude-opus-5-5'], ['/wt/2', 'claude', 'claude-opus-5-5']]);
+    assert.deepEqual(launches.map((l) => [l.workDir, l.provider, l.model]), [['/wt/1', 'claude', 'claude-opus-5-6'], ['/wt/2', 'claude', 'claude-opus-5-6']]);
     for (const heading of ['# Codebase Design', '# Deepening', '# Domain Modeling', '## Merge Danger', '# Daily architecture watch: a', 'Work only in this worktree: /wt/1.']) {
       assert.ok(launches[0].prompt.includes(heading), heading);
     }
@@ -2513,10 +2513,10 @@ describe('architecture watch', () => {
     assert.deepEqual(launches, [
       ['codex', 'gpt-5.5'],
       ['claude', ''],
-      ['claude', 'claude-opus-5-5'],
+      ['claude', 'claude-opus-5-6'],
       ['codex', 'gpt-5.5'],
     ], 'current config pair, Settings pair, disabled fallback, re-enabled back to the config pair');
-    assert.deepEqual(warnings, ['architectureWatch: provider codex is disabled; running on claude/claude-opus-5-5']);
+    assert.deepEqual(warnings, ['architectureWatch: provider codex is disabled; running on claude/claude-opus-5-6']);
     await app.close();
   });
 

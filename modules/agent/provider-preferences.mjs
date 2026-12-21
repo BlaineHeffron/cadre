@@ -31,7 +31,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
 
 // Jobs whose provider/model come from envProviderModel in config.mjs; Settings can override each one.
 export const JOB_PROVIDER_KEYS = ['githubAgents', 'fleetHygiene', 'dependencyWatch', 'skillsUpstream', 'jobOpportunities', 'repoQuality', 'architectureWatch'];
-const JOB_FALLBACK = Object.freeze({ provider: 'claude', model: 'claude-opus-5-5' });
+const JOB_FALLBACK = Object.freeze({ provider: 'claude', model: 'claude-opus-5-6' });
 
 function jobProviderProblem(entry) {
   if (!listAgentProviderDefinitions().some((definition) => definition.id === entry?.provider)) return 'provider must be a known agent provider';
