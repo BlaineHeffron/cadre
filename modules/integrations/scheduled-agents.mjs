@@ -863,7 +863,7 @@ export async function listEnabledAgentBackendKinds(request) {
   return [...new Set(kinds.length > 0 ? kinds : ['claude', 'codex', 'pi'])];
 }
 
-function isTerminalSessionState(value) {
+export function isTerminalSessionState(value) {
   if (value == null || value === false) return true;
   return value?.status === 'ended' || ['ended', 'missing'].includes(value?.lifecycle);
 }

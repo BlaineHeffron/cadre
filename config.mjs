@@ -322,6 +322,18 @@ export const config = {
     maxConsecutiveSkips: envInt('DM_SCHEDULED_AGENT_MAX_CONSECUTIVE_SKIPS', 3, { min: 0, max: 100 }),
   },
 
+  // Token-free jobs on the scheduled-agent pump. See docs/upkeep.md.
+  upkeep: {
+    resumeEnabled: envFlag('DM_UPKEEP_RESUME_ENABLED', false),
+    resumeIntervalSeconds: envInt('DM_UPKEEP_RESUME_INTERVAL_SECONDS', 60, { min: 15, max: 3600 }),
+    digestEnabled: envFlag('DM_UPKEEP_DIGEST_ENABLED', false),
+    cleanupEnabled: envFlag('DM_UPKEEP_CLEANUP_ENABLED', false),
+    dailyHour: envInt('DM_UPKEEP_DAILY_HOUR', 8, { min: 0, max: 23 }),
+    diskEnabled: envFlag('DM_UPKEEP_DISK_ENABLED', true),
+    diskIntervalSeconds: envInt('DM_UPKEEP_DISK_INTERVAL_SECONDS', 3600, { min: 60, max: 86400 }),
+    diskMinFreePercent: envInt('DM_UPKEEP_DISK_MIN_FREE_PERCENT', 15, { min: 0, max: 100 }),
+  },
+
   fleetHygiene: {
     repoPaths: envJsonObject('DM_FLEET_HYGIENE_REPO_PATHS_JSON', {}),
     provider: fleetHygienePair.provider,

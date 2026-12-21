@@ -53,6 +53,7 @@ import {
   shouldDispatchRepoQualityFix,
 } from './repo-quality.mjs';
 import { expandSkillTokens } from './launch-skills.mjs';
+import { buildUpkeepJobs } from './upkeep.mjs';
 import { buildDelegatedScheduledAgentInput } from '../agent-bus/coordinator-policy.mjs';
 import { buildImprovePrompt, hasFailingRubric } from '../sessions/session-grading.mjs';
 
@@ -1334,9 +1335,29 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
     now,
     logger: opts.log || app.log,
   });
+  const upkeepJobs = opts.request ? buildUpkeepJobs({
+    config: rootConfig.upkeep,
+    request: opts.request,
+    repoPaths: configuredRepoPaths(rootConfig),
+    listGithubRepos: opts.listGithubRepos,
+    deployedSha: opts.deployedSha,
+    now,
+  }) : {};
+  // Upkeep jobs never launch a session, so their tick is a skip. A throw would hold up every later task, so it is logged.
+  async function runUpkeep(id) {
+    // step-now works without side-effect loops; these jobs must not.
+    if (sourceConfig.enabled !== true) return { skip: true, action: 'pumpOff' };
+    try {
+      return { skip: true, ...await upkeepJobs[id].run((await store.get(id)).metadata) };
+    } catch (error) {
+      (opts.log || app.log).warn({ taskId: id, err: error.message }, 'Upkeep job failed');
+      return { skip: true, action: 'failed' };
+    }
+  }
   // Every job launch resolves its provider/model here: the Settings value, else the job's current env/code pair
   // (not the pair stored on the task at registration).
   const sessionLauncher = async (input = {}) => {
+    if (upkeepJobs[input.taskId]) return runUpkeep(input.taskId);
     const job = JOB_BY_TASK_ID[input.taskId];
     if (!job) return jobLauncher(input);
     return jobLauncher({ ...input, ...await resolveJobProviderModel(job, jobProviderPair(rootConfig, job), { ...opts.preferences, logger: opts.log || app.log }) });
@@ -1396,6 +1417,19 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
   if (sourceConfig.enabled === true && !skillsUpstreamRepoProblem(configuredSkillsUpstreamRepoPath(rootConfig))) {
     const existing = await store.get(SKILLS_UPSTREAM_TASK_ID);
     if (!existing || existing.status === 'active') await setupSkillsUpstreamTask(existing);
+  }
+  if (sourceConfig.enabled === true) for (const [id, job] of Object.entries(upkeepJobs)) {
+    const existing = await store.get(id);
+    if (!job.enabled) {
+      if (existing) await store.remove(id);
+      continue;
+    }
+    if (existing && existing.status !== 'active') continue; // Cancelled by the operator.
+    // A claim left by the previous process would hold the first run for its whole lease.
+    const { runClaim: _runClaim, ...metadata } = existing?.metadata || { kind: 'upkeep' };
+    const input = { id, workDir: OWN_CHECKOUT, prompt: job.prompt, intervalSeconds: job.intervalSeconds, metadata,
+      nextRunAtEpochMs: job.daily && existing ? existing.nextRunAtEpochMs : job.firstRunAt };
+    await (existing ? store.update(id, input) : store.register(input));
   }
   loop.start();
 
