@@ -49,8 +49,11 @@ returns `artifact_integrity_mismatch` wherever the contradiction is met,
 including the initial inventory.
 
 For captured or bundled JavaScript that needs readable source recovery,
-`recover_javascript_sources` (caller-supplied Wakaru, Linux x64) writes an
-`analysis_input` directory to analyze; inputs are never executed.
+`recover_javascript_sources` (caller-supplied Wakaru and `prlimit`, Linux x64)
+writes an `analysis_input` directory to analyze; inputs are never executed. On an
+unsupported host such as Windows, run `analyze_javascript_application` on the
+modules directory an external recovery tool produced, and keep the original
+bundle and tool version as provenance.
 
 Limits: `max_heap_mb` (default 1024) and per-source `analysis_timeout_ms`
 (default 300000) govern the isolated analyzer, not the MCP process or client
@@ -141,4 +144,4 @@ history on the same connection; `reset_investigation` clears them (optional
 connection to restore its references. Retention is bounded and never silently
 evicted; `binary_session.investigation` reports the budget.
 
-<!-- upstream: morluto/rea@8bb01b5 .agents/skills/reverse-engineer-anything/references/javascript-applications.md -->
+<!-- upstream: morluto/rea@b945c9c .agents/skills/reverse-engineer-anything/references/javascript-applications.md -->
