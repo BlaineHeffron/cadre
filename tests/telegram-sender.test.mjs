@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { TelegramSender, pagedMessages } from '../modules/telegram/sender.mjs';
+import { execFileSync } from 'node:child_process';
+import { createServer, globalAgent } from 'node:https';
+import { TelegramSender, fetchIPv4, pagedMessages } from '../modules/telegram/sender.mjs';
 import { resolveTopicRoute } from '../modules/telegram/routing.mjs';
 
 async function withTempState(fn) {
@@ -35,6 +37,47 @@ function buildFetchRecorder(calls) {
     return response({ ok: true, result: { message_id: 900 + calls.length, message_thread_id: 177 } });
   };
 }
+
+describe('fetchIPv4', () => {
+  it('connects over IPv4 and carries JSON, multipart, errors and aborts like fetch', async () => {
+    await withTempState(async (dir) => {
+      const [key, cert] = [join(dir, 'key.pem'), join(dir, 'cert.pem')];
+      execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1',
+        '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+      const ca = await readFile(cert);
+      const server = createServer({ key: await readFile(key), cert: ca }, async (req, res) => {
+        if (req.url === '/hang') return;
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        res.statusCode = req.url === '/missing' ? 404 : 200;
+        res.end(JSON.stringify({ method: req.method, address: req.socket.remoteAddress, type: req.headers['content-type'], body: Buffer.concat(chunks).toString() }));
+      });
+      await new Promise((resolve) => server.listen(0, resolve));
+      const url = `https://localhost:${server.address().port}`;
+      const previousCa = globalAgent.options.ca;
+      globalAgent.options.ca = ca;
+      try {
+        const json = await (await fetchIPv4(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":"é"}' })).json();
+        assert.match(json.address, /127\.0\.0\.1$/);
+        assert.deepEqual([json.method, json.type, json.body], ['POST', 'application/json', '{"a":"é"}']);
+
+        const form = new FormData();
+        form.set('voice', new Blob(['ogg']), 'voice.ogg');
+        const multipart = await (await fetchIPv4(url, { method: 'POST', body: form })).json();
+        assert.match(multipart.type, /^multipart\/form-data; boundary=/);
+        assert.match(multipart.body, /filename="voice\.ogg"[\s\S]*ogg/);
+
+        const missing = await fetchIPv4(`${url}/missing`);
+        assert.deepEqual([missing.ok, missing.status], [false, 404]);
+        await assert.rejects(fetchIPv4(`${url}/hang`, { signal: AbortSignal.timeout(50) }));
+      } finally {
+        globalAgent.options.ca = previousCa;
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+  });
+});
 
 async function readJson(path) {
   return JSON.parse(await readFile(path, 'utf8'));

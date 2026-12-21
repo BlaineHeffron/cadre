@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
+import { request as httpsRequest } from 'node:https';
+import { Readable } from 'node:stream';
 import { legacyTopicKeyFor } from './routing.mjs';
 import { latexMathToUnicode } from './math.mjs';
 import { urlEntities } from '../../public/lib/links.mjs';
@@ -156,9 +158,23 @@ function telegramButtons(buttons = []) {
   });
 }
 
+// Global fetch gives each address 250ms to connect, then falls back to IPv6. A slow IPv4 connect
+// therefore fails the request on hosts without IPv6, so Telegram requests use IPv4 only.
+export async function fetchIPv4(url, options = {}) {
+  const request = new Request(url, options);
+  const body = Buffer.from(await request.arrayBuffer());
+  return new Promise((resolve, reject) => {
+    httpsRequest(url, {
+      method: request.method, headers: Object.fromEntries(request.headers), signal: options.signal, family: 4,
+    }, (response) => resolve(new Response(Readable.toWeb(response), { status: response.statusCode })))
+      .on('error', reject)
+      .end(body);
+  });
+}
+
 export class TelegramSender {
   constructor({
-    fetchImpl = globalThis.fetch,
+    fetchImpl = fetchIPv4,
     stateDir = DEFAULT_STATE_DIR,
     configEnvPath = join(stateDir, 'config.env'),
     now = () => Date.now(),
