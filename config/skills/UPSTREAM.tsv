@@ -45,7 +45,7 @@ unslop	kentnielsen-droid/cursor-skills	pstack/skills/unslop/SKILL.md	df58112
 reverse-engineer-anything	morluto/rea	.agents/skills/reverse-engineer-anything/SKILL.md	fc6867c	synced to rea-agents-7.0.0 release; fleet connection rules
 rea-native-and-artifacts	morluto/rea	.agents/skills/reverse-engineer-anything/references/native-and-artifacts.md	fc6867c	synced to rea-agents-7.0.0 release; condensed
 rea-javascript-applications	morluto/rea	.agents/skills/reverse-engineer-anything/references/javascript-applications.md	8bb01b5	synced to rea-agents-6.10.1 release; condensed
-rea-android-applications	morluto/rea	.agents/skills/reverse-engineer-anything/references/android-applications.md	fc6867c	synced to rea-agents-7.0.0 release; condensed
+rea-android-applications	morluto/rea	.agents/skills/reverse-engineer-anything/references/android-applications.md	b945c9c	synced to rea-agents-7.2.0 release; condensed
 rea-runtime-observation	morluto/rea	.agents/skills/reverse-engineer-anything/references/runtime-observation.md	fc6867c	synced to rea-agents-7.0.0 release; condensed
 rea-evidence-workflows	morluto/rea	.agents/skills/reverse-engineer-anything/references/evidence-workflows.md	fc6867c	synced to rea-agents-7.0.0 release; condensed
 rea-connection-and-recovery	morluto/rea	.agents/skills/reverse-engineer-anything/references/connection-and-recovery.md	fc6867c	synced to rea-agents-7.0.0 release; fleet-owned registration, no setup
