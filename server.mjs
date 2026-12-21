@@ -208,6 +208,9 @@ await app.register(fleetPlugin, { wsManager });
 const githubAgentRepoStore = buildGithubAgentRepoStore({ defaultAutoReviewEnabled: config.githubAgents.autoReviewEnabled });
 const scheduledAgentStore = buildScheduledAgentStore({ env: process.env });
 
+// The commit this process runs, read before a later deploy can move the checkout.
+const deployedSha = (await exec('git', ['-C', import.meta.dirname, 'rev-parse', 'HEAD'])).stdout.trim();
+
 // Scheduled recurring agents
 await app.register(scheduledAgentsPlugin, {
   store: scheduledAgentStore,
@@ -217,6 +220,9 @@ await app.register(scheduledAgentsPlugin, {
   lookupSessionState: lookupScheduledAgentSessionState,
   closeSession: closeScheduledAgentSession,
   listLedger: () => githubAgentRepoStore.listLedger(1000),
+  request: (...args) => internalRequest(...args),
+  listGithubRepos: () => githubAgentRepoStore.listRepos(),
+  deployedSha: () => deployedSha,
 });
 
 // GitHub PR/issue listener agents

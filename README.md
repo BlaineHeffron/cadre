@@ -132,6 +132,10 @@ Cadre at it:
 
 ### Optional integrations
 
+- **Upkeep jobs**: resume sessions after a usage limit or restart, digest what
+  landed, clean up merged worktrees, and warn on low disk, without spending
+  agent tokens. Only the disk check is on by default; see
+  [docs/upkeep.md](docs/upkeep.md).
 - **Telegram**: put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in
   `~/.claude/telegram/config.env`. The bridge runs with the other side-effect
   loops (`TELEGRAM_BRIDGE=0` turns it off); session-output relay is opt-in via
