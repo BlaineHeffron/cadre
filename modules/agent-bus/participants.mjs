@@ -310,9 +310,10 @@ export function createAgentBusParticipants({
       error.details = err.details || {};
       throw error;
     }
-    // DeepSeek always runs with the dueno MCP server alone, and its launch refuses a selection or a thinking level.
+    // DeepSeek always runs with the dueno MCP server alone, and its launch refuses a selection or a thinking level, so it
+    // drops the defaults; one the participant asks for still reaches the launch, which refuses it.
     const deepseek = resolvedSelection.backendType === 'deepseek';
-    const effectiveMcpRequest = deepseek ? {} : mcpRequestForResolvedSelection(participantMcp, mcpCatalog);
+    const effectiveMcpRequest = deepseek && !mcpSelectionRequested ? {} : mcpRequestForResolvedSelection(participantMcp, mcpCatalog);
     if ((createDefaults.sandbox ?? 'none') !== 'none' && !['claude', 'codex'].includes(resolvedSelection.backendType)) {
       throw Object.assign(new Error(`Participant ${participant.kind}: nono sandbox supports Claude and Codex sessions only`), {
         statusCode: 400, code: 'sandbox_unsupported',
@@ -331,9 +332,9 @@ export function createAgentBusParticipants({
         args: Array.isArray(participant.args) ? participant.args : [],
         provider: resolvedSelection.backendProvider,
         model: resolvedSelection.model,
-        thinkingLevel: deepseek ? '' : typeof participant.thinkingLevel === 'string' && participant.thinkingLevel.trim()
+        thinkingLevel: typeof participant.thinkingLevel === 'string' && participant.thinkingLevel.trim()
           ? participant.thinkingLevel.trim()
-          : (typeof createDefaults.thinkingLevel === 'string' && createDefaults.thinkingLevel.trim()
+          : deepseek ? '' : (typeof createDefaults.thinkingLevel === 'string' && createDefaults.thinkingLevel.trim()
               ? createDefaults.thinkingLevel.trim()
               : defaultThinkingLevelForKind(participant.kind, resolvedSelection.model)),
         displayName: typeof participant.displayName === 'string' && participant.displayName.trim()

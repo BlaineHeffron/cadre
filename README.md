@@ -27,7 +27,8 @@ through structured runtimes.
   stock `config/skills`, custom read-only directories, and a writable local
   overlay edited in the UI.
 - **Prompt profiles**: named system-prompt profiles, extendable from a private
-  file.
+  file. Built-in profiles name roles, not models; keep a model roster in your
+  private file.
 - **Telegram remote control**: relay session output to Telegram topics and
   reply from your phone.
 - **Monitoring dashboard**: session state, decision queue, fleet deployments,
@@ -131,6 +132,10 @@ Cadre at it:
 
 ### Optional integrations
 
+- **Upkeep jobs**: resume sessions after a usage limit or restart, digest what
+  landed, clean up merged worktrees, and warn on low disk, without spending
+  agent tokens. Only the disk check is on by default; see
+  [docs/upkeep.md](docs/upkeep.md).
 - **Telegram**: put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in
   `~/.claude/telegram/config.env`. The bridge runs with the other side-effect
   loops (`TELEGRAM_BRIDGE=0` turns it off); session-output relay is opt-in via

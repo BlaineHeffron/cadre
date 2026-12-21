@@ -287,7 +287,7 @@ export async function recordHookPayload(payload = {}, {
     };
     const limit = failed && PROVIDER_LIMIT_RE.test(String(payload.error || '')) ? {
       provider: normalizeText(payload.provider) || event.provider, model: event.model || normalizeText(priorState.session?.model),
-      at: loggedAt, until: limitResetAt(lastAssistantMessage, loggedAt),
+      at: loggedAt, until: providerLimitReset(lastAssistantMessage, loggedAt),
     } : null;
     if (limit) event.providerLimit = limit;
     const quota = {
@@ -325,44 +325,45 @@ export async function recordMirroredLimit(hookFile, limit) {
   await withStateFileLock(statePath, async () => writeJsonFile(statePath, { ...await readJsonFile(statePath), quota: { limit } }));
 }
 
-const PROVIDER_LIMIT_RE = /quota|rate.?limit|usage limit|hit your (?:usage )?limit|billing_error|RESOURCE_EXHAUSTED|\b429\b|(?:run out of|more|no) credits|insufficient balance/i;
+const PROVIDER_LIMIT_RE = /quota|rate.?limit|usage limit|hit your (?:\w+ )?limit|billing_error|RESOURCE_EXHAUSTED|\b429\b|(?:run out of|more|no) credits|insufficient balance/i;
 const RESET_UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+const RESET_CLOCK_RE = /(?:resets|try again)(?: at| on)? (?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,?(?: (\d{4}))?,?(?: at)? )?(\d{1,2})(?::(\d\d))? ?([ap])m(?: \(([\w/+-]+)\))?/i;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-// Claude: "resets 10am (America/New_York)", "resets Dec 7, 10am (...)". Codex: "try again at 3:05 PM", "try again at Dec 7th, 2026 3:05 PM".
-const RESET_CLOCK_RE = /(?:resets?|try again)(?: at)? (?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (?:(\d{4}),? )?)?(\d{1,2})(?::(\d{2}))? ?([ap])m(?: \(([\w/+-]+)\))?/i;
 
-function resetDurationMs(text) {
+export const isProviderLimit = (error) => PROVIDER_LIMIT_RE.test(String(error || ''));
+
+function resetAfter(text, at) {
   const reset = text.match(/(?:resets?|try again) (?:in|after) ~?((?:\d+\s*[dhms][a-z]*\s*)+)/i)?.[1] || '';
-  return [...reset.matchAll(/(\d+)\s*([dhms])/gi)].reduce((sum, [, n, unit]) => sum + Number(n) * RESET_UNIT_MS[unit.toLowerCase()], 0);
+  const ms = [...reset.matchAll(/(\d+)\s*([dhms])/gi)].reduce((sum, [, n, unit]) => sum + Number(n) * RESET_UNIT_MS[unit.toLowerCase()], 0);
+  return ms ? at + ms : 0;
 }
 
-// Wall-clock fields of `at` in a time zone (undefined: this machine's), as if they were UTC.
-function zonedClock(at, timeZone) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric',
-    day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(at).map(({ type, value }) => [type, Number(value)]));
-  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+// A time's wall clock in a zone (default: this host's), written as if it were UTC.
+function wallClock(at, timeZone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
+    .formatToParts(at).map(({ type, value }) => [type, Number(value)]));
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
 }
 
-/** When the limit an error text names resets: a duration, or the next time its clock time comes round; 0 when it gives neither. */
-export function limitResetAt(text = '', at = Date.now()) {
-  const ms = resetDurationMs(text);
-  if (ms) return at + ms;
-  const match = text.match(RESET_CLOCK_RE);
-  if (!match) return 0;
-  const [, monthName, date, year, hour, minute = 0, half, timeZone] = match;
+/**
+ * When a limit stopped at `at` resets, or 0: a duration ("Resets in 37m33s"), or a clock time with an optional date and
+ * zone ("resets 3pm (America/New_York)", "try again at Dec 24th, 2026 9:01 PM"). A time without a date is the next one.
+ */
+export function providerLimitReset(text = '', at = Date.now()) {
+  const [match, month, day, year, hour, minute, half, zone] = String(text).match(RESET_CLOCK_RE) || [];
+  const after = resetAfter(String(text), at);
+  if (after || !match) return after;
   try {
-    const clock = zonedClock(at, timeZone);
-    const today = new Date(clock);
-    const month = monthName ? MONTHS.indexOf(monthName.toLowerCase()) : today.getUTCMonth();
-    if (month < 0) return 0;
-    const wall = (addYears, addDays) => Date.UTC(Number(year || today.getUTCFullYear()) + addYears, month, Number(date || today.getUTCDate()) + addDays,
-      (Number(hour) % 12) + (half.toLowerCase() === 'p' ? 12 : 0), Number(minute));
-    let reset = wall(0, 0);
-    if (reset <= clock && !year) reset = monthName ? wall(1, 0) : wall(0, 1);
-    // The zone's offset at the reset, which can differ from now's.
-    return reset - (zonedClock(reset - (clock - at), timeZone) - (reset - (clock - at)));
+    const wall = new Date(wallClock(at, zone));
+    if (month) wall.setUTCMonth(MONTHS.indexOf(month.toLowerCase()), Number(day));
+    if (year) wall.setUTCFullYear(Number(year));
+    wall.setUTCHours((Number(hour) % 12) + (/p/i.test(half) ? 12 : 0), Number(minute || 0));
+    const instant = () => { const guess = wall.getTime(); return guess - (wallClock(guess, zone) - guess); };
+    if (!month && instant() <= at) wall.setUTCDate(wall.getUTCDate() + 1);
+    if (month && !year && instant() < at - 86_400_000) wall.setUTCFullYear(wall.getUTCFullYear() + 1);
+    return instant();
   } catch {
-    return 0; // An unknown time zone.
+    return 0; // An unknown zone name.
   }
 }
 
@@ -372,9 +373,8 @@ export function limitResetAt(text = '', at = Date.now()) {
  * ("Resets in 37m33s"), else until 0. Other errors: null.
  */
 export function providerLimitStop(error = '', text = '', at = Date.now()) {
-  if (!PROVIDER_LIMIT_RE.test(String(error || ''))) return null;
-  const ms = resetDurationMs(text);
-  const until = ms ? at + ms : 0;
+  if (!isProviderLimit(error)) return null;
+  const until = resetAfter(text, at);
   return { activity: 'provider_limit', until, detail: `Provider limit${until ? ` until ${new Date(until).toISOString()}` : ''}: ${text.trim()}` };
 }
 

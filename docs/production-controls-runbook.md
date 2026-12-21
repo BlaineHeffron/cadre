@@ -178,7 +178,8 @@ provider default. An invalid rung is refused with 400.
 - **Inheritance:** a session records its ladder, and sessions it spawns with no provider or model use it.
   `ladder` picks another one. An explicit provider or model fixes only that session; its own children still
   inherit the ladder.
-- **Choice:** disabled, exhausted and used-up rungs are skipped. If the first usable rung is metered, Cadre
+- **Choice:** disabled, exhausted and used-up rungs are skipped, and so is a DeepSeek rung when the spawn asks for
+  skills, a prompt profile or an MCP selection DeepSeek refuses. If the first usable rung is metered, Cadre
   takes the metered rung whose longest usage window resets soonest; ties, and an unmetered first rung, keep
   your order. With no usable rung the spawn fails with `ladder_exhausted` (HTTP 429, or 400 from a room spawn), naming each rung's reset.
 - **Limits:** a turn that fails on a provider limit marks its rung (that provider and model) exhausted until

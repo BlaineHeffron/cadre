@@ -238,7 +238,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
       if (req.body.worktree && requested.some((p) => p.sessionId || p.create === false)) throw new Error('managed worktrees require newly created participants');
       const ladders = [];
       for (const participant of requested) ladders.push(participant?.sessionId ? {} : await resolveSpawnLadder({
-        ...participant, ladder: participant?.ladder || req.body.ladder, provider: participant?.provider || participant?.kind,
+        mcpProfile: req.body.mcpProfile, mcpServers: req.body.mcpServers, promptProfile: req.body.promptProfile, ...participant, ladder: participant?.ladder || req.body.ladder, provider: participant?.provider || participant?.kind,
       }, { principal: req.duenoAuth?.principal, preferences: getAgentProviderPreferencesSync(),
         request: buildInProcessFastifyRequest({ app, buildHeaders: () => buildInternalBypassHeaders() }) }));
       requested = requested.map((participant, index) => (ladders[index].rung

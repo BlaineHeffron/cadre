@@ -9,7 +9,7 @@ const root = await mkdtemp(join(tmpdir(), 'cadre-ladders-'));
 Object.assign(process.env, { AGY_BIN: '/nonexistent/agy', CODEX_HOME: join(root, 'codex'), APP_STATE_STORAGE: 'file' });
 after(() => rm(root, { recursive: true, force: true }));
 
-const { limitResetAt, recordHookPayload, registerHookSessionRegistry } = await import('../modules/agent/hook-events.mjs');
+const { providerLimitReset, recordHookPayload, registerHookSessionRegistry } = await import('../modules/agent/hook-events.mjs');
 const { claudeUsageWindows, codexUsage, collectProviderQuota, describeModelLadders, pickRung, resolveSpawnLadder } = await import('../modules/agent/model-ladders.mjs');
 const { AsyncEventQueue, createBaseCapabilities, createTransportEvent } = await import('../modules/agent/agent-transport.mjs');
 const { FileJournalStore } = await import('../modules/sessions/journal-store.mjs');
@@ -75,11 +75,11 @@ describe('usage parsers', () => {
       ["You've hit your limit · resets Mar 20, 10am (America/New_York)", '2027-03-20T14:00:00Z'],
       ['Individual quota reached. Resets in 37m47s.', '2026-12-02T18:37:47Z'],
       ['Monthly usage limit reached. Resets in 9 days. Enable usage from your balance', '2026-12-11T18:00:00Z'],
-    ]) assert.equal(limitResetAt(message, at), Date.parse(reset), message);
+    ]) assert.equal(providerLimitReset(message, at), Date.parse(reset), message);
     const local = new Date(2026, 11, 3, 15, 5).getTime();
-    assert.equal(limitResetAt("You've hit your usage limit. Try again at 3:05 PM.", new Date(2026, 11, 3, 9).getTime()), local);
-    assert.equal(limitResetAt("You've hit your usage limit. Try again at Dec 3rd, 2026 3:05 PM.", new Date(2026, 11, 1).getTime()), local);
-    for (const none of ['429 Too Many Requests', 'resets 10am (Not/AZone)', 'Try again later.']) assert.equal(limitResetAt(none, at), 0, none);
+    assert.equal(providerLimitReset("You've hit your usage limit. Try again at 3:05 PM.", new Date(2026, 11, 3, 9).getTime()), local);
+    assert.equal(providerLimitReset("You've hit your usage limit. Try again at Dec 3rd, 2026 3:05 PM.", new Date(2026, 11, 1).getTime()), local);
+    for (const none of ['429 Too Many Requests', 'resets 10am (Not/AZone)', 'Try again later.']) assert.equal(providerLimitReset(none, at), 0, none);
   });
 });
 
@@ -230,6 +230,15 @@ describe('rung selection', () => {
       assert.match(error.message, /claude\/claude-opus-5-5 exhausted until .*deepseek\/\S* exhausted until /);
       return true;
     });
+  });
+
+  it('moves past a DeepSeek rung when the request asks for what DeepSeek refuses', async () => {
+    const deepseek = { provider: 'deepseek', model: '' };
+    // The deepseek limit test above leaves its rung exhausted; what matters here is that it is not refused.
+    assert.doesNotMatch((await spawn([deepseek, codex], { mcpProfile: 'dueno', thinkingLevel: 'high' })).rung.reason, /does not support/);
+    const { rung: moved } = await spawn([deepseek, codex], { skills: ['review'], promptProfile: 'coordinator' });
+    assert.equal(moved.provider, 'codex');
+    assert.match(moved.reason, /skipped deepseek\/\S* does not support: promptProfile, skills/);
   });
 
   it('uses the asked role, else default, else the first listed one', async () => {

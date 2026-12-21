@@ -143,7 +143,7 @@ export async function describeModelLadders(preferences = {}, now = Date.now()) {
  * about to be lost is used; ties and unmetered rungs keep the operator's order.
  */
 export function pickRung(rungs, offered = null) {
-  const problem = (rung) => (!rung.enabled || (offered && !offered.includes(rung.provider)) ? 'not available'
+  const problem = (rung) => rung.refused || (!rung.enabled || (offered && !offered.includes(rung.provider)) ? 'not available'
     : rung.exhaustedUntil ? `exhausted until ${rung.exhaustedUntil}` : '');
   const usable = rungs.filter((rung) => !problem(rung));
   const skipped = rungs.filter(problem).map((rung) => `${rung.provider}/${rung.model} ${problem(rung)}`).join(', ');
@@ -158,7 +158,8 @@ export function pickRung(rungs, offered = null) {
  * The ladder a new session records (its own, else its spawner's) and, unless the spawn fixes a provider or model, the rung
  * it runs on. `request` reads the spawner's session and the paired machines.
  */
-export async function resolveSpawnLadder({ ladder, role, provider, model, machine } = {}, { principal, preferences, request }) {
+export async function resolveSpawnLadder(input = {}, { principal, preferences, request }) {
+  const { ladder, role, provider, model, machine } = input;
   const fixed = Boolean(text(provider) || text(model));
   const configured = preferences?.modelLadders || {};
   const asked = text(ladder);
@@ -176,5 +177,11 @@ export async function resolveSpawnLadder({ ladder, role, provider, model, machin
   const offered = machine ? (await request('/api/machines')).machines?.find((entry) => entry.id === machine)?.providers : null;
   const roles = (await describeModelLadders(preferences))[name];
   const listed = [text(role), 'default', Object.keys(roles)[0]].find((key) => roles[key]);
-  return { name, rung: { ladder: name, role: listed, ...pickRung(roles[listed], offered) } };
+  // A DeepSeek launch refuses some requests (it drops the default thinking level and dueno profile), so its rung yields.
+  let refused = '';
+  // Imported on use, so the agent bus observer does not load the DeepSeek harness early (agent-bus-observer.test.mjs fails if it does).
+  const { rejectUnsupportedCapabilities } = await import('../sessions/deepseek-sessions.mjs');
+  try { rejectUnsupportedCapabilities({ ...input, thinkingLevel: undefined, mcpProfile: input.mcpProfile === 'dueno' ? undefined : input.mcpProfile }); } catch (error) { refused = error.message.replace(/^DeepSeek Harness does not support/, 'does not support'); }
+  const rungs = roles[listed].map((rung) => (refused && rung.provider === 'deepseek' ? { ...rung, refused } : rung));
+  return { name, rung: { ladder: name, role: listed, ...pickRung(rungs, offered) } };
 }

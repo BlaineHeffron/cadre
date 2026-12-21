@@ -115,6 +115,19 @@ test('a participant with no provider and no ladder still starts Codex', async (t
   assert.deepEqual(response.json().participants.map((entry) => entry.kind), ['codex', 'claude']);
 });
 
+test('a DeepSeek participant drops only the default MCP selection and thinking level', async (t) => {
+  const h = await createAgentBusHarness(); t.after(() => h.cleanup());
+  await h.setProviderPreferences({ claudeEnabled: true, codexEnabled: true, deepseekEnabled: true });
+  const response = await h.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: h.authHeaders, payload: {
+    thinkingLevel: 'high', participants: [{ kind: 'deepseek', create: true }, { kind: 'deepseek', create: true, mcpProfile: 'dueno', thinkingLevel: 'low' }],
+  } });
+  assert.equal(response.statusCode, 200, response.body);
+  const [plain, chosen] = h.createdSessions.deepseek;
+  assert.deepEqual([plain.mcpProfile, plain.mcpServers, plain.thinkingLevel], [undefined, undefined, '']);
+  // The launch refuses these, as it did before ladders.
+  assert.deepEqual([chosen.mcpProfile, chosen.thinkingLevel], ['dueno', 'low']);
+});
+
 test('bootstrap injects simplified room prompts without loop startup metadata', async (t) => {
   const h = await createAgentBusHarness(); t.after(() => h.cleanup());
   const response = await h.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: h.authHeaders, payload: {

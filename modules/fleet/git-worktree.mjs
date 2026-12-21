@@ -306,6 +306,10 @@ function parseWorktreePorcelain(output = '') {
       current = { path: value, branch: '' };
     } else if (key === 'branch' && current) {
       current.branch = value.replace(/^refs\/heads\//, '');
+    } else if (key === 'HEAD' && current) {
+      current.head = value;
+    } else if (key === 'locked' && current) {
+      current.locked = true;
     }
   }
   if (current) entries.push(current);
