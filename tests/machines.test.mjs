@@ -54,7 +54,7 @@ const { LOG_REDACT, MACHINE_PROTOCOL, machinesPlugin, machineState } = await imp
 const { mcpClientConfigPath, mcpClientCredentialPath, prepareAgentBusCredentialLaunch } = await import('../modules/integrations/mcp-launch-preflight.mjs');
 const { runtimeStatePath } = await import('../modules/ops/runtime-state.mjs');
 const { enqueueAgentSessionCommand, routeRemoteSessionCommands } = await import('../modules/sessions/index.mjs');
-const { buildHookSessionPaths, readHookEventsSince, recordHookPayload } = await import('../modules/agent/hook-events.mjs');
+const { buildHookSessionPaths, readHookEventsSince, readSessionQuota, recordHookPayload } = await import('../modules/agent/hook-events.mjs');
 const { commandCenterAIPlugin } = await import('../modules/integrations/command-center-ai.mjs');
 const { buildSentStore, TelegramRelayLoop } = await import('../modules/telegram/relay.mjs');
 const { buildBindingStore, claudeTranscriptPath } = await import('../modules/telegram/binding.mjs');
@@ -588,6 +588,15 @@ describe('multi-machine slice 3', () => {
     await poll(() => results(child).length === 5, 'the result after the worker');
     assert.deepEqual(results(child).slice(4), ['after the worker'], 'the turn that ended while the worker was busy is held');
     assert.deepEqual(results(worker3), ['late worker done']);
+  });
+
+  it('a limit a remote child hits marks the rung on the hub', async () => {
+    await record(child, 'UserPromptSubmit', { prompt: 'go' });
+    await record(child, 'StopFailure', { error: 'rate_limit', model: 'claude-fable-5-2', last_assistant_message: "You've hit your Fable limit. Resets in 2h" });
+    const mirror = { workDir: join(hubDir, 'machines', 'hooks'), provider: 'claude', id: child };
+    await poll(async () => (await readSessionQuota(mirror)).limit, 'the mirrored limit');
+    const { limit } = await readSessionQuota(mirror);
+    assert.deepEqual([limit.provider, limit.model, limit.until - limit.at], ['claude', 'claude-fable-5-2', 2 * 3_600_000]);
   });
 
   it('only the hub\'s worker credential reads hook events', async () => {

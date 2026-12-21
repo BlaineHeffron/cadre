@@ -102,6 +102,7 @@ export function projectClaudeStreamJsonSession(session, kind = 'claude') {
     mcpCapabilities: session.mcpCapabilities,
     handoffFrom: session.metadata?.handoffFrom || null, handoffTo: session.metadata?.handoffTo || null,
     spawner: session.metadata?.spawner || session.metadata?.spawnedBy || null,
+    ladder: session.metadata?.ladder || null,
   };
 }
 

@@ -134,7 +134,7 @@ const PRINCIPALS = {
 
 // Each app gets its own session root unless a test restarts onto the same one; earlier apps' sessions would resume.
 let apps = 0;
-async function buildApp({ agentBus = false, queue = false, sessionRoot = join(root, `structured-${apps += 1}`), mcpDiscovery = async () => ({ authenticated: true }) } = {}) {
+async function buildApp({ agentBus = false, queue = false, sessionRoot = join(root, `structured-${apps += 1}`), mcpDiscovery = async () => ({ authenticated: true }), preferences = {} } = {}) {
   let credentialState = null;
   const credentialStore = new AgentBusCredentialStore({
     mode: 'issue_only',
@@ -157,7 +157,7 @@ async function buildApp({ agentBus = false, queue = false, sessionRoot = join(ro
   });
   await app.register(agentInterfacePlugin, {
     idempotencyStore: { async get() { return null; }, async set() {}, async close() {} },
-    getPreferences: async () => ({ claudeEnabled: true, codexEnabled: true, piEnabled: true, preferredSingleProvider: 'claude' }),
+    getPreferences: async () => ({ claudeEnabled: true, codexEnabled: true, piEnabled: true, preferredSingleProvider: 'claude', ...preferences }),
   });
   if (agentBus) await app.register(agentBusPlugin, { wsManager: ws, credentialStore });
   if (queue) {
@@ -886,6 +886,48 @@ describe('structured automated spawns', () => {
       await app.close();
       PRINCIPALS.agent = defaultAgent;
       delete PRINCIPALS.owner;
+      delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
+    }
+  });
+
+  it('spawns on a ladder rung, and its children inherit the ladder unless they override it', async () => {
+    process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS = 'claude';
+    const rung = { provider: 'claude', model: 'claude-sonnet-5-5' };
+    const reviewer = { provider: 'claude', model: 'claude-haiku-5-5' };
+    const modelLadders = { big: { default: [rung], reviewer: [reviewer] }, other: { default: [reviewer] } };
+    await updateAgentProviderPreferences({ modelLadders });
+    const { app, request, mcp } = await buildApp({ agentBus: true, preferences: { modelLadders } });
+    const detail = async (id) => (await request('GET', `/api/claude/sessions/${id}`)).json();
+    const spawn = async (args, tools = mcp) => {
+      const result = await tools.handleToolCall('spawn_session', { workDir, ...args });
+      return { id: result.participants[0].session_id, rung: result.participants[0].rung };
+    };
+    try {
+      const parent = await spawn({ ladder: 'big' });
+      assert.deepEqual(parent.rung, { ladder: 'big', role: 'default', ...rung, reason: 'first usable rung; its quota is not metered' });
+      assert.deepEqual([(await detail(parent.id)).ladder, (await detail(parent.id)).model], ['big', rung.model]);
+
+      PRINCIPALS.child = { authenticated: true, principal: { type: 'agent', kind: 'claude', sessionId: parent.id } };
+      const asParent = buildMonitorMcpServer({ requestImpl: buildInProcessFastifyRequest({ app, buildHeaders: () => ({ 'x-test-principal': 'child' }) }) });
+      const inherited = await spawn({ role: 'reviewer' }, asParent);
+      assert.deepEqual([inherited.rung.ladder, inherited.rung.role, (await detail(inherited.id)).model], ['big', 'reviewer', reviewer.model]);
+      const fixed = await spawn({ provider: 'claude', model: 'claude-opus-5-5' }, asParent);
+      assert.deepEqual([fixed.rung, (await detail(fixed.id)).model, (await detail(fixed.id)).ladder], [undefined, 'claude-opus-5-5', 'big']);
+      assert.equal((await detail((await spawn({ ladder: 'other' }, asParent)).id)).ladder, 'other');
+
+      // A room: one participant on the inherited ladder's role, one fixed.
+      const room = await asParent.handleToolCall('spawn_collab_session', { title: 'ladder room', workDir,
+        participants: [{ role: 'reviewer' }, { provider: 'claude', model: 'claude-opus-5-5', role: 'implementer' }] });
+      assert.deepEqual(room.participants.map((entry) => entry.rung?.role), ['reviewer', undefined]);
+      const sessions = await Promise.all(room.participants.map((entry) => detail(entry.session_id)));
+      assert.deepEqual(sessions.map((entry) => [entry.model, entry.ladder]), [[reviewer.model, 'big'], ['claude-opus-5-5', 'big']]);
+
+      const listed = await mcp.handleToolCall('monitor_list_agent_providers', {});
+      assert.deepEqual(listed.ladders.big.default, [{ ...rung, enabled: true, remainingPercent: null, resetsAt: null, exhaustedUntil: null }]);
+    } finally {
+      delete PRINCIPALS.child;
+      await updateAgentProviderPreferences({ modelLadders: { big: null, other: null } });
+      await app.close();
       delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
     }
   });

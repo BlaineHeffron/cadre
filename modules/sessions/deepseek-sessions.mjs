@@ -154,6 +154,7 @@ export function projectDeepSeekSession(session) {
     attempts: session.attempts,
     turns: session.turns,
     negotiated: session.negotiated,
+    ladder: session.metadata?.ladder || null,
   };
 }
 

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { privateAllowedHosts } from '../fleet/registry.mjs';
 import { readEnv } from '../platform/cadre-env.mjs';
 import { deriveSpawnTrust, operatorResumeLoopRegistrationPolicy, SPAWN_RESULT_NOTE, storedCoordinatorPolicy } from '../agent-bus/coordinator-policy.mjs';
-import { buildHookSessionPaths, readHookEventsSince, registerHookSessionRegistry } from '../agent/hook-events.mjs';
+import { buildHookSessionPaths, readHookEventsSince, recordMirroredLimit, registerHookSessionRegistry } from '../agent/hook-events.mjs';
 import { buildInternalBypassHeaders, HUB_OPERATOR_HEADER, permissionAuthorityForRequest } from '../platform/auth.mjs';
 import { queueSessionInteraction } from '../platform/push.mjs';
 import { resolveBinding } from '../telegram/binding.mjs';
@@ -277,7 +277,7 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       if (detail?.statusCode !== 200 || !detail.json().workDir) return { cursor: Number(cursor) || 0, events: [] };
       const read = await readHookEventsSince({ workDir: detail.json().workDir, provider: kind, sessionId, cursor });
       return { cursor: read.cursor, events: read.events.filter((event) => ['UserPromptSubmit', 'Stop'].includes(event.eventName))
-        .map(({ loggedAt, eventName, lastAssistantMessage, payload }) => ({ loggedAt, eventName, lastAssistantMessage, payload: { background_tasks: payload?.background_tasks } })) };
+        .map(({ loggedAt, eventName, lastAssistantMessage, payload, providerLimit }) => ({ loggedAt, eventName, lastAssistantMessage, providerLimit, payload: { background_tasks: payload?.background_tasks } })) };
     });
     // A remote collab participant's managed worktree, made and cleaned here only when the hub asks (this worker runs no sweep),
     // and an isolatedWorktree spawn's worktree, which that session's delete here removes.
@@ -431,6 +431,8 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       const { hooksDir, eventsPath } = await buildHookSessionPaths(hookFile(entry));
       await mkdir(hooksDir, { recursive: true });
       await appendFile(eventsPath, events.map((event) => `${JSON.stringify({ ...event, machineCursor: next })}\n`).join(''));
+      const limit = events.findLast((event) => event.providerLimit)?.providerLimit;
+      if (limit) await recordMirroredLimit(hookFile(entry), limit);
       hookCursors.set(key, next);
     }
   }

@@ -97,3 +97,22 @@ test('a rejected reporter or session lookup still runs each Claude event once', 
   expect(await $.classic.SessionEnd({ reason: 'other' })).toEqual({});
   expect(engineRuns).toEqual(['Bash', 'SessionEnd']);
 });
+
+test('a finished turn carries the usage windows, and is reported without them when usage fails', async ($, on) => {
+  const reported = engine(on);
+  const rateLimits = [{ kind: 'seven_day', percentUsed: 41, resetsAt: '2026-12-24T12:00:00Z' }];
+  let fails = false;
+  on('session.usage', () => {
+    if (fails) throw new Error('no usage');
+    return { value: { rateLimits } } as any;
+  });
+  await $.classic.UserPromptSubmit({ prompt: 'hi' });
+  await $.classic.Stop({ stop_hook_active: false });
+  await $.classic.StopFailure({ error: 'rate_limit' } as any);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  fails = true;
+  await $.classic.Stop({ stop_hook_active: false });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await $.classic.SessionEnd({ reason: 'other' });
+  expect(reported().map((r) => r.payload.rateLimits)).toEqual([undefined, rateLimits, rateLimits, undefined, undefined]);
+});

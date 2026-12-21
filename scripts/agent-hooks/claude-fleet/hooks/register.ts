@@ -8,7 +8,11 @@ let queue: Promise<unknown> = Promise.resolve();
 let queued = 0;
 let skipThrough = 0;
 
-function report($: any, payload: object) {
+async function report($: any, payload: any) {
+  // The subscription's usage windows, for Cadre's model ladders; a Claude Code without this call reports none.
+  if (/^Stop/.test(payload.hook_event_name)) {
+    try { payload = { ...payload, rateLimits: (await $.session.usage()).rateLimits }; } catch {}
+  }
   return $.process.run(['node', `${$.plugin.root}/../log-event.mjs`, '--provider', 'claude'], {
     stdin: JSON.stringify(payload),
   });

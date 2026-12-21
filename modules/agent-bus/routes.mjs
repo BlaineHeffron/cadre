@@ -10,6 +10,10 @@ import { spawnerMetadata } from './coordinator-policy.mjs';
 import { collectReplayEligibleDeliveriesFromStore } from './replay-eligible.mjs';
 import { isDurableTaskRecord } from '../sessions/task-record.mjs';
 import { codeModeWarnings } from '../agent/runtime-args.mjs';
+import { resolveSpawnLadder } from '../agent/model-ladders.mjs';
+import { getAgentProviderPreferencesSync } from '../agent/provider-preferences.mjs';
+import { buildInternalBypassHeaders } from '../platform/auth.mjs';
+import { buildInProcessFastifyRequest } from './in-process-mcp.mjs';
 
 const ID_MAX = 240;
 const BODY_MAX = 200000;
@@ -223,7 +227,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
   });
 
   app.post('/api/agent-bus/bootstrap', async (req, reply) => {
-    const requested = Array.isArray(req.body?.participants) ? req.body.participants : [];
+    let requested = Array.isArray(req.body?.participants) ? req.body.participants : [];
     if (requested.length < 2) return reply.code(400).send({ error: 'At least two participants are required' });
     const created = [];
     let worktree = null;
@@ -232,6 +236,15 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     const roomId = `thr_${randomUUID().replaceAll('-', '')}`;
     try {
       if (req.body.worktree && requested.some((p) => p.sessionId || p.create === false)) throw new Error('managed worktrees require newly created participants');
+      const ladders = [];
+      for (const participant of requested) ladders.push(participant?.sessionId ? {} : await resolveSpawnLadder({
+        ...participant, ladder: participant?.ladder || req.body.ladder, provider: participant?.provider || participant?.kind,
+      }, { principal: req.duenoAuth?.principal, preferences: getAgentProviderPreferencesSync(),
+        request: buildInProcessFastifyRequest({ app, buildHeaders: () => buildInternalBypassHeaders() }) }));
+      requested = requested.map((participant, index) => (ladders[index].rung
+        ? { ...participant, kind: ladders[index].rung.provider, provider: ladders[index].rung.provider, model: ladders[index].rung.model }
+        // spawn_collab_session leaves the kind empty for a ladder; with none to inherit, Codex stays the default.
+        : participant?.kind === '' && !participant.provider ? { ...participant, kind: 'codex' } : participant));
       const plans = [];
       for (const participant of requested) plans.push(await planParticipant(participant, req.body.workDir || '', {
         model: req.body.model, thinkingLevel: req.body.thinkingLevel, mcpProfile: req.body.mcpProfile,
@@ -271,12 +284,14 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
         if (plan.mode === 'create') {
           plan.createArgs.sessionId = roster[index].sessionId;
           plan.createArgs.initialPrompt = prompts[index];
-          plan.createArgs.metadata = { spawner: spawnerMetadata(req.duenoAuth?.principal).spawner };
+          plan.createArgs.metadata = { spawner: spawnerMetadata(req.duenoAuth?.principal).spawner,
+            ...(ladders[index].name ? { ladder: ladders[index].name } : {}) };
         }
         created.push(await executeParticipantPlan(plan).catch((err) => {
           err.message = `Participant ${plan.resolvedSelection?.backendType || plan.participant?.kind}: ${err.message}`;
           throw err;
         }));
+        if (ladders[index].rung) created.at(-1).rung = ladders[index].rung;
         if (plan.mode === 'create' && created.at(-1).sessionId !== roster[index].sessionId) throw new Error(`Participant ${roster[index].kind}: create ignored reserved sessionId`);
       }
       const messages = []; const deliveries = [];

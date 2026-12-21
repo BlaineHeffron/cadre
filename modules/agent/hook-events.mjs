@@ -285,25 +285,86 @@ export async function recordHookPayload(payload = {}, {
       stopHookActive: payload.stop_hook_active === true,
       blockedByHook: false,
     };
+    const limit = failed && PROVIDER_LIMIT_RE.test(String(payload.error || '')) ? {
+      provider: normalizeText(payload.provider) || event.provider, model: event.model || normalizeText(priorState.session?.model),
+      at: loggedAt, until: limitResetAt(lastAssistantMessage, loggedAt),
+    } : null;
+    if (limit) event.providerLimit = limit;
+    const quota = {
+      ...priorState.quota,
+      ...(limit ? { limit } : {}),
+      ...(payload.rateLimits?.length ? { usage: { at: loggedAt, rateLimits: payload.rateLimits } } : {}),
+    };
     const derivedHookState = {
       ...deriveHookState({ provider: event.provider, eventName, payload, at: loggedAt }),
       ...(failed ? { error: normalizeText(payload.error), detail: lastAssistantMessage.trim(), ...providerLimitStop(payload.error, lastAssistantMessage, loggedAt) } : null),
     };
     let mergedState = mergeSessionMetadata(priorState, event);
     mergedState = mergeStateSlot(mergedState, 'hook', derivedHookState);
+    if (Object.keys(quota).length) mergedState.quota = quota;
     delete mergedState.pendingBusMessage;
 
     await mkdir(paths.hooksDir, { recursive: true });
     await appendFile(paths.eventsPath, `${JSON.stringify(event)}\n`);
     if (!logOnly) await writeJsonFile(paths.statePath, mergedState);
+    else if (limit) await writeJsonFile(paths.statePath, { ...priorState, quota });
     return { event, stopDecision: null };
   });
 
   return { ...result, paths };
 }
 
-const PROVIDER_LIMIT_RE = /quota|rate.?limit|usage limit|hit your (?:usage )?limit|billing_error|RESOURCE_EXHAUSTED|\b429\b/i;
+/** The provider limit and usage a session last reported, for model-ladders.mjs. */
+export async function readSessionQuota({ workDir, provider, id }) {
+  return (await readJsonFile((await buildHookSessionPaths({ workDir, provider, sessionId: id })).statePath)).quota || {};
+}
+
+/** Records a limit a session on another machine hit (its worker's event) in the hub's mirror of its hook files. */
+export async function recordMirroredLimit(hookFile, limit) {
+  const { statePath } = await buildHookSessionPaths(hookFile);
+  await withStateFileLock(statePath, async () => writeJsonFile(statePath, { ...await readJsonFile(statePath), quota: { limit } }));
+}
+
+const PROVIDER_LIMIT_RE = /quota|rate.?limit|usage limit|hit your (?:usage )?limit|billing_error|RESOURCE_EXHAUSTED|\b429\b|(?:run out of|more|no) credits|insufficient balance/i;
 const RESET_UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+// Claude: "resets 10am (America/New_York)", "resets Dec 7, 10am (...)". Codex: "try again at 3:05 PM", "try again at Dec 7th, 2026 3:05 PM".
+const RESET_CLOCK_RE = /(?:resets?|try again)(?: at)? (?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (?:(\d{4}),? )?)?(\d{1,2})(?::(\d{2}))? ?([ap])m(?: \(([\w/+-]+)\))?/i;
+
+function resetDurationMs(text) {
+  const reset = text.match(/(?:resets?|try again) (?:in|after) ~?((?:\d+\s*[dhms][a-z]*\s*)+)/i)?.[1] || '';
+  return [...reset.matchAll(/(\d+)\s*([dhms])/gi)].reduce((sum, [, n, unit]) => sum + Number(n) * RESET_UNIT_MS[unit.toLowerCase()], 0);
+}
+
+// Wall-clock fields of `at` in a time zone (undefined: this machine's), as if they were UTC.
+function zonedClock(at, timeZone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric',
+    day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(at).map(({ type, value }) => [type, Number(value)]));
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+}
+
+/** When the limit an error text names resets: a duration, or the next time its clock time comes round; 0 when it gives neither. */
+export function limitResetAt(text = '', at = Date.now()) {
+  const ms = resetDurationMs(text);
+  if (ms) return at + ms;
+  const match = text.match(RESET_CLOCK_RE);
+  if (!match) return 0;
+  const [, monthName, date, year, hour, minute = 0, half, timeZone] = match;
+  try {
+    const clock = zonedClock(at, timeZone);
+    const today = new Date(clock);
+    const month = monthName ? MONTHS.indexOf(monthName.toLowerCase()) : today.getUTCMonth();
+    if (month < 0) return 0;
+    const wall = (addYears, addDays) => Date.UTC(Number(year || today.getUTCFullYear()) + addYears, month, Number(date || today.getUTCDate()) + addDays,
+      (Number(hour) % 12) + (half.toLowerCase() === 'p' ? 12 : 0), Number(minute));
+    let reset = wall(0, 0);
+    if (reset <= clock && !year) reset = monthName ? wall(1, 0) : wall(0, 1);
+    // The zone's offset at the reset, which can differ from now's.
+    return reset - (zonedClock(reset - (clock - at), timeZone) - (reset - (clock - at)));
+  } catch {
+    return 0; // An unknown time zone.
+  }
+}
 
 /**
  * A failed turn whose error (Claude's StopFailure type, agy's error text) names a provider quota or rate limit:
@@ -312,8 +373,7 @@ const RESET_UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
  */
 export function providerLimitStop(error = '', text = '', at = Date.now()) {
   if (!PROVIDER_LIMIT_RE.test(String(error || ''))) return null;
-  const reset = text.match(/resets? in ((?:\d+\s*[dhms]\s*)+)/i)?.[1] || '';
-  const ms = [...reset.matchAll(/(\d+)\s*([dhms])/gi)].reduce((sum, [, n, unit]) => sum + Number(n) * RESET_UNIT_MS[unit.toLowerCase()], 0);
+  const ms = resetDurationMs(text);
   const until = ms ? at + ms : 0;
   return { activity: 'provider_limit', until, detail: `Provider limit${until ? ` until ${new Date(until).toISOString()}` : ''}: ${text.trim()}` };
 }

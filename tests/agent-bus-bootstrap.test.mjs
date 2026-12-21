@@ -106,6 +106,15 @@ test('collab onboarding includes the safe-wait rule on one line', () => {
   assert.ok(prompt.includes('Use the `dueno` MCP server'));
 });
 
+test('a participant with no provider and no ladder still starts Codex', async (t) => {
+  const h = await createAgentBusHarness(); t.after(() => h.cleanup());
+  const response = await h.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: h.authHeaders, payload: {
+    participants: [{ kind: '', provider: '', create: true, role: 'reviewer' }, { kind: 'claude', create: true }],
+  } });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json().participants.map((entry) => entry.kind), ['codex', 'claude']);
+});
+
 test('bootstrap injects simplified room prompts without loop startup metadata', async (t) => {
   const h = await createAgentBusHarness(); t.after(() => h.cleanup());
   const response = await h.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: h.authHeaders, payload: {
