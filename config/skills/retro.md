@@ -30,7 +30,7 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
 
 ## Steps
 
-1. Read the `writing-for-agents` fleet skill (config/skills/writing-for-agents.md) for the writing style guide.
+1. Read the `writing-for-agents` fleet skill (config/skills/writing-for-agents.md) for the style guide to steering files.
 
 2. Read the primary sources for the session the user specifies. This may mean searching through session logs on this machine. If the user doesn't specify a session, default to the current one.
 
@@ -65,4 +65,4 @@ You have access to several files in the repo:
 - Docs: use docs as references files, pointed to by other files. Look for existing docs before writing new ones.
 - Skills: use skills for docs (since their description goes into the agent's context window), or for user-invoked commands. Follow the advice in the `writing-for-agents` skill.
 
-<!-- upstream: mattpocock/skills@24fe0ef skills/engineering/retro/SKILL.md -->
+<!-- upstream: mattpocock/skills@1fffdf0 skills/engineering/retro/SKILL.md -->

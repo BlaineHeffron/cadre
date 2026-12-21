@@ -87,7 +87,7 @@ Generic polling function:
 ```typescript
 async function waitFor<T>(
   condition: () => T | undefined | null | false,
-  description: string,
+  description = 'condition',
   timeoutMs = 5000
 ): Promise<T> {
   const startTime = Date.now();
@@ -140,4 +140,4 @@ From debugging session (2025-10-03):
 - Execution time: 40% faster
 - No more race conditions
 
-<!-- upstream: obra/superpowers@b36e082 skills/systematic-debugging/condition-based-waiting.md -->
+<!-- upstream: obra/superpowers@522986d skills/systematic-debugging/condition-based-waiting.md -->

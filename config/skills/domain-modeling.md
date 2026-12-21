@@ -96,4 +96,4 @@ Only offer an ADR when all three conditions in "When to offer an ADR" below hold
 
 {{skill:adr-format}}
 
-<!-- upstream: mattpocock/skills@9169c92 skills/engineering/domain-modeling/SKILL.md -->
+<!-- upstream: mattpocock/skills@de544d8 skills/engineering/domain-modeling/SKILL.md -->
