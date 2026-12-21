@@ -24,7 +24,7 @@ Precedence: a value saved in Settings wins; with none saved, the env var applies
 | Knob | Settings / env / route | Default |
 | --- | --- | --- |
 | Grading sample rate | Settings, else `CADRE_SESSION_GRADER_SAMPLE_RATE` (0..1) | `0` (off) |
-| Grader model | Settings, else `CADRE_SESSION_GRADER_MODEL` | `claude-sonnet-5-5` |
+| Grader model | Settings, else `CADRE_SESSION_GRADER_MODEL` | `claude-sonnet-5-6` |
 | Improver | Settings switch, or `POST /api/fleet/session-improve/setup` registers it; cancel with `POST /api/agents/scheduled/sched_session_improve_daily/cancel` | not registered |
 | Improver repo | `DM_SKILLS_UPSTREAM_REPO_PATH`, or the first fleet/githubAgents repo path | — |
 | Improver provider / model | `config.sessionImprove`, otherwise inherited from `githubAgents` | githubAgents pair |

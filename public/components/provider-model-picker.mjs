@@ -8,7 +8,7 @@ export const DEFAULT_THINKING_LEVEL = 'medium';
 
 const FALLBACK_PROVIDER_MODELS = Object.freeze({
   codex: 'gpt-6.1-sol',
-  claude: 'claude-opus-5-5',
+  claude: 'claude-opus-5-6',
 });
 
 const CODEX_REASONING_LEVELS = Object.freeze([

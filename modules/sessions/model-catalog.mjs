@@ -23,9 +23,11 @@ export const OPENAI_FALLBACK_MODELS = Object.freeze([
 ]);
 
 export const ANTHROPIC_FALLBACK_MODELS = Object.freeze([
+  { id: 'claude-opus-5-6', label: 'Claude Opus 5.6' },
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
   { id: 'claude-opus-5', label: 'Claude Opus 5' },
   { id: 'claude-opus-4-8', label: 'Claude Opus 4.8' },
+  { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
   { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
   { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },

@@ -114,7 +114,7 @@ describe('agent-bus model catalog route data', () => {
       listProviderModelsImpl: async () => ({
         models: [
           { id: 'claude-fable-5-2', label: 'Fable 5.2' },
-          { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
+          { id: 'claude-opus-5-6', label: 'Claude Opus 5.6' },
         ],
       }),
       listPiModelsImpl: async () => ({
@@ -130,7 +130,7 @@ describe('agent-bus model catalog route data', () => {
     });
 
     assert.equal(catalog.providers.find((entry) => entry.id === 'codex')?.defaultModel, 'gpt-6.1-sol');
-    assert.equal(catalog.providers.find((entry) => entry.id === 'claude')?.defaultModel, 'claude-opus-5-5');
+    assert.equal(catalog.providers.find((entry) => entry.id === 'claude')?.defaultModel, 'claude-opus-5-6');
     assert.equal(catalog.providers.find((entry) => entry.id === 'xai')?.defaultModel, 'grok-4.6');
   });
 });

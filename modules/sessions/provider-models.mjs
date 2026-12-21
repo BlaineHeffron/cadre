@@ -13,7 +13,7 @@ const MODEL_PROVIDER_DEFAULTS = Object.freeze({
   }),
   claude: Object.freeze({
     provider: 'anthropic',
-    defaultModel: 'claude-opus-5-5',
+    defaultModel: 'claude-opus-5-6',
     fastModel: 'claude-sonnet-4-6',
   }),
 });

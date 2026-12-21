@@ -245,7 +245,7 @@ describe('command center AI', () => {
       },
     });
 
-    assert.equal(supervisor.model, 'claude-opus-5-5');
+    assert.equal(supervisor.model, 'claude-opus-5-6');
     assert.equal(supervisor.provider, 'claude');
     assert.equal(supervisor.backendType, 'claude');
     assert.equal(supervisor.thinkingLevel, '');
@@ -254,7 +254,7 @@ describe('command center AI', () => {
       backendType: 'claude',
       options: {
         workDir: process.cwd(),
-        model: 'claude-opus-5-5',
+        model: 'claude-opus-5-6',
         provider: 'claude',
         thinkingLevel: '',
         source: 'fleet-supervisor-ai',

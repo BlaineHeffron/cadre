@@ -23,8 +23,10 @@ describe('Claude model validation', () => {
         'claude-opus-4-8',
         'claude-opus-5',
         'claude-opus-5-5',
+        'claude-opus-5-6',
         'claude-sonnet-4-6',
         'claude-sonnet-5-5',
+        'claude-sonnet-5-6',
       ]);
       assert.equal(normalizeClaudeModel(' claude-opus-5 '), 'claude-opus-5');
       assert.equal(await isValidClaudeModel('claude-opus-5', { apiKey: '', cacheFile, forceRefresh: true, env: {} }), true);
@@ -102,7 +104,7 @@ describe('Claude model validation', () => {
           },
         }),
       };
-      assert.equal(await getPreferredClaudeModel(opts), 'claude-opus-5-5');
+      assert.equal(await getPreferredClaudeModel(opts), 'claude-opus-5-6');
       assert.equal(await getPreferredClaudeModel({ ...opts, fast: true }), 'claude-sonnet-4-6');
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -140,8 +142,10 @@ describe('Claude model validation', () => {
         'claude-opus-4-8',
         'claude-opus-5',
         'claude-opus-5-5',
+        'claude-opus-5-6',
         'claude-sonnet-4-6',
         'claude-sonnet-5-5',
+        'claude-sonnet-5-6',
       ]);
       assert.equal(await isValidClaudeModel('claude-opus-4-6', options), false);
       assert.equal(await isValidClaudeModel('claude-sonnet-4-7', options), false);

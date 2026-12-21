@@ -10,7 +10,7 @@ const RECOVERY_GRACE_MS = 2000;
 const FOLLOW_UP_START_MS = 2 * 60_000;
 // After a restart the hook logs replay from the start; older Stops were already returned (or are stale), so skip them.
 const SPAWN_RESULT_REPLAY_MS = 30 * 60_000;
-const FABLE_FALLBACK_MODEL = 'claude-opus-5-5';
+const FABLE_FALLBACK_MODEL = 'claude-opus-5-6';
 // Claude's stop text when the requested model cannot serve the turn.
 const MODEL_UNAVAILABLE_RE = /selected model|model .{0,60}(?:not available|unavailable|not exist)/i;
 
