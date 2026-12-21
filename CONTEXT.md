@@ -14,6 +14,10 @@ _Avoid_: Agent (for the session itself), pane, process
 The agent harness a session runs on, or for Pi the model service behind it; for example `claude`, `codex`, `agy`, `deepseek` or `xai`.
 _Avoid_: Backend, runtime, kind (those name the harness; several providers such as `xai`, `google` and `openrouter` share the `pi` harness)
 
+**Model ladder**:
+A named, ordered list of provider and model choices (its **rungs**) per task role; Cadre starts a session on a rung with quota left, and child sessions inherit the ladder.
+_Avoid_: Fallback chain, model pool
+
 **agy**:
 The provider that runs Google's unmodified Antigravity CLI binary in a terminal pane; it is the only supported route to Gemini by subscription.
 _Avoid_: Antigravity provider (the retired Pi provider of that name)

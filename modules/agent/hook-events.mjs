@@ -285,24 +285,47 @@ export async function recordHookPayload(payload = {}, {
       stopHookActive: payload.stop_hook_active === true,
       blockedByHook: false,
     };
+    const limit = failed && PROVIDER_LIMIT_RE.test(String(payload.error || '')) ? {
+      provider: normalizeText(payload.provider) || event.provider, model: event.model || normalizeText(priorState.session?.model),
+      at: loggedAt, until: providerLimitReset(lastAssistantMessage, loggedAt),
+    } : null;
+    if (limit) event.providerLimit = limit;
+    const quota = {
+      ...priorState.quota,
+      ...(limit ? { limit } : {}),
+      ...(payload.rateLimits?.length ? { usage: { at: loggedAt, rateLimits: payload.rateLimits } } : {}),
+    };
     const derivedHookState = {
       ...deriveHookState({ provider: event.provider, eventName, payload, at: loggedAt }),
       ...(failed ? { error: normalizeText(payload.error), detail: lastAssistantMessage.trim(), ...providerLimitStop(payload.error, lastAssistantMessage, loggedAt) } : null),
     };
     let mergedState = mergeSessionMetadata(priorState, event);
     mergedState = mergeStateSlot(mergedState, 'hook', derivedHookState);
+    if (Object.keys(quota).length) mergedState.quota = quota;
     delete mergedState.pendingBusMessage;
 
     await mkdir(paths.hooksDir, { recursive: true });
     await appendFile(paths.eventsPath, `${JSON.stringify(event)}\n`);
     if (!logOnly) await writeJsonFile(paths.statePath, mergedState);
+    else if (limit) await writeJsonFile(paths.statePath, { ...priorState, quota });
     return { event, stopDecision: null };
   });
 
   return { ...result, paths };
 }
 
-const PROVIDER_LIMIT_RE = /quota|rate.?limit|usage limit|hit your (?:\w+ )?limit|billing_error|RESOURCE_EXHAUSTED|\b429\b/i;
+/** The provider limit and usage a session last reported, for model-ladders.mjs. */
+export async function readSessionQuota({ workDir, provider, id }) {
+  return (await readJsonFile((await buildHookSessionPaths({ workDir, provider, sessionId: id })).statePath)).quota || {};
+}
+
+/** Records a limit a session on another machine hit (its worker's event) in the hub's mirror of its hook files. */
+export async function recordMirroredLimit(hookFile, limit) {
+  const { statePath } = await buildHookSessionPaths(hookFile);
+  await withStateFileLock(statePath, async () => writeJsonFile(statePath, { ...await readJsonFile(statePath), quota: { limit } }));
+}
+
+const PROVIDER_LIMIT_RE = /quota|rate.?limit|usage limit|hit your (?:\w+ )?limit|billing_error|RESOURCE_EXHAUSTED|\b429\b|(?:run out of|more|no) credits|insufficient balance/i;
 const RESET_UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
 const RESET_CLOCK_RE = /(?:resets|try again)(?: at| on)? (?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,?(?: (\d{4}))?,?(?: at)? )?(\d{1,2})(?::(\d\d))? ?([ap])m(?: \(([\w/+-]+)\))?/i;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -310,7 +333,7 @@ const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', '
 export const isProviderLimit = (error) => PROVIDER_LIMIT_RE.test(String(error || ''));
 
 function resetAfter(text, at) {
-  const reset = text.match(/resets? in ((?:\d+\s*[dhms]\s*)+)/i)?.[1] || '';
+  const reset = text.match(/(?:resets?|try again) (?:in|after) ~?((?:\d+\s*[dhms][a-z]*\s*)+)/i)?.[1] || '';
   const ms = [...reset.matchAll(/(\d+)\s*([dhms])/gi)].reduce((sum, [, n, unit]) => sum + Number(n) * RESET_UNIT_MS[unit.toLowerCase()], 0);
   return ms ? at + ms : 0;
 }

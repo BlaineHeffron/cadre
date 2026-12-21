@@ -26,6 +26,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   graderModel: null,
   claudeCodeMode: false,
   jobProviders: {},
+  modelLadders: {},
 });
 
 // Jobs whose provider/model come from envProviderModel in config.mjs; Settings can override each one.
@@ -46,6 +47,29 @@ function normalizeJobProviders(input = {}) {
     .map((job) => [job, { provider: input[job].provider, model: input[job].model || '' }]));
 }
 
+// { <ladder>: { <role>: [{ provider, model }, ...] } }, most preferred rung first; see model-ladders.mjs.
+function ladderProblem(roles) {
+  if (!roles || typeof roles !== 'object' || Array.isArray(roles) || !Object.keys(roles).length) return 'must map at least one role to a list of rungs';
+  for (const [role, rungs] of Object.entries(roles)) {
+    if (!Array.isArray(rungs) || !rungs.length) return `${role} must be a non-empty list of { provider, model }`;
+    const problem = rungs.map((rung, index) => jobProviderProblem(rung) && `${role}[${index}] ${jobProviderProblem(rung)}`).find(Boolean);
+    if (problem) return problem;
+  }
+  return '';
+}
+
+// Saved rungs that are no longer valid (a retired model) are dropped, so they cost neither the ladder nor the other settings.
+function normalizeModelLadders(input = {}) {
+  const ladders = {};
+  for (const [name, roles] of Object.entries(input || {})) {
+    for (const [role, rungs] of Object.entries(roles || {})) {
+      const valid = (Array.isArray(rungs) ? rungs : []).filter((rung) => !jobProviderProblem(rung)).map(({ provider, model }) => ({ provider, model: model || '' }));
+      if (valid.length) (ladders[name] ||= {})[role] = valid;
+    }
+  }
+  return ladders;
+}
+
 const GRADER_MODELS = ANTHROPIC_FALLBACK_MODELS.map((entry) => entry.id);
 const validRate = (value) => typeof value === 'number' && value >= 0 && value <= 1;
 
@@ -62,6 +86,7 @@ function normalizePreferences(input = {}) {
     graderModel: GRADER_MODELS.includes(input?.graderModel) ? input.graderModel : null,
     claudeCodeMode: input?.claudeCodeMode === true,
     jobProviders: normalizeJobProviders(input?.jobProviders),
+    modelLadders: normalizeModelLadders(input?.modelLadders),
   };
   if (!normalized.claude && !normalized.codex && !normalized.deepseek && !normalized.pi) {
     throw new Error('At least one agent provider must remain enabled');
@@ -155,12 +180,17 @@ export async function updateAgentProviderPreferences(input = {}, { storeFile } =
     const problem = !JOB_PROVIDER_KEYS.includes(job) ? 'is not a known job' : entry === null ? '' : jobProviderProblem(entry);
     if (problem) throw new TypeError(`jobProviders.${job} ${problem}, or null for the env default`);
   }
+  for (const [name, roles] of Object.entries(input.modelLadders || {})) {
+    const problem = roles === null ? '' : ladderProblem(roles);
+    if (problem) throw new TypeError(`modelLadders.${name} ${problem}, or null to remove the ladder`);
+  }
   const current = await readStore(storeFile);
   const next = normalizePreferences({
     ...current,
     ...input,
     // A partial map: each named job is replaced, null clears it.
     jobProviders: { ...current.jobProviders, ...input.jobProviders },
+    modelLadders: { ...current.modelLadders, ...input.modelLadders },
   });
   await writeStore(next, storeFile);
   return defaultMetadata(next);

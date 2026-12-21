@@ -294,7 +294,7 @@ async function collectRolloutFiles(dir, files = []) {
  * Filter first on "this file cannot belong to this session because it stopped being written
  * before the session started" — a correctness filter, never a ranking — then cap.
  */
-async function listCodexRollouts(sessionsDir, scanLimit, minMtimeMs = 0) {
+export async function listCodexRollouts(sessionsDir, scanLimit, minMtimeMs = 0) {
   const files = await collectRolloutFiles(sessionsDir);
   const eligible = files.filter((file) => file.mtimeMs >= minMtimeMs);
   eligible.sort((left, right) => right.mtimeMs - left.mtimeMs);

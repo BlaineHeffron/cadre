@@ -1,6 +1,6 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
@@ -206,5 +206,34 @@ describe('job provider settings', () => {
     assert.deepEqual(saved.jobProviders, { fleetHygiene: { provider: 'xai', model: '' }, repoQuality: { provider: 'codex', model: 'gpt-5.5' } });
     assert.deepEqual((await put({ jobProviders: { repoQuality: null } })).json().jobProviders, { fleetHygiene: { provider: 'xai', model: '' } });
     await app.close();
+  });
+});
+
+describe('model ladder settings', () => {
+  const ladder = { default: [{ provider: 'opencode-go', model: 'kimi-k2.6' }, { provider: 'claude', model: '' }] };
+
+  it('saves ladders, keeps them across other updates, rejects a bad rung and clears one with null', async () => {
+    const storeFile = await makeStoreFile();
+    const app = Fastify();
+    await app.register(agentProviderPreferencesPlugin, { storeFile });
+    const put = (payload) => app.inject({ method: 'PUT', url: '/api/agent-provider-preferences', payload });
+    assert.deepEqual((await put({ modelLadders: { cheap: ladder, big: ladder } })).json().modelLadders, { cheap: ladder, big: ladder });
+    assert.deepEqual((await put({ codexEnabled: false })).json().modelLadders, { cheap: ladder, big: ladder });
+    for (const bad of [{}, [], { default: [] }, { default: [{ provider: 'nope', model: '' }] }, { default: [{ provider: 'codex', model: 'claude-opus-5-5' }] }, { reviewer: 'x' }]) {
+      const res = await put({ modelLadders: { cheap: bad } });
+      assert.equal(res.statusCode, 400, res.body);
+      assert.match(res.json().error, /^modelLadders\.cheap /);
+    }
+    assert.deepEqual((await put({ modelLadders: { big: null } })).json().modelLadders, { cheap: ladder });
+    await app.close();
+  });
+
+  it('drops only the saved rung that is no longer valid', async () => {
+    const storeFile = await makeStoreFile();
+    await writeFile(storeFile, JSON.stringify({ codexEnabled: false, modelLadders: {
+      cheap: { default: [{ provider: 'codex', model: 'gpt-retired' }, ladder.default[0]], reviewer: [null] }, broken: 7 } }));
+    const loaded = await getAgentProviderPreferences({ storeFile });
+    assert.equal(loaded.codexEnabled, false);
+    assert.deepEqual(loaded.modelLadders, { cheap: { default: [ladder.default[0]] } });
   });
 });

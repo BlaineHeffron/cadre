@@ -271,6 +271,9 @@ POST /api/agents/sessions
 }
 ```
 
+Instead of `provider` and `model`, pass `ladder` (and optionally `role`) to let Cadre pick a rung with quota
+left; see [model ladders](production-controls-runbook.md#model-ladders).
+
 ## MCP / Monitor tools
 
 `modules/platform/monitor-mcp.mjs` now exposes:

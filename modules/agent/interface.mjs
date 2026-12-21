@@ -2,6 +2,7 @@ import { config } from '../../config.mjs';
 import { buildInternalBypassHeaders } from '../platform/auth.mjs';
 import { buildAgentProviderCatalog, resolveAgentProviderSelection } from './provider-interface.mjs';
 import { getAgentProviderPreferences } from './provider-preferences.mjs';
+import { describeModelLadders, resolveSpawnLadder } from './model-ladders.mjs';
 import { codeModeWarnings } from './runtime-args.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { legacyRootStatePath, runtimeStatePath } from '../ops/runtime-state.mjs';
@@ -258,10 +259,12 @@ export function buildAgentInterface({
   async function listProviders() {
     const preferences = await getPreferences();
     const providers = buildAgentProviderCatalog(preferences);
+    const ladders = await describeModelLadders(preferences, now());
     return {
       preferredProvider: preferences?.preferredSingleProvider || preferences?.preferredSingleAgent || 'codex',
       collabEnabled: preferences?.collabEnabled !== false,
       providers,
+      ...(Object.keys(ladders).length ? { ladders } : {}),
     };
   }
 
@@ -278,7 +281,10 @@ export function buildAgentInterface({
   }
 
   async function createInteractiveSession(input = {}) {
-    const { selection } = await getSelection(input);
+    const { name: ladder, rung } = await resolveSpawnLadder(input, {
+      principal: input._serverAuthContext?.principal, preferences: await getPreferences(), request,
+    });
+    const { selection } = await getSelection(rung || input);
     const requestedWorkDir = normalizeText(input.workDir);
     let sessionWorkDir = requestedWorkDir;
     let worktree = null;
@@ -308,8 +314,9 @@ export function buildAgentInterface({
         displayName: input.displayName,
         model: selection.model,
         provider: selection.backendProvider,
-        thinkingLevel: input.thinkingLevel,
-        mcpProfile: input.mcpProfile,
+        // DeepSeek takes no thinking level and always runs with the dueno MCP server alone.
+        thinkingLevel: rung && selection.backendType === 'deepseek' ? undefined : input.thinkingLevel,
+        mcpProfile: input.mcpProfile === 'dueno' && selection.backendType === 'deepseek' ? undefined : input.mcpProfile,
         mcpServers: input.mcpServers,
         ...(selection.backendType === 'codex' ? { codexPlugins: input.codexPlugins } : {}),
         ...(selection.backendType === 'claude' ? { codeMode: input.codeMode } : {}),
@@ -319,6 +326,7 @@ export function buildAgentInterface({
         // Isolated worktrees stay tmux: only its delete path removes the worktree.
         structured: (input.structured === true && !worktree) || undefined,
         metadata: {
+          ...(ladder ? { ladder } : {}),
           ...(input.metadata && typeof input.metadata === 'object' ? input.metadata : {}),
           ...(worktree ? {
             isolatedWorktree: true,
@@ -363,6 +371,7 @@ export function buildAgentInterface({
         runtime: selection.runtime,
         executionMode: 'interactive_session',
         thread: null,
+        ...(rung ? { rung } : {}),
         ...(warnings.length ? { warnings } : {}),
       });
     } catch (error) {
@@ -387,11 +396,10 @@ export function buildAgentInterface({
     const existingPromise = inFlightIdempotency.get(idempotencyKey);
     if (existingPromise) return existingPromise;
     const promise = (async () => {
-      const { selection } = await getSelection(input);
       const record = await idempotencyStore.get(idempotencyKey);
       const ttlMs = Number(idempotencyTtlMs || DEFAULT_IDEMPOTENCY_TTL_MS);
       const fresh = record && (now() - normalizeMs(record.createdAtMs)) <= ttlMs;
-      if (fresh && await sessionExists(selection, record.sessionId)) {
+      if (fresh && await sessionExists(record, record.sessionId)) {
         return idempotentResultFromRecord(record);
       }
       const created = await createInteractiveSession(input);
@@ -630,7 +638,7 @@ export function buildAgentInterface({
       // Claude to Claude only; elsewhere it would just warn.
       ...(kind === 'claude' && typeof detail.codeMode === 'boolean' && (await getSelection(input)).selection.backendType === 'claude'
         ? { codeMode: detail.codeMode } : {}),
-      metadata: { handoffFrom },
+      metadata: { handoffFrom, ...(detail.ladder ? { ladder: detail.ladder } : {}) },
       _serverAuthContext: input._serverAuthContext,
     };
     const selection = compactBody({

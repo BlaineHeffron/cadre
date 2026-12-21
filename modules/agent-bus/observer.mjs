@@ -1,5 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { buildHookSessionPaths, createHookEventRetention, knownSessions, readHookEventsSince } from '../agent/hook-events.mjs';
+import { collectProviderQuota } from '../agent/model-ladders.mjs';
+import { getAgentProviderPreferencesSync } from '../agent/provider-preferences.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
 import { shouldSuppressSideEffectLoops } from '../platform/side-effect-loops.mjs';
@@ -202,6 +204,8 @@ export function createAgentBusObserver({ app, store, adapters, wsManager, delive
   }
 
   async function observeSessions() {
+    // First: a limit must be kept before the session that hit it falls back, or ends and loses its hook files.
+    if (Object.keys(getAgentProviderPreferencesSync().modelLadders).length) await collectProviderQuota().catch((err) => app.log.warn({ err: err.message }, 'Provider quota collection failed'));
     await returnSpawnResults();
     await reportProviderLimits();
     await recoverQueuedDeliveries();

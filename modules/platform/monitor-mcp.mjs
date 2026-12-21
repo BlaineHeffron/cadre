@@ -40,6 +40,7 @@ const CODEX_PLUGIN_SELECTION_SCHEMA = {
   properties: { add: CODEX_PLUGIN_LIST_SCHEMA, remove: CODEX_PLUGIN_LIST_SCHEMA },
   additionalProperties: false,
 };
+const LADDER_SCHEMA = { type: 'string', description: 'Model ladder; picks a provider and model with quota left. Children inherit it.' };
 const CODE_MODE_SCHEMA = { type: 'boolean', description: 'Claude Code Mode.' };
 // Code Mode needs the terminal, but only an all-Claude room leaves the structured runtime for it;
 // otherwise each participant keeps its runtime and the bootstrap warns for each that lost Code Mode.
@@ -146,20 +147,25 @@ export function buildMonitorMcpServer({ requestImpl }) {
 
   function normalizeParticipant(participant = {}, defaults = {}) {
     const sessionId = String(participant.session_id || participant.sessionId || '').trim();
+    const ladder = defaults.ladder || '';
     const selection = resolveAgentProviderSelection({
       provider: participant.provider || participant.kind,
       model: '',
       fallbackProvider: defaults.provider || '',
     });
     const model = modelForParticipantProvider(selection.provider, participant.model, defaults.model);
-    const kind = selection.backendType;
+    // With no provider or model, the bootstrap route picks a rung of the given or inherited ladder.
+    const open = defaults.roomSpawn === true && !sessionId && !participant.provider && !participant.kind && !participant.model && (ladder || !defaults.model);
+    const kind = open ? '' : selection.backendType;
     return {
       kind,
       sessionId,
-      provider: selection.provider,
+      provider: open ? '' : selection.provider,
+      ...(ladder ? { ladder } : {}),
+      ...(participant.role ? { role: String(participant.role) } : {}),
       create: sessionId ? participant.create === true : participant.create !== false,
       initialTask: String(participant.initial_task || participant.initialTask || '').trim(),
-      model,
+      model: open ? '' : model,
       thinkingLevel: String(participant.thinking_level || participant.thinkingLevel || defaults.thinkingLevel || '').trim(),
       displayName: String(participant.display_name || participant.displayName || defaults.displayName || '').trim(),
       workDir: String(participant.work_dir || participant.workDir || defaults.workDir || '').trim(),
@@ -294,6 +300,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
         kind: entry.kind || entry.backendType || kind,
         session_id: entry.sessionId || entry.id || sessionIdFromResult(entry),
         display_name: entry.displayName || entry.sessionName || displayName,
+        ...(entry.rung || payload.rung ? { rung: entry.rung || payload.rung } : {}),
       })),
       ...(payload.warnings?.length || payload.initialPromptError ? { warnings: [...(payload.warnings || []), ...(payload.initialPromptError ? [payload.initialPromptError] : [])] } : {}),
     };
@@ -472,11 +479,13 @@ export function buildMonitorMcpServer({ requestImpl }) {
     },
     {
       name: 'spawn_session',
-      description: 'Spawn one interactive session. Returns thread_id, participant ids/names and warnings.',
+      description: 'Spawn one interactive session. Without provider, uses the given or your own ladder. Returns thread_id, participant ids/names, ladder rung and warnings.',
       inputSchema: {
         type: 'object',
         properties: {
           provider: MCP_PROVIDER_SCHEMA,
+          ladder: LADDER_SCHEMA,
+          role: { type: 'string', description: 'Ladder role.' },
           workDir: { type: 'string' },
           displayName: { type: 'string' },
           model: MCP_AGENT_MODEL_SCHEMA,
@@ -489,22 +498,23 @@ export function buildMonitorMcpServer({ requestImpl }) {
           codexPlugins: CODEX_PLUGIN_SELECTION_SCHEMA,
           codeMode: CODE_MODE_SCHEMA,
         },
-        required: ['provider'],
         additionalProperties: false,
       },
-      handler: async ({ provider, workDir, displayName, model, thinkingLevel, initialPrompt, parentThreadId, returnResults = false, machine, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, codeMode }) => {
-        assertMcpProviderModel(provider, model);
+      handler: async ({ provider, ladder, role, workDir, displayName, model, thinkingLevel, initialPrompt, parentThreadId, returnResults = false, machine, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, codeMode }) => {
+        if (provider || model) assertMcpProviderModel(provider, model);
         const returnToSpawner = returnResults === true && !parentThreadId;
         const result = await request('/api/agents/sessions', {
           method: 'POST',
           body: {
             workDir, displayName, model, provider, thinkingLevel, initialPrompt,
+            ...(ladder ? { ladder } : {}),
+            ...(role ? { role } : {}),
             ...(machine ? { machine } : {}),
             ...(returnToSpawner ? { metadata: { returnToSpawner } } : {}),
             ...(skills !== undefined ? { skills } : {}),
             ...(mcpProfile !== undefined ? { mcpProfile } : {}),
             ...(mcpServers !== undefined ? { mcpServers } : {}),
-            ...(provider === 'codex' && codexPlugins !== undefined ? { codexPlugins } : {}),
+            ...((!provider || provider === 'codex') && codexPlugins !== undefined ? { codexPlugins } : {}),
             ...(promptProfile !== undefined ? { promptProfile } : {}),
             ...(codeMode !== undefined ? { codeMode } : {}),
             // Automated spawn: the structured runtime serves it when CADRE_STRUCTURED_AUTOMATED_SPAWNS is on.
@@ -513,7 +523,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
           },
         });
         const sessionId = sessionIdFromResult(result);
-        const participant = sessionId ? { kind: backendKindForSpawn(provider, result), sessionId } : null;
+        const participant = sessionId ? { kind: backendKindForSpawn(provider || result.provider, result), sessionId } : null;
         const parentThread = await bestEffortAttachParticipant(parentThreadId, participant);
         const compact = spawnResult(result, { kind: participant?.kind, threadId: parentThreadId || null, displayName });
         if (parentThreadId && !parentThread.attached) compact.warnings = [...(compact.warnings || []), parentThread.error || parentThread.reason];
@@ -600,7 +610,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
     },
     {
       name: 'monitor_list_agent_providers',
-      description: 'List agent providers and runtimes.',
+      description: 'List agent providers and runtimes, and model ladders with rung quota.',
       inputSchema: {
         type: 'object',
         properties: { ...PAGE_PROPERTIES },
@@ -609,7 +619,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
       handler: async (args = {}) => {
         const payload = await request('/api/agents/providers');
         const { items, ...page } = paginate((payload.providers || []).map((row) => pickFields(row, ['id', 'label', 'enabled', 'runtime', 'backendType'])), args);
-        return { providers: items, ...page };
+        return { providers: items, ...page, ...(payload.ladders ? { ladders: payload.ladders } : {}) };
       },
     },
     {
@@ -1152,6 +1162,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
           worktree: worktreeSchema,
           workDir: { type: 'string', description: 'Default for new sessions.' },
           initialTask: { type: 'string', description: 'Shared task.' },
+          ladder: undescribed(LADDER_SCHEMA),
           model: MCP_AGENT_MODEL_SCHEMA,
           thinkingLevel: { type: 'string', description: 'Default for new participants.' },
           ...MCP_SELECTION_SCHEMA_PROPERTIES,
@@ -1165,6 +1176,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
               type: 'object',
               properties: {
                 ...PARTICIPANT_PROPERTIES,
+                role: { type: 'string' },
                 machine: { type: 'string', description: 'Paired machine for a new participant; work_dir and the worktree repo are paths there.' },
               },
               additionalProperties: false,
@@ -1174,9 +1186,9 @@ export function buildMonitorMcpServer({ requestImpl }) {
         required: ['title', 'participants'],
         additionalProperties: false,
       },
-      handler: async ({ title, projectKey, workDir, worktree, initialTask, model, thinkingLevel, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, participants }) => {
+      handler: async ({ title, projectKey, workDir, worktree, initialTask, ladder, model, thinkingLevel, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, participants }) => {
         const normalizedParticipants = participants.map((participant) =>
-          normalizeParticipant(participant, { model, thinkingLevel, displayName: title, workDir, mcpProfile, mcpServers, codexPlugins, promptProfile })
+          normalizeParticipant(participant, { roomSpawn: true, ladder, model, thinkingLevel, displayName: title, workDir, mcpProfile, mcpServers, codexPlugins, promptProfile })
         );
         const providerStatus = await getAgentProviderStatus();
         assertParticipantsEnabled(normalizedParticipants, providerStatus);
@@ -1228,7 +1240,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
       },
       handler: async ({ title, projectKey, workDir, worktree, initialTask, model, thinkingLevel, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, participants }) => {
         const normalizedParticipants = participants.map((participant) =>
-          normalizeParticipant(participant, { model, thinkingLevel, displayName: title, workDir, mcpProfile, mcpServers, codexPlugins, promptProfile })
+          normalizeParticipant(participant, { roomSpawn: true, model, thinkingLevel, displayName: title, workDir, mcpProfile, mcpServers, codexPlugins, promptProfile })
         );
         const providerStatus = await getAgentProviderStatus();
         assertParticipantsEnabled(normalizedParticipants, providerStatus);

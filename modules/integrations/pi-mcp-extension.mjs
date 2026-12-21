@@ -129,7 +129,7 @@ export default async function duenoPiMcp(pi) {
   pi.on('agent_end', async ({ messages = [] }) => {
     const last = messages.findLast((message) => message.role === 'assistant');
     const reply = last?.stopReason === 'aborted' ? '' : (last?.content || []).filter((part) => part.type === 'text').map((part) => part.text).join('\n');
-    await hook(last?.stopReason === 'error' ? { hook_event_name: 'StopFailure', error: last.errorMessage || '' }
+    await hook(last?.stopReason === 'error' ? { hook_event_name: 'StopFailure', error: last.errorMessage || '', provider: last.provider, model: last.model }
       : { hook_event_name: 'Stop', last_assistant_message: reply });
   });
 

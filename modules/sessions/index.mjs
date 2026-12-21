@@ -1909,6 +1909,7 @@ function sessionLaunchSelection(meta = {}) {
     handoffFrom: meta.metadata?.handoffFrom || null,
     handoffTo: meta.metadata?.handoffTo || null,
     spawner: meta.metadata?.spawner || meta.metadata?.spawnedBy || null,
+    ladder: meta.metadata?.ladder || null,
   };
 }
 

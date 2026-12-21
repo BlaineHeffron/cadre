@@ -1018,7 +1018,7 @@ export class SessionService {
     const turn = session.turns.find((item) => item.turnId === (event.data.turnId || event.data.event?.turnId));
     const reply = session.transcript.findLast((entry) => entry.type === 'message.committed' && entry.turnId === turn?.turnId);
     const payload = event.type === 'turn.created' ? { hook_event_name: 'UserPromptSubmit', prompt: text(event.data.blocks) }
-      : turn?.error ? { hook_event_name: 'StopFailure', error: turn.error.message || turn.error.code || '' }
+      : turn?.error ? { hook_event_name: 'StopFailure', error: turn.error.message || turn.error.code || '', model: session.model }
         : { hook_event_name: 'Stop', last_assistant_message: turn?.status === 'settled' && turn.stopReason !== 'cancelled' ? text(reply?.blocks) : '' };
     await recordHookPayload({ session_id: session.id, cwd: session.workDir, ...payload },
       { provider: this.provider, duenoSessionId: session.id, workDir: session.workDir, logOnly: true }).catch(() => {});

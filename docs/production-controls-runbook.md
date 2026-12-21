@@ -155,6 +155,51 @@ Limits:
 - A Settings value for githubAgents is not inherited by fleetHygiene, skillsUpstream,
   dependencyWatch or jobOpportunities; they inherit githubAgents only at env level.
 
+## Model ladders
+
+A model ladder is a named, ordered list of provider/model rungs per task role. A session spawned on one
+uses up the subscriptions you put first before it draws on the others. Ladders are saved in the agent
+provider preferences; there is no Settings screen for them yet:
+
+```bash
+curl -X PUT "$CADRE_URL/api/agent-provider-preferences" -H "Authorization: Bearer $AUTH_TOKEN" -H 'Content-Type: application/json' -d '{
+  "modelLadders": { "batch": {
+    "default":  [{ "provider": "agy", "model": "gemini-4-neon-high" }, { "provider": "opencode-go", "model": "kimi-k2.6" }, { "provider": "claude", "model": "claude-sonnet-5-5" }],
+    "reviewer": [{ "provider": "claude", "model": "claude-opus-5-5" }, { "provider": "codex", "model": "gpt-5.5" }]
+  } } }'
+```
+
+A PUT replaces the ladders it names and keeps the others; `null` removes one, and an empty model means the
+provider default. An invalid rung is refused with 400.
+
+- **Spawn:** `spawn_session` and `spawn_collab_session` (and `POST /api/agents/sessions`,
+  `POST /api/agent-bus/bootstrap`) take `ladder` and `role` instead of a provider and model; in a room, `role` is set per participant. A role the
+  ladder does not list uses `default`, else its first role. The result's `rung` names the choice and the reason.
+- **Inheritance:** a session records its ladder, and sessions it spawns with no provider or model use it.
+  `ladder` picks another one. An explicit provider or model fixes only that session; its own children still
+  inherit the ladder.
+- **Choice:** disabled, exhausted and used-up rungs are skipped, and so is a DeepSeek rung when the spawn asks for
+  skills, a prompt profile or an MCP selection DeepSeek refuses. If the first usable rung is metered, Cadre
+  takes the metered rung whose longest usage window resets soonest; ties, and an unmetered first rung, keep
+  your order. With no usable rung the spawn fails with `ladder_exhausted` (HTTP 429, or 400 from a room spawn), naming each rung's reset.
+- **Limits:** a turn that fails on a provider limit marks its rung (that provider and model) exhausted until
+  the reset the error names, else for one hour. Running sessions are not switched to another rung.
+- **State:** `monitor_list_agent_providers` and `GET /api/agents/providers` list every rung with
+  `remainingPercent`, `resetsAt` and `exhaustedUntil` (`null`: not known, or not exhausted).
+
+What each provider reports:
+
+| Provider | Remaining quota | Limit marks |
+| --- | --- | --- |
+| claude | usage windows Claude Code reports at each turn end | failed turn |
+| codex | `rate_limits` in the newest rollouts under `CODEX_HOME` | failed app-server turn; on tmux, a full window in the rollout |
+| xai, google, opencode-go, openrouter (Pi) | none: the percentage in Pi's footer is context use, not quota | failed turn |
+| agy, deepseek | none that Cadre reads | failed turn |
+
+Providers that report no quota follow your order until a limit marks the rung. A quota reading is dropped
+once its window resets. Usage is read on this machine only. A paired machine is assumed to use the same
+accounts, and only limits hit by its `returnResults` children reach the hub.
+
 ## Agent process isolation
 
 - Fleet-launched sessions run in transient `dueno-agent-<provider>-<session>.scope` units below `dueno-agents.slice`.

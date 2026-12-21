@@ -95,7 +95,7 @@ export function getDeepSeekProviderHealth({
   };
 }
 
-function rejectUnsupportedCapabilities(body = {}) {
+export function rejectUnsupportedCapabilities(body = {}) {
   const reasons = [];
   for (const field of UNSUPPORTED_CAPABILITY_FIELDS) {
     if (body[field] != null && body[field] !== '' && body[field] !== 'default') reasons.push(field);
@@ -154,6 +154,7 @@ export function projectDeepSeekSession(session) {
     attempts: session.attempts,
     turns: session.turns,
     negotiated: session.negotiated,
+    ladder: session.metadata?.ladder || null,
   };
 }
 
