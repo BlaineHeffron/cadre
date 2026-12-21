@@ -20,9 +20,9 @@ Cancelling a task with `POST /api/agents/scheduled/<id>/cancel` also turns it of
 
 ## Resume
 
-A session stopped by a usage limit gets one prompt to continue, two minutes after the reset time in the provider's own message (Claude Code may continue by itself at the reset). The stop is read from the hook state (Claude, agy), the last turn's error (structured Codex, DeepSeek) or the last error in the pane (Codex in tmux, Pi). A limit without a readable reset time is reported once and not resumed. A session waiting on a dialog, such as Codex's offer to switch models, is not resumed until the dialog is answered.
+A session stopped by a usage limit gets one prompt to continue, two minutes after the reset time in the provider's own message (Claude Code may continue by itself at the reset). The stop is read from the hook state (Claude, agy), the hook log (Pi), the last turn's error (structured Codex, DeepSeek) or the last error in the pane (Codex in tmux). A limit without a readable reset time is reported once and not resumed. A session waiting on a dialog, such as Codex's offer to switch models, is not resumed until the dialog is answered.
 
-Each run saves which sessions are working. The first run after a restart resumes those that are now down, on the same conversation, and tells them their last turn was cut off. A session that started working less than one interval before the restart can be missed. DeepSeek cannot reattach to a conversation, so its sessions are only reported. Sessions on other machines are left alone.
+Each run saves which sessions are working. The first run after a restart resumes those that are now down with their turn unfinished, on the same conversation, and tells them their last turn was cut off. A session that started working less than one interval before the restart can be missed. DeepSeek cannot reattach to a conversation, so its sessions are only reported. Sessions on other machines are left alone.
 
 ## Digest
 
@@ -32,7 +32,7 @@ Covers the repositories registered for GitHub agents (read with `gh`) and the lo
 
 Covers the paths in `CADRE_FLEET_HYGIENE_REPO_PATHS_JSON`, else `CADRE_FLEET_REPO_PATHS_JSON` and `CADRE_GITHUB_AGENT_REPO_PATHS_JSON`. A worktree or local branch goes only when its commits are all in origin's default branch and its branch last moved over a day ago. A worktree must also have no running session in or below it and no uncommitted or untracked files. Ignored files, such as build output or a copied `.env`, are deleted with it.
 
-Never touched: the main worktree, locked worktrees (Cadre's managed ones), detached ones, and any whose path ends in `-live`. A squash-merged branch is not an ancestor of the default branch, so it is reported as unmerged. If any session list cannot be read, the run deletes nothing.
+Never touched: the main worktree, locked worktrees (Cadre's managed ones), detached ones, and any whose path ends in `-live`. A detached worktree with unmerged commits is reported. A squash-merged branch is not an ancestor of the default branch, so it is reported as unmerged. Sessions count as running even when their provider is switched off in Settings. If any session list cannot be read, the run deletes nothing.
 
 ## Disk
 

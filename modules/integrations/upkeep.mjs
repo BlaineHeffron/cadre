@@ -1,36 +1,59 @@
 import { realpath, statfs } from 'node:fs/promises';
 import { exec } from '../../lib/exec.mjs';
-import { isProviderLimit, providerLimitReset } from '../agent/hook-events.mjs';
+import { isProviderLimit, providerLimitReset, readHookEventsSince } from '../agent/hook-events.mjs';
 import { listWorktrees, removeAgentSessionWorktree, resolveOriginBaseRef } from '../fleet/git-worktree.mjs';
 import { readHookDerivedState } from '../session-state/providers/hook.mjs';
-import { isTerminalSessionState, listEnabledAgentBackendKinds } from './scheduled-agents.mjs';
+import { getProtocolSessionProvider } from '../sessions/protocol-session-registry.mjs';
+import { isTerminalSessionState } from './scheduled-agents.mjs';
 import { isLiveFleetCheckout } from './skills-upstream.mjs';
 
 const DAY_MS = 86_400_000;
+// Every kind with a session route: a provider switched off in Settings can still have sessions running.
+const SESSION_KINDS = ['claude', 'codex', 'pi', 'agy', 'deepseek'];
 // Claude Code continues by itself at the reset, so give it time to.
 const LIMIT_GRACE_MS = 2 * 60_000;
 const MAX_RESUME_TRIES = 5;
 const LIMIT_NOTE = 'Your provider usage limit has reset. Check what your last turn already did, then continue the task.';
 const RESTART_NOTE = 'Cadre or its host restarted during your last turn and cut it off. Check what it already did, then continue the task.';
 
-// Codex and Pi panes have no failed-turn hook; their last error cell is the stop when no later agent cell follows it.
-const PANE_ERROR = { codex: /^■ /, pi: /^(?:Error|Retry failed)\b/ };
-function paneLimit(kind, content) {
+// Codex in tmux has no failed-turn hook; its last error cell is the stop when no later agent cell follows it.
+function paneLimit(content) {
   const lines = String(content || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\n').map((line) => line.trim());
-  const start = lines.findLastIndex((line) => PANE_ERROR[kind].test(line));
+  const start = lines.findLastIndex((line) => line.startsWith('■ '));
   if (start < 0 || lines.slice(start).some((line) => line.startsWith('• '))) return '';
   const end = lines.indexOf('', start);
   const text = lines.slice(start, end < 0 ? undefined : end).join(' ');
   return isProviderLimit(text) ? text : '';
 }
 
+async function lastTurnEvent({ kind, id, workDir }) {
+  const { events } = await readHookEventsSince({ workDir, provider: kind, sessionId: id });
+  return events.findLast(({ eventName }) => ['UserPromptSubmit', 'Stop'].includes(eventName));
+}
+
+// The log records a failed turn as a Stop; its payload says it failed.
+const limitError = (event) => event?.payload.hook_event_name === 'StopFailure' && isProviderLimit(event.payload.error) && event.payload.error;
+
+// Whether the turn a session was running at checkedAt reached its end. Codex logs a turn's prompt and Stop together at
+// its end, so a Stop from before checkedAt belongs to an earlier turn.
+async function turnFinished(session, checkedAt) {
+  const last = await lastTurnEvent(session);
+  return last?.eventName === 'Stop' && !limitError(last) && (session.kind !== 'codex' || Date.parse(last.loggedAt) > checkedAt);
+}
+
 // The provider limit that stopped the session's last turn: its text, when, and an id that differs per stop.
-async function limitStop(request, { kind, id, workDir, turns }, now) {
+async function limitStop(request, session, now) {
+  const { kind, id, workDir, turns } = session;
   const turn = turns?.at(-1);
   if (isProviderLimit(turn?.error?.message)) return { text: turn.error.message, at: turn.settledAt || now, id: turn.turnId };
-  if (!turns && PANE_ERROR[kind]) {
-    const text = paneLimit(kind, (await request(`/api/${kind}/sessions/${encodeURIComponent(id)}`)).content);
+  if (!turns && kind === 'codex') {
+    const text = paneLimit((await request(`/api/${kind}/sessions/${encodeURIComponent(id)}`)).content);
     return text && { text, at: now, id: text };
+  }
+  // Pi writes its hook log but no hook state.
+  if (kind === 'pi') {
+    const last = await lastTurnEvent(session);
+    return limitError(last) && { text: limitError(last), at: Date.parse(last.loggedAt), id: last.loggedAt };
   }
   const hook = await readHookDerivedState({ workDir, provider: kind, sessionId: id });
   return hook.activity === 'provider_limit' && { text: hook.detail, at: hook.last_hook_event_at, id: String(hook.last_hook_event_at) };
@@ -59,7 +82,7 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
 
   // A failed or stale list throws: no job may act on a partial view of what is running.
   async function listSessions() {
-    const lists = await Promise.all((await listEnabledAgentBackendKinds(request)).map(async (kind) => {
+    const lists = await Promise.all(SESSION_KINDS.map(async (kind) => {
       const payload = await request(`/api/${kind}/sessions`);
       if (payload.stale) throw new Error(`${kind} session list is stale`);
       return payload.sessions.map((session) => ({ ...session, kind, key: `${kind}:${session.id}` }));
@@ -74,11 +97,11 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
     const open = await openItems(source);
     if (append && !lines.length) return;
     const details = append ? [...open.flatMap((item) => item.details.split('\n')), ...lines].slice(-50) : lines;
-    for (const item of open) await request(`/api/command-center/work-queue/${item.id}/dismiss`, { method: 'POST', body: {} });
     if (details.length) {
       await request('/api/command-center/work-queue', { method: 'POST',
         body: { source, title, priority, details: details.join('\n'), options: ['Got it'], allowFreeform: false } });
     }
+    for (const item of open) await request(`/api/command-center/work-queue/${item.id}/dismiss`, { method: 'POST', body: {} });
   }
 
   const post = ({ kind, id }, action, body = {}) => request(`/api/${kind}/sessions/${encodeURIComponent(id)}/${action}`, { method: 'POST', body });
@@ -87,7 +110,7 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
     const at = now();
     // Another machine's sessions keep their hook state there, and read-only ones take no input.
     const sessions = (await listSessions()).filter((session) => !session.machine && !session.readOnly);
-    const lines = [];
+    const lines = metadata.unsent || [];
     const say = (session, text) => lines.push(`${session.displayName || session.key} (${session.key}): ${text}`);
     const waiting = Object.entries(metadata.limits || {}).filter(([, limit]) => !limit.done);
     // The first run after a start compares with the last run before it: what was working or waiting then was cut off if it is down now.
@@ -101,9 +124,9 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
       if (key in cutOff && !down && session.attempts?.at(-1)?.startedAt >= startedAt) say(session, 'resumed after a restart');
       if (key in cutOff && down) {
         const limit = metadata.limits?.[key];
-        const cut = session.turns ? session.turns.at(-1)?.status === 'unknown'
-          : (await readHookDerivedState({ workDir: session.workDir, provider: session.kind, sessionId: session.id })).activity !== 'prompt_ready';
-        if (limit && !limit.done && limit.until + LIMIT_GRACE_MS > at) {
+        const waited = limit && !limit.done;
+        const cut = waited || ((!session.turns || session.turns.at(-1)?.status === 'unknown') && !await turnFinished(session, metadata.checkedAt));
+        if (waited && limit.until + LIMIT_GRACE_MS > at) {
           retry[key] = cutOff[key];
           limits[key] = limit;
         } else if (cut && !session.canResume) {
@@ -140,8 +163,9 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
       }
     }
     restartHandled = true;
-    await report('upkeep:resume', 'Resumed sessions', lines, { append: true });
-    return { action: lines.length ? 'resumed' : 'checked', metadata: { limits, cutOff: retry,
+    // The prompts are sent, so a queue error must not lose this run's state: its lines go out with the next run.
+    const unsent = await report('upkeep:resume', 'Resumed sessions', lines, { append: true }).then(() => [], () => lines);
+    return { action: lines.length ? 'resumed' : 'checked', metadata: { checkedAt: at, unsent, limits, cutOff: retry,
       working: sessions.filter(({ state }) => !isTerminalSessionState(state) && ['working', 'thinking'].includes(state?.execution)).map(({ key }) => key) } };
   }
 
@@ -167,22 +191,23 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
     return { action: 'digested', metadata: { digestAt: at, builds: { ...metadata.builds, ...builds } }, nextRunAtEpochMs: nextLocalHour(at, config.dailyHour) };
   }
 
-  async function cleanupRepo(repo, sessionDirs) {
+  async function cleanupRepo(repo, sessionDirs, lines) {
     const { baseRef } = await resolveOriginBaseRef(repo);
     const merged = async (ref) => (await exec('git', ['-C', repo, 'merge-base', '--is-ancestor', ref, baseRef])).code === 0;
     // A branch with no commits yet is an ancestor of the base too, so a day-old reflog entry must show it is not new.
     const recent = async (branch) => Number((await git(repo, 'log', '-g', '-1', '--date=unix', '--format=%gd', `refs/heads/${branch}`).catch(() => '')).match(/@\{(\d+)\}$/)?.[1] || 0) * 1000 > now() - DAY_MS;
-    const lines = [];
+    const unmerged = [];
     const inUse = new Set([baseRef.replace(/^origin\//, '')]);
     for (const [index, tree] of (await listWorktrees(repo)).entries()) {
       const path = await realpath(tree.path).catch(() => tree.path);
       if (index === 0 || tree.locked || isLiveFleetCheckout(path) || path.endsWith('-live') || sessionDirs.some((dir) => `${dir}/`.startsWith(`${path}/`))) inUse.add(tree.branch);
+      if (!tree.branch && tree.head && !await merged(tree.head)) unmerged.push(`${tree.path} (detached)`);
       if (!tree.branch || inUse.has(tree.branch) || !await merged(`refs/heads/${tree.branch}`) || await recent(tree.branch)) continue;
-      const result = await removeAgentSessionWorktree({ repoPath: repo, worktreePath: tree.path, branch: tree.branch, keepUnpushed: true });
+      const result = await removeAgentSessionWorktree({ repoPath: repo, worktreePath: tree.path, branch: tree.branch, keepUnpushed: true })
+        .catch((error) => ({ reason: `${error.message} ${error.stderr || ''}`.trim() }));
       lines.push(result.removed ? `removed worktree ${tree.path}` : `kept merged worktree ${tree.path}: ${result.reason}`);
     }
     const checkedOut = new Set((await listWorktrees(repo)).map((tree) => tree.branch));
-    const unmerged = [];
     for (const line of (await git(repo, 'for-each-ref', '--format=%(objectname) %(refname:lstrip=2)', 'refs/heads')).split('\n').filter(Boolean)) {
       const [sha, branch] = line.split(' ');
       if (inUse.has(branch)) continue;
@@ -193,15 +218,18 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
       }
     }
     if (unmerged.length) lines.push(`${unmerged.length} unmerged, kept: ${unmerged.join(', ')}`);
-    return lines;
   }
 
   async function cleanup(metadata) {
+    // App Server task sessions have no list route.
+    const provider = getProtocolSessionProvider('codex-app-server');
+    const tasks = (provider ? provider.service.list().map(provider.project) : []).filter(({ state }) => !isTerminalSessionState(state));
     const running = (await listSessions()).filter((session) => session.workDir && !session.machine && !isTerminalSessionState(session.state));
-    const sessionDirs = await Promise.all(running.map(({ workDir }) => realpath(workDir).catch(() => workDir)));
+    const sessionDirs = await Promise.all(running.concat(tasks).map(({ workDir }) => realpath(workDir).catch(() => workDir)));
     const lines = [];
     for (const repo of repoPaths) {
-      const found = await cleanupRepo(repo, sessionDirs).catch((error) => [`cleanup failed: ${error.message}`]);
+      const found = [];
+      await cleanupRepo(repo, sessionDirs, found).catch((error) => found.push(`cleanup failed: ${error.message}`));
       lines.push(...found.map((line) => `${repo}: ${line}`));
     }
     const text = lines.join('\n');
