@@ -49,7 +49,7 @@ describe('fetchIPv4', () => {
         if (req.url === '/hang') return;
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
-        res.statusCode = req.url === '/missing' ? 404 : 200;
+        res.statusCode = { '/missing': 404, '/empty': 204 }[req.url] || 200;
         res.end(JSON.stringify({ method: req.method, address: req.socket.remoteAddress, type: req.headers['content-type'], body: Buffer.concat(chunks).toString() }));
       });
       await new Promise((resolve) => server.listen(0, resolve));
@@ -69,6 +69,7 @@ describe('fetchIPv4', () => {
 
         const missing = await fetchIPv4(`${url}/missing`);
         assert.deepEqual([missing.ok, missing.status], [false, 404]);
+        await assert.rejects(fetchIPv4(`${url}/empty`), /status code 204/);
         await assert.rejects(fetchIPv4(`${url}/hang`, { signal: AbortSignal.timeout(50) }));
       } finally {
         globalAgent.options.ca = previousCa;
@@ -126,6 +127,20 @@ describe('telegram sender paging', () => {
 });
 
 describe('telegram sender API and state', () => {
+  it('times out a voice upload that gets no reply', async () => {
+    await withTempState(async (stateDir) => {
+      const sender = new TelegramSender({
+        stateDir,
+        requestTimeoutMs: 5,
+        fetchImpl: (url, { signal }) => new Promise((resolve, reject) => {
+          const hung = setTimeout(() => resolve(response({ ok: false, description: 'never timed out' })), 2000);
+          signal?.addEventListener('abort', () => { clearTimeout(hung); reject(signal.reason); });
+        }),
+      });
+      await assert.rejects(sender.sendVoiceMessage(Buffer.from('ogg')), { name: 'TimeoutError' });
+    });
+  });
+
   it('shares persisted topics across sender instances without rewriting unchanged state', async () => {
     await withTempState(async (stateDir) => {
       const firstCalls = [];

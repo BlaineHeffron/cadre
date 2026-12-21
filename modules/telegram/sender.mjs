@@ -163,13 +163,12 @@ function telegramButtons(buttons = []) {
 export async function fetchIPv4(url, options = {}) {
   const request = new Request(url, options);
   const body = Buffer.from(await request.arrayBuffer());
-  return new Promise((resolve, reject) => {
+  const response = await new Promise((resolve, reject) => {
     httpsRequest(url, {
       method: request.method, headers: Object.fromEntries(request.headers), signal: options.signal, family: 4,
-    }, (response) => resolve(new Response(Readable.toWeb(response), { status: response.statusCode })))
-      .on('error', reject)
-      .end(body);
+    }, resolve).on('error', reject).end(body);
   });
+  return new Response(Readable.toWeb(response), { status: response.statusCode });
 }
 
 export class TelegramSender {
@@ -411,6 +410,7 @@ export class TelegramSender {
     const response = await this.fetchImpl(`${TELEGRAM_API_BASE}/bot${config.botToken}/sendVoice`, {
       method: 'POST',
       body: form,
+      signal: AbortSignal.timeout(this.requestTimeoutMs * 6), // Audio uploads take longer.
     });
     let body = null;
     try {
