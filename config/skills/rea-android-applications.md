@@ -33,10 +33,27 @@ class's members, `inspect_android_method` for decompilation, and
 `trace_android_references` for incoming static references. Each call takes its
 own APK path and explicit selectors; do not open a native session first.
 Choose an `overload_index` from the class inventory when methods are ambiguous
-instead of guessing. Package and class summaries carry counts instead of
-declaration lists: page the `android` view's `components` facet and the
-`android-class` view. `search_android_classes` returns 256 matches by default;
-follow `next_offset`.
+instead of guessing. `search_android_classes` returns 256 matches by default;
+follow a non-null `next_offset` with the same query and stop at `null`.
+
+For package, class, method, and reference inspection, omitting `detail` can
+return a summary when the full result exceeds the agent result budget. Request
+`detail: "complete"` for everything inline, or `detail: "summary"` to retain the
+complete Evidence and page `normalized_result.parent_evidence_id` with
+`inspect_analysis_view`:
+
+| Evidence | View `kind` | `facet` |
+| --- | --- | --- |
+| Package | `android` | `components` for rows the summary only counts, `manifest` for manifest text |
+| Class | `android-class` | `methods`, `fields`, `inner-classes`, or `mapping-symbols` when a mapping was supplied |
+| References | `android-references` | `references` |
+
+On the CLI, an explicit summary requires `--evidence_output`, which writes a
+bundle; `--view` selects the page:
+
+```sh
+rea inspect-android-package APK --detail summary --evidence_output PATH --view '{"kind":"android","facet":"components"}'
+```
 
 For JNI implementations, use `inspect_android_jni_bindings` with raw DEX
 class/method identities and optional descriptors, ABI, or library paths. Prefer
@@ -47,7 +64,8 @@ and runtime registration and loading remain unknown.
 
 For an R8/ProGuard build with its `mapping.txt`, pass the absolute
 `mapping_path` to `inspect_android_class` or `inspect_android_method`, preferring
-`detail: "summary"`. Keep selecting by observed names; the `mapping` block
+`detail: "summary"`; request complete detail when you need the full inline
+response. Keep selecting by observed names; the `mapping` block
 reports each symbol as `mapped`, `ambiguous`, or `unmapped`. REA does not verify
 that the mapping belongs to the APK build.
 
@@ -67,4 +85,4 @@ reflection, dynamic loading, and unresolved calls remain unknown. Preserve
 artifact digests, locations, diagnostics, and incomplete coverage. For archive
 members rather than code analysis, use `open_binary` and `inspect_artifact`.
 
-<!-- upstream: morluto/rea@fc6867c .agents/skills/reverse-engineer-anything/references/android-applications.md -->
+<!-- upstream: morluto/rea@b945c9c .agents/skills/reverse-engineer-anything/references/android-applications.md -->

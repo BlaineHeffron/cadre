@@ -79,13 +79,17 @@ function initializeWorkspace(projectDir: string, sessionId: string) {
 **Purpose:** Prevent dangerous operations in specific contexts
 
 ```typescript
+import { tmpdir } from 'node:os';
+import { resolve, normalize, sep } from 'node:path';
+
 async function gitInit(directory: string) {
   // In tests, refuse git init outside temp directories
   if (process.env.NODE_ENV === 'test') {
     const normalized = normalize(resolve(directory));
     const tmpDir = normalize(resolve(tmpdir()));
+    const prefix = tmpDir.endsWith(sep) ? tmpDir : tmpDir + sep;
 
-    if (!normalized.startsWith(tmpDir)) {
+    if (normalized !== tmpDir && !normalized.startsWith(prefix)) {
       throw new Error(
         `Refusing git init outside temp dir during tests: ${directory}`
       );
@@ -147,4 +151,4 @@ All four layers were necessary. During testing, each layer caught bugs the other
 
 **Don't stop at one validation point.** Add checks at every layer.
 
-<!-- upstream: obra/superpowers@b36e082 skills/systematic-debugging/defense-in-depth.md -->
+<!-- upstream: obra/superpowers@522986d skills/systematic-debugging/defense-in-depth.md -->

@@ -82,4 +82,19 @@ raise a REA limit.
   truncated rather than a wrong format.
 - `invalid_request`: correct the reported fields; do not repeat the call.
 
-<!-- upstream: morluto/rea@fc6867c .agents/skills/reverse-engineer-anything/references/connection-and-recovery.md -->
+### Target failures
+
+When `details.failure_kind` is present, it names the failure and top-level
+`retry_class` decides whether to repeat the call. `details.path` names the
+affected input and `details.reason` explains it to the user; decide from the
+structured fields.
+
+- `changed` (`artifact_changed`, `retry_class: "same_call"`): the input
+  changed during the read. Wait for it to stabilize, then retry with backoff.
+- `integrity` (`target_integrity_mismatch`, `retry_class: "never"`): a
+  checksum or digest did not match. Acquire a fresh copy before trying again.
+- `artifact_operation_failed` with `details.integrity_check: "admitted-identity"`:
+  the selected target no longer matches the one the session opened. Confirm the
+  intended target and reopen it before retrying.
+
+<!-- upstream: morluto/rea@57fb885 .agents/skills/reverse-engineer-anything/references/connection-and-recovery.md -->
