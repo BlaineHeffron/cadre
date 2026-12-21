@@ -207,7 +207,7 @@ test('the digest lists merged PRs and deploys, and replaces the previous one', a
   const dir = await tempDir(t);
   const at = Date.now();
   const pr = (number, mergedAt) => ({ number, title: `Change ${number}`, url: `https://github.com/acme/app/pull/${number}`, mergedAt: new Date(mergedAt).toISOString() });
-  await writeFile(join(dir, 'gh'), `#!/bin/sh\nif [ "$4" = acme/broken ]; then exit 1; fi\ncat "${dir}/prs.json"\n`);
+  await writeFile(join(dir, 'gh'), `#!/bin/sh\nif [ "$4" = acme/broken ]; then exec cat "${dir}/broken.json"; fi\ncat "${dir}/prs.json"\n`);
   await chmod(join(dir, 'gh'), 0o755);
   const path = process.env.PATH;
   process.env.PATH = `${dir}:${path}`;
@@ -226,11 +226,13 @@ test('the digest lists merged PRs and deploys, and replaces the previous one', a
   const secondRun = (await task('sched_upkeep_digest')).nextRunAtEpochMs;
   assert.equal(new Date(secondRun).getHours(), 8);
   sha = 'b'.repeat(40);
-  await writeFile(join(dir, 'prs.json'), JSON.stringify([pr(3, secondRun - HOUR)]));
+  await writeFile(join(dir, 'prs.json'), JSON.stringify([pr(3, secondRun - HOUR), pr(1, firstRun - HOUR)]));
+  // Readable again: what it merged before the first digest is still news.
+  await writeFile(join(dir, 'broken.json'), JSON.stringify([{ ...pr(9, firstRun - HOUR), url: 'https://github.com/acme/broken/pull/9' }]));
   await step(secondRun);
   const open = await queue('upkeep:digest');
   assert.equal(open.length, 1);
-  assert.deepEqual(open[0].details.split('\n').slice(0, 2), ['Deployed cadre: aaaaaaaaa → bbbbbbbbb', 'Merged acme/app#3: Change 3']);
+  assert.deepEqual(open[0].details.split('\n'), ['Deployed cadre: aaaaaaaaa → bbbbbbbbb', 'Merged acme/app#3: Change 3', 'Merged acme/broken#9: Change 9']);
 });
 
 test('cleanup removes only merged, clean, unused, day-old worktrees and branches, and reports the rest once', async (t) => {
@@ -245,6 +247,7 @@ test('cleanup removes only merged, clean, unused, day-old worktrees and branches
   tree('app-live');
   const used = tree('used');
   const task = tree('task');
+  const resumable = tree('resumable');
   const dirty = tree('dirty');
   const detached = join(dir, 'detached');
   git(repo, ['worktree', 'add', '-q', '--detach', detached, 'main']);
@@ -258,18 +261,19 @@ test('cleanup removes only merged, clean, unused, day-old worktrees and branches
   // App Server tasks are listed by their service, not by a session route.
   t.after(registerProtocolSessionProvider('codex-app-server', { service: { list: () => [{ id: 't1', workDir: task }] }, project: (session) => ({ ...session, state: working }) }));
   const { step, queue, task: storedTask } = await start(t, { upkeep: { cleanupEnabled: true }, repoPaths: { repo },
-    sessions: [{ kind: 'agy', id: 'a1', workDir: join(used, 'src'), state: working }, { kind: 'codex', id: 'x2', workDir: join(dir, 'merged'), state: ended }] });
+    sessions: [{ kind: 'agy', id: 'a1', workDir: join(used, 'src'), state: working }, { kind: 'claude', id: 'c1', workDir: resumable, state: ended, canResume: true }, { kind: 'codex', id: 'x2', workDir: join(dir, 'merged'), state: ended }] });
   const next = async () => (await storedTask('sched_upkeep_cleanup')).nextRunAtEpochMs;
   await step(await next());
   const branches = git(repo, ['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads']).trim().split('\n');
   assert.equal(existsSync(join(dir, 'merged')), false);
-  for (const name of ['app-live', 'new', 'used', 'task', 'dirty', 'ahead', 'detached', 'detached-merged']) assert.equal(existsSync(join(dir, name)), true, name);
+  for (const name of ['app-live', 'new', 'used', 'task', 'resumable', 'dirty', 'ahead', 'detached', 'detached-merged']) assert.equal(existsSync(join(dir, name)), true, name);
   assert.equal(existsSync(join(dirty, 'notes.txt')), true);
   for (const name of ['merged', 'merged-branch']) assert.equal(branches.includes(name), false, name);
   for (const name of ['main', 'app-live', 'used', 'dirty', 'ahead', 'ahead-branch']) assert.equal(branches.includes(name), true, name);
   const [item] = await queue('upkeep:cleanup');
   assert.match(item.details, /removed worktree .*\/merged\n/);
   assert.match(item.details, /kept merged worktree .*\/dirty: uncommitted changes/);
+  assert.match(item.details, /kept merged worktree .*\/resumable: a stopped session can still resume in it/);
   assert.match(item.details, /3 unmerged, kept: .*\/detached \(detached\), ahead, ahead-branch/);
 
   // A day later 'new' has aged; after that nothing changes, so the item is not filed again.

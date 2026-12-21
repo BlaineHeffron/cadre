@@ -171,15 +171,19 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
 
   async function digest(metadata) {
     const at = now();
-    const since = metadata.digestAt || at - DAY_MS;
+    const unreadSince = {};
     const prs = new Map();
     const unread = [];
     const repos = [...(await listGithubRepos()).map(({ id }) => ({ name: id, args: ['-R', id] })), ...repoPaths.map((cwd) => ({ name: cwd, args: [], cwd }))];
     for (const { name, args, cwd } of repos) {
+      // A repo that could not be read last time is read from where that digest started.
+      const since = metadata.unreadSince?.[name] || metadata.digestAt || at - DAY_MS;
       const result = await exec('gh', ['pr', 'list', ...args, '--state', 'merged', '--search', `merged:>=${new Date(since).toISOString().slice(0, 19)}Z`, '--limit', '100',
         '--json', 'number,title,url,mergedAt'], { cwd, timeout: 60_000 }).catch(() => ({ code: 1 }));
-      if (result.code !== 0) unread.push(`${name}: merged PRs could not be read`);
-      else for (const pr of JSON.parse(result.stdout)) {
+      if (result.code !== 0) {
+        unread.push(`${name}: merged PRs could not be read`);
+        unreadSince[name] = since;
+      } else for (const pr of JSON.parse(result.stdout)) {
         if (Date.parse(pr.mergedAt) >= since) prs.set(pr.url, `Merged ${new URL(pr.url).pathname.slice(1).replace('/pull/', '#')}: ${pr.title}`);
       }
     }
@@ -188,23 +192,25 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
     const deploys = Object.entries(builds).filter(([name, sha]) => metadata.builds?.[name] && metadata.builds[name] !== sha)
       .map(([name, sha]) => `Deployed ${name}: ${metadata.builds[name].slice(0, 9)} → ${sha.slice(0, 9)}`);
     await report('upkeep:digest', `Landed: ${prs.size} merged, ${deploys.length} deployed`, [...deploys, ...prs.values(), ...unread]);
-    return { action: 'digested', metadata: { digestAt: at, builds: { ...metadata.builds, ...builds } }, nextRunAtEpochMs: nextLocalHour(at, config.dailyHour) };
+    return { action: 'digested', metadata: { digestAt: at, unreadSince, builds: { ...metadata.builds, ...builds } }, nextRunAtEpochMs: nextLocalHour(at, config.dailyHour) };
   }
 
-  async function cleanupRepo(repo, sessionDirs, lines) {
+  async function cleanupRepo(repo, sessions, lines) {
     const { baseRef } = await resolveOriginBaseRef(repo);
     const merged = async (ref) => (await exec('git', ['-C', repo, 'merge-base', '--is-ancestor', ref, baseRef])).code === 0;
     // A branch with no commits yet is an ancestor of the base too, so a day-old reflog entry must show it is not new.
     const recent = async (branch) => Number((await git(repo, 'log', '-g', '-1', '--date=unix', '--format=%gd', `refs/heads/${branch}`).catch(() => '')).match(/@\{(\d+)\}$/)?.[1] || 0) * 1000 > now() - DAY_MS;
+    const holds = (path, list) => list.some(({ dir }) => `${dir}/`.startsWith(`${path}/`));
     const unmerged = [];
     const inUse = new Set([baseRef.replace(/^origin\//, '')]);
     for (const [index, tree] of (await listWorktrees(repo)).entries()) {
       const path = await realpath(tree.path).catch(() => tree.path);
-      if (index === 0 || tree.locked || isLiveFleetCheckout(path) || path.endsWith('-live') || sessionDirs.some((dir) => `${dir}/`.startsWith(`${path}/`))) inUse.add(tree.branch);
+      if (index === 0 || tree.locked || isLiveFleetCheckout(path) || path.endsWith('-live') || holds(path, sessions.filter(({ down }) => !down))) inUse.add(tree.branch);
       if (!tree.branch && tree.head && !await merged(tree.head)) unmerged.push(`${tree.path} (detached)`);
       if (!tree.branch || inUse.has(tree.branch) || !await merged(`refs/heads/${tree.branch}`) || await recent(tree.branch)) continue;
-      const result = await removeAgentSessionWorktree({ repoPath: repo, worktreePath: tree.path, branch: tree.branch, keepUnpushed: true })
-        .catch((error) => ({ reason: `${error.message} ${error.stderr || ''}`.trim() }));
+      const result = holds(path, sessions) ? { reason: 'a stopped session can still resume in it' }
+        : await removeAgentSessionWorktree({ repoPath: repo, worktreePath: tree.path, branch: tree.branch, keepUnpushed: true })
+          .catch((error) => ({ reason: `${error.message} ${error.stderr || ''}`.trim() }));
       lines.push(result.removed ? `removed worktree ${tree.path}` : `kept merged worktree ${tree.path}: ${result.reason}`);
     }
     const checkedOut = new Set((await listWorktrees(repo)).map((tree) => tree.branch));
@@ -223,13 +229,14 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
   async function cleanup(metadata) {
     // App Server task sessions have no list route.
     const provider = getProtocolSessionProvider('codex-app-server');
-    const tasks = (provider ? provider.service.list().map(provider.project) : []).filter(({ state }) => !isTerminalSessionState(state));
-    const running = (await listSessions()).filter((session) => session.workDir && !session.machine && !isTerminalSessionState(session.state));
-    const sessionDirs = await Promise.all(running.concat(tasks).map(({ workDir }) => realpath(workDir).catch(() => workDir)));
+    const tasks = provider ? provider.service.list().map(provider.project) : [];
+    const sessions = await Promise.all([...await listSessions(), ...tasks].map((session) => ({ ...session, down: isTerminalSessionState(session.state) }))
+      .filter(({ workDir, machine, down, canResume }) => workDir && !machine && (!down || canResume))
+      .map(async ({ workDir, down }) => ({ dir: await realpath(workDir).catch(() => workDir), down })));
     const lines = [];
     for (const repo of repoPaths) {
       const found = [];
-      await cleanupRepo(repo, sessionDirs, found).catch((error) => found.push(`cleanup failed: ${error.message}`));
+      await cleanupRepo(repo, sessions, found).catch((error) => found.push(`cleanup failed: ${error.message}`));
       lines.push(...found.map((line) => `${repo}: ${line}`));
     }
     const text = lines.join('\n');
