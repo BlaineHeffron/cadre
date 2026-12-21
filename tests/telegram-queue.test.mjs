@@ -36,22 +36,24 @@ after(async () => {
   await rm(stateRoot, { recursive: true, force: true });
 });
 
-async function bridge({ start = true, failing = false, maxMsgLength = 3000, gate = null } = {}) {
+async function bridge({ start = true, failing = false, maxMsgLength = 3000, gate = null, now } = {}) {
   const stateDir = await mkdtemp(join(stateRoot, 'telegram-'));
   await writeFile(join(stateDir, 'config.env'), `TELEGRAM_BOT_TOKEN="secret-token"\nTELEGRAM_CHAT_ID=${CHAT_ID}\nMAX_MSG_LENGTH=${maxMsgLength}\n`);
   const calls = [];
   const warnings = [];
   let nextMessageId = 500;
+  const network = { failing, reject: null, updates: () => new Promise(() => {}) };
   const sender = new TelegramSender({
     stateDir,
     sleep: async () => {},
     fetchImpl: async (url, options = {}) => {
       const method = url.split('/').at(-1).split('?')[0];
       // Park the poll loop so the test drives updates through handleUpdate.
-      if (method === 'getUpdates') return new Promise(() => {});
+      if (method === 'getUpdates') return network.updates();
       calls.push({ method, body: JSON.parse(options.body) });
       await gate;
-      if (failing) throw new TypeError('fetch failed');
+      if (network.failing) throw new TypeError('fetch failed');
+      if (network.reject) return { status: 400, json: async () => ({ ok: false, description: network.reject }) };
       const result = method === 'createForumTopic' ? { message_thread_id: 77, name: 'Command Queue' }
         : method === 'sendMessage' ? { message_id: nextMessageId++ } : true;
       return { status: 200, json: async () => ({ ok: true, result }) };
@@ -60,13 +62,14 @@ async function bridge({ start = true, failing = false, maxMsgLength = 3000, gate
   const loop = new TelegramBridgeLoop({
     sender,
     stateDir,
+    now,
     listSessions: async () => [],
     requestImpl: buildInProcessFastifyRequest({ app, buildHeaders: () => ({}) }),
     watchQueue: queue.onHumanQueueChange,
     logger: { warn: (line) => warnings.push(line) },
   });
   if (start) loop.start();
-  return { loop, calls, warnings, sent: () => calls.filter((call) => call.method === 'sendMessage') };
+  return { loop, calls, warnings, network, sent: () => calls.filter((call) => call.method === 'sendMessage') };
 }
 
 function addItem(input = {}, options = {}) {
@@ -381,6 +384,92 @@ describe('telegram Command Queue topic', () => {
     assert.equal(item.status, 'dismissed');
     assert.equal(calls.length, 3, 'createForumTopic is retried with backoff');
     assert.match(warnings.join('\n'), /telegram queue sync failed for .*fetch failed/);
+  });
+
+  // Drives real polls: the network recovers, the clock passes the backoff, and getUpdates returns nothing.
+  async function outage() {
+    let clock = 0;
+    const b = await bridge({ now: () => clock });
+    const poll = async (advanceMs) => {
+      clock += advanceMs;
+      b.network.updates = async () => ({ status: 200, json: async () => ({ ok: true, result: [] }) });
+      await b.loop.pollOnce();
+      await b.loop.queueSync;
+    };
+    await new Promise((resolve) => setTimeout(resolve, 20)); // The loop's own poll is parked on getUpdates.
+    return { ...b, poll, edits: () => b.calls.filter((call) => call.method === 'editMessageText') };
+  }
+
+  it('posts an item once with its options after sendMessage failed, backing off between retries', async () => {
+    const { loop, calls, network, sent, poll } = await outage();
+    network.failing = true;
+    const item = await addItem();
+    await loop.queueSync;
+    const failedCalls = calls.length;
+    await poll(0);
+    assert.equal(calls.length, failedCalls, 'waits for the backoff');
+    await poll(4000);
+    assert.ok(calls.length > failedCalls, 'retried and failed again');
+    calls.length = 0;
+    network.failing = false;
+    await poll(4000);
+    assert.equal(calls.length, 0, 'the second delay is longer');
+    await poll(4000);
+    await poll(600_000);
+    loop.stop();
+
+    assert.equal(sent().length, 1);
+    assert.match(sent()[0].body.text, /1\. Ship it\n2\. Hold/);
+    assert.deepEqual(sent()[0].body.reply_markup.inline_keyboard.flat().map((button) => button.callback_data), [`q:${item.id}:yes`, `q:${item.id}:no`]);
+  });
+
+  it('re-applies the latest options and status after edits failed', async () => {
+    const { loop, calls, network, sent, poll, edits } = await outage();
+    const principal = { type: 'agent', kind: 'codex', sessionId: 'sess-1' };
+    const item = await addItem({}, { principal });
+    await loop.queueSync;
+
+    network.failing = true;
+    await queue.updateHumanQueueItem(item.id, { options: [{ id: 'later', label: 'Tomorrow' }] }, { principal, persist: false });
+    await loop.queueSync;
+    network.failing = false;
+    calls.length = 0;
+    await poll(4000);
+    assert.equal(edits().length, 1);
+    assert.match(edits()[0].body.text, /1\. Tomorrow/);
+    assert.deepEqual(edits()[0].body.reply_markup.inline_keyboard, [[{ text: 'Tomorrow', callback_data: `q:${item.id}:later` }]]);
+
+    network.failing = true;
+    await queue.dismissHumanQueueItem(item.id, { persist: false });
+    await loop.queueSync;
+    network.failing = false;
+    calls.length = 0;
+    await poll(4000);
+    await poll(600_000);
+    loop.stop();
+    assert.equal(edits().length, 1);
+    assert.match(edits()[0].body.text, /Status: dismissed$/);
+    assert.deepEqual(edits()[0].body.reply_markup.inline_keyboard, []);
+    assert.equal(sent().length, 0, 'never posted again');
+  });
+
+  it('does not retry an edit Telegram rejected or post an item closed during the outage', async () => {
+    const { loop, calls, network, poll } = await outage();
+    const posted = await addItem();
+    await loop.queueSync;
+    network.reject = 'Bad Request: message to edit not found';
+    await queue.dismissHumanQueueItem(posted.id, { persist: false });
+    await loop.queueSync;
+    network.reject = null;
+    network.failing = true;
+    const closed = await addItem();
+    await loop.queueSync;
+    closed.status = 'dismissed'; // Closed without a change event, so only the retry sees it.
+    network.failing = false;
+    calls.length = 0;
+    await poll(600_000);
+    loop.stop();
+    assert.deepEqual(calls, []);
   });
 
   it('drops queued syncs once the bridge stops', async () => {

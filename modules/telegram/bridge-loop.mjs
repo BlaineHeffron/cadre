@@ -9,6 +9,7 @@ import { speechChunks, synthesizeSpeech } from './tts.mjs';
 const DEFAULT_STATE_DIR = join(homedir(), '.claude/telegram');
 const DEFAULT_POLL_TIMEOUT_SEC = 5;
 const DEFAULT_ERROR_BACKOFF_MS = 2000;
+const MAX_QUEUE_RETRY_MS = 300_000;
 const MAX_UPDATE_ATTEMPTS = 3;
 const DEFAULT_UPDATE_TIMEOUT_MS = 60_000;
 const QUEUE_ROUTE = { key: 'queue:command', name: 'Command Queue', scopeType: 'queue', scopeId: 'command', sessionId: 'command-queue' };
@@ -172,6 +173,7 @@ export class TelegramBridgeLoop {
     this.watchQueue = watchQueue;
     this.unwatchQueue = null;
     this.queueSync = Promise.resolve();
+    this.failedQueueSyncs = new Map();
     this.stateDir = stateDir;
     this.listSessions = listSessions;
     this.sendSessionInput = sendSessionInput;
@@ -312,6 +314,7 @@ export class TelegramBridgeLoop {
     this.lastError = null;
     const updates = await this.sender.getUpdates({ offset: this.offset, timeout: this.pollTimeoutSec });
     this.lastSuccessAt = this.now();
+    this.retryQueueSyncs();
     let nextOffset = null;
     let failure = null;
     for (const update of Array.isArray(updates) ? updates : []) {
@@ -622,10 +625,29 @@ export class TelegramBridgeLoop {
 
   // Never blocks or fails the queue operation: Telegram errors are logged after the sender's retries.
   queueChanged(item) {
-    this.queueSync = this.queueSync.then(() => this.syncQueueItem(item)).catch((error) => {
+    this.queueSync = this.queueSync.then(() => this.syncQueueItem(item)).then(() => {
+      this.failedQueueSyncs.delete(item.id);
+    }, (error) => {
       this.logger?.warn?.(`telegram queue sync failed for ${item?.id}: ${error.message || error}`);
+      // Rejected requests (4xx) and local errors (code) would fail again; a local one may follow a successful post.
+      if (error.code || (error.status >= 400 && error.status < 500 && error.status !== 429)) {
+        this.failedQueueSyncs.delete(item.id);
+        return;
+      }
+      const attempts = (this.failedQueueSyncs.get(item.id)?.attempts || 0) + 1;
+      const delayMs = Math.min(this.errorBackoffMs * 2 ** attempts, MAX_QUEUE_RETRY_MS);
+      this.failedQueueSyncs.set(item.id, { item, attempts, retryAt: this.now() + delayMs });
     });
     return this.queueSync;
+  }
+
+  // The queue mutates items in place, so a retry sends the item's latest state.
+  retryQueueSyncs() {
+    for (const failed of this.failedQueueSyncs.values()) {
+      if (this.now() < failed.retryAt) continue;
+      failed.retryAt = Infinity; // Already queued.
+      this.queueChanged(failed.item);
+    }
   }
 
   async syncQueueItem(item) {
