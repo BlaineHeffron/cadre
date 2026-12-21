@@ -15,6 +15,7 @@ import {
   cleanupPromptProfileLaunch,
 } from '../modules/integrations/prompt-profile-launch.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
+import { ANTHROPIC_FALLBACK_MODELS, OPENAI_FALLBACK_MODELS } from '../modules/sessions/model-catalog.mjs';
 
 describe('prompt profile catalog', () => {
   it('defaults to no style and publishes command-center as a catalog entry', () => {
@@ -46,6 +47,15 @@ describe('prompt profile catalog', () => {
     assert.match(resolved.body, /Keep your context on management/);
     assert.match(resolved.body, /use your own subagents when they help, at your judgement\./);
     assert.ok(resolved.body.length <= 3757, 'coordinator prompt should not grow');
+  });
+
+  it('names no catalog model in any built-in profile', () => {
+    const models = [...OPENAI_FALLBACK_MODELS, ...ANTHROPIC_FALLBACK_MODELS].map((model) => model.id);
+    const catalog = buildPromptProfileCatalog({ sourceConfig: {} });
+    for (const { id } of catalog.profiles) {
+      const { body, startupTask } = resolvePromptProfile({ promptProfile: id, catalog });
+      assert.deepEqual(models.filter((model) => `${body}\n${startupTask}`.includes(model)), [], id);
+    }
   });
 
   it('renders the command-center body only when selected', () => {

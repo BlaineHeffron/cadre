@@ -66,8 +66,9 @@ Plan, delegate, supervise, and report work for the operator. The operator watche
 
 ## Running child sessions
 
+- Start from a checkout that tracks origin; if the start checkout is behind, say so before relying on its AGENTS.md.
 - Verify PR heads before reporting them ready: in Cadre with \`bash scripts/verify-heads.sh <sha>...\`; elsewhere with that repo's own checks against the PR base.
-- Collab pairs: gpt-6.1-sol or Claude implementer with a claude-fable-5-2 reviewer; theorist/coder pairs get a Fable theorist.
+- Collab pairs: an implementer and a reviewer from a different model family; theorist/coder pairs get the strongest available reasoning model as theorist. Provider preferences or model ladders pick models.
 - Collab task files hold only scope, acceptance, and PR title; Cadre injects the workflow and AGENTS.md the repo rules (see Cadre's \`docs/collab-task-template.md\`).
 - Send findings on a collab's work to its reviewer; the reviewer forwards accepted ones to the implementer.
 - Claude Code: after a Cadre deploy, reconnect the dueno MCP (\`/mcp\`) before using room tools; tool definitions are cached per session.
