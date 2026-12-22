@@ -6,6 +6,7 @@ import {
   resolveAgentBackendType,
   resolveAgentProviderSelection,
 } from '../agent/provider-interface.mjs';
+import { buildAgentModelCatalog } from './routes.mjs';
 import { buildMcpCapabilityCatalog } from '../integrations/mcp-server-catalog.mjs';
 import {
   mcpRequestForResolvedSelection,
@@ -57,7 +58,15 @@ export function createAgentBusParticipants({
   isAgentRef,
   participantKey,
   defaultThinkingLevelForKind,
+  listModels = buildAgentModelCatalog,
 }) {
+  // The catalog's provider for the model, else the first one that reports serving it.
+  async function providerForModel(model) {
+    const known = inferAgentProviderFromModel(model);
+    if (known || !model) return known;
+    const { models } = await listModels();
+    return Object.keys(models).find((id) => models[id].some((entry) => entry.id === model)) || '';
+  }
 
   async function getParticipantRuntime(participant, cache = new Map()) {
     const key = participantKey(participant);
@@ -215,8 +224,8 @@ export function createAgentBusParticipants({
     const explicitModel = typeof participant.model === 'string' ? participant.model.trim() : '';
     const defaultModel = typeof createDefaults.model === 'string' ? createDefaults.model.trim() : '';
     const backendProviders = agentProvidersForBackendType(backendKind);
-    const providerFromModel = (model) => {
-      const inferred = inferAgentProviderFromModel(model);
+    const providerFromModel = async (model) => {
+      const inferred = await providerForModel(model);
       return inferred && resolveAgentBackendType(inferred) === backendKind ? inferred : '';
     };
     // A provider id used as the kind (`{kind: "xai"}`) is as explicit as a provider field.
@@ -224,8 +233,8 @@ export function createAgentBusParticipants({
     const kindProvider = kindProviderDefinition?.backendType === backendKind ? kindProviderDefinition.id : '';
     const requestedProvider = explicitProvider
       || kindProvider
-      || providerFromModel(explicitModel)
-      || providerFromModel(defaultModel)
+      || await providerFromModel(explicitModel)
+      || await providerFromModel(defaultModel)
       || (backendProviders.length === 1 ? backendProviders[0] : '')
       || (backendProviders.length === 0 ? participant.kind : '');
     if (!requestedProvider) {
@@ -238,9 +247,12 @@ export function createAgentBusParticipants({
       model: '',
       fallbackProvider,
     });
-    const defaultModelProvider = inferAgentProviderFromModel(defaultModel);
-    const requestedModel = explicitModel
-      || (defaultModel && (!defaultModelProvider || defaultModelProvider === selection.provider) ? defaultModel : '');
+    const defaultModelProvider = explicitModel ? '' : await providerForModel(defaultModel);
+    if (defaultModel && !explicitModel && !defaultModelProvider) {
+      throw Object.assign(new Error(`No provider lists the default model "${defaultModel}"`), { statusCode: 400 });
+    }
+    // The room's default model goes only to participants on the provider that serves it.
+    const requestedModel = explicitModel || (defaultModelProvider === selection.provider ? defaultModel : '');
     const resolvedSelection = requestedModel
       ? resolveAgentProviderSelection({
           provider: selection.provider,

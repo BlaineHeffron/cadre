@@ -14,8 +14,8 @@ the UI (through `GET /api/agent-bus/model-catalog` and `GET /api/agent-provider-
   default). It applies from the next launch, without a restart or deploy. The model must be in the catalog.
 
 Precedence for a launch: the model it names, then the job's saved or env model, then the Settings default, then the catalog
-default. A job with no model of its own stores none and gets the default at launch. A scheduled task registered with a model
-keeps it; the daily session improver takes the current default when it is switched off and on.
+default. A job with no model of its own stores none and gets the default at launch. A scheduled task already
+registered with a model keeps it; for the daily session improver, switching it off and on clears a model the config no longer pins.
 
 ## Runtime discovery
 

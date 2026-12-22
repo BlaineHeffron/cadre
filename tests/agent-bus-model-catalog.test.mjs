@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createAgentBusParticipants } from '../modules/agent-bus/participants.mjs';
 import { buildAgentModelCatalog } from '../modules/agent-bus/routes.mjs';
 import { MODEL_CATALOG, catalogModels } from '../modules/sessions/models.mjs';
 
@@ -124,5 +125,44 @@ describe('agent-bus model catalog route data', () => {
     assert.equal(catalog.providers.find((entry) => entry.id === 'codex')?.defaultModel, MODEL_CATALOG.codex.defaultModel);
     assert.equal(catalog.providers.find((entry) => entry.id === 'claude')?.defaultModel, MODEL_CATALOG.claude.defaultModel);
     assert.equal(catalog.providers.find((entry) => entry.id === 'xai')?.defaultModel, 'grok-4.6');
+  });
+});
+
+describe('room participants on a discovered model the catalog does not list', () => {
+  const codexOnly = { id: 'gpt-discovered', label: 'Discovered' };
+  const piOnly = { id: 'kimi-discovered', label: 'Discovered' };
+  const adapters = Object.fromEntries(['claude', 'codex', 'pi'].map((kind) => [kind, {}]));
+  const { planParticipant } = createAgentBusParticipants({
+    adapters,
+    readProviderPreferences: () => ({ claudeEnabled: true, codexEnabled: true, piEnabled: true }),
+    defaultThinkingLevelForKind: () => 'medium',
+    listModels: () => buildAgentModelCatalog({
+      listCodexModelsImpl: async () => [...catalogModels('codex'), codexOnly],
+      listProviderModelsImpl: async () => ({ models: catalogModels('claude') }),
+      listPiModelsImpl: async () => ({ models: { 'opencode-go': [...catalogModels('opencode-go'), piOnly] } }),
+      listAgyModelsImpl: async () => [],
+    }),
+  });
+  const plan = async (participant, model = '') => {
+    const { resolvedSelection } = await planParticipant({ create: true, ...participant }, '/work', { model });
+    return [resolvedSelection.provider, resolvedSelection.model];
+  };
+  const room = (model) => Promise.all(['claude', 'codex', 'opencode-go'].map(async (kind) => (await plan({ kind }, model))[1]));
+
+  it('gives a room default model only to the provider that serves it', async () => {
+    const { claude, codex, 'opencode-go': go } = MODEL_CATALOG;
+    assert.deepEqual(await room(piOnly.id), [claude.defaultModel, codex.defaultModel, piOnly.id]);
+    assert.deepEqual(await room(codexOnly.id), [claude.defaultModel, codexOnly.id, go.defaultModel]);
+    assert.deepEqual(await room('kimi-k3'), [claude.defaultModel, codex.defaultModel, 'kimi-k3']);
+  });
+
+  it('infers the Pi provider of a participant from its model', async () => {
+    assert.deepEqual(await plan({ kind: 'pi', model: piOnly.id }), ['opencode-go', piOnly.id]);
+    assert.deepEqual(await plan({ kind: 'pi' }, piOnly.id), ['opencode-go', piOnly.id]);
+  });
+
+  it('refuses a room default model no provider lists, unless every participant names its own', async () => {
+    await assert.rejects(plan({ kind: 'claude' }, 'gpt-typo'), { statusCode: 400, message: /No provider lists the default model "gpt-typo"/ });
+    assert.deepEqual(await plan({ kind: 'claude', model: 'claude-opus-4-8' }, 'gpt-typo'), ['claude', 'claude-opus-4-8']);
   });
 });

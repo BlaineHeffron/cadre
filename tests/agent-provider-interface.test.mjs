@@ -145,7 +145,7 @@ describe('Agent provider interface', () => {
       backendType: 'deepseek',
       runtime: 'deepseek',
       backendProvider: 'deepseek',
-      model: 'deepseek-v4-pro',
+      model: MODEL_CATALOG.deepseek.defaultModel,
     });
     const catalog = buildAgentProviderCatalog();
     const deepseek = catalog.find((entry) => entry.id === 'deepseek');
@@ -297,7 +297,7 @@ describe('assertAgentProviderModelPair backend branches', () => {
 
     const aliased = await assertAgentProviderModelPair('dsh');
     assert.equal(aliased.provider, 'deepseek');
-    assert.equal(aliased.model, 'deepseek-v4-pro');
+    assert.equal(aliased.model, MODEL_CATALOG.deepseek.defaultModel);
   });
 
   it('rejects an unsupported DeepSeek Harness model with a 400', async () => {

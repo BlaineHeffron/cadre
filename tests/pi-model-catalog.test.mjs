@@ -8,6 +8,7 @@ import {
   listPiModels,
   parsePiModelList,
 } from '../modules/sessions/pi-model-catalog.mjs';
+import { MODEL_CATALOG } from '../modules/sessions/models.mjs';
 
 const tempDirs = [];
 const PI_OUTPUT = [
@@ -50,6 +51,7 @@ describe('Pi model catalog', () => {
   it('runs pi --list-models with the configured timeout and caches successful discovery', async () => {
     const file = await cacheFile();
     const calls = [];
+    const defaults = ['xai', 'google', 'openrouter'].map((id) => `${id}  ${MODEL_CATALOG[id].defaultModel}`);
     const first = await listPiModels({
       forceRefresh: true,
       cacheFile: file,
@@ -57,7 +59,8 @@ describe('Pi model catalog', () => {
       env: {},
       execImpl: async (...args) => {
         calls.push(args);
-        return { code: 0, stdout: PI_OUTPUT, stderr: '' };
+        // opencode-go does not offer its default here, so its first model stands in.
+        return { code: 0, stdout: [...defaults, 'xai  a-model', 'opencode-go  a-model'].join('\n'), stderr: '' };
       },
       now: () => 100,
     });
@@ -72,7 +75,7 @@ describe('Pi model catalog', () => {
 
     assert.equal(first.source, 'pi');
     assert.deepEqual(first.providers.map((entry) => entry.id), ['xai', 'google', 'opencode-go', 'openrouter']);
-    assert.deepEqual(first.providers.map((entry) => entry.defaultModel), ['grok-4.7', 'gemini-3.5-flash', 'glm-5.2', 'z-ai/glm-5.3-flash']);
+    assert.deepEqual(first.providers.map((entry) => entry.defaultModel), [MODEL_CATALOG.xai.defaultModel, MODEL_CATALOG.google.defaultModel, 'a-model', MODEL_CATALOG.openrouter.defaultModel]);
     assert.equal(second.source, 'pi');
     assert.equal(calls.length, 1);
     assert.equal(calls[0][0], 'pi');
