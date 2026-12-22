@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { resolveCompatibleProviderModelPair } from './modules/agent/provider-interface.mjs';
 import { runtimeStatePath } from './modules/ops/runtime-state.mjs';
+import { MODEL_CATALOG } from './modules/sessions/models.mjs';
 import { readEnv } from './modules/platform/cadre-env.mjs';
 
 // Tests must not pick up the checkout's deployment .env; node --test sets NODE_TEST_CONTEXT.
@@ -312,7 +313,7 @@ export const config = {
     worktreeReapMaxPerPass: envInt('DM_GITHUB_AGENT_WORKTREE_REAP_MAX_PER_PASS', 20, { min: 1, max: 100 }),
     // Share of merged sessions graded by a Claude task (0..1); 0 (default) is off. See docs/session-grading.md.
     graderSampleRate: Math.min(1, Math.max(0, Number(env('DM_SESSION_GRADER_SAMPLE_RATE', 0)) || 0)),
-    graderModel: env('DM_SESSION_GRADER_MODEL', 'claude-sonnet-5-6'),
+    graderModel: env('DM_SESSION_GRADER_MODEL', MODEL_CATALOG.claude.graderModel),
   },
 
   scheduledAgents: {

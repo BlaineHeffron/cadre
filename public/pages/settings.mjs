@@ -178,7 +178,7 @@ function SessionGradingCard({ prefs, save }) {
         <select class="input" style="width:auto" value=${prefs.graderModel || ''} disabled=${prefs.loading}
           onChange=${(e) => save({ graderModel: e.currentTarget.value || null })}>
           <option value="">Env default</option>
-          ${(prefs.graderModels || []).map((model) => html`<option value=${model}>${model}</option>`)}
+          ${(prefs.modelChoices?.claude || []).map(({ id }) => html`<option value=${id}>${id}</option>`)}
         </select>
       </label>
       <${SettingSwitch} label="Daily improver"
@@ -211,15 +211,16 @@ function SessionGradingCard({ prefs, save }) {
 // One provider/model pair per job in the provider preferences; launches read it, so no restart is needed.
 function JobProvidersCard({ prefs, save }) {
   const defaults = prefs.jobDefaults || {};
+  const defaultModel = (provider) => prefs.providerCatalog?.find((entry) => entry.id === provider)?.defaultModel || 'provider default';
   return html`
     <div class="card">
       <div class="card-header"><span class="card-title">Job Providers</span></div>
       <p class="note" style="margin-bottom:8px">
-        Provider and model for each scheduled job. A saved value overrides the env default from the next launch; a disabled provider runs on claude / claude-opus-5-6.
+        Provider and model for each scheduled job. A saved value overrides the env default from the next launch; a disabled provider runs on claude / ${defaultModel('claude')}.
       </p>
       ${Object.keys(defaults).map((job) => {
         const saved = prefs.jobProviders?.[job];
-        const fallback = defaults[job].provider ? `${defaults[job].provider} / ${defaults[job].model || 'provider default'}` : 'inherited';
+        const fallback = defaults[job].provider ? `${defaults[job].provider} / ${defaults[job].model || defaultModel(defaults[job].provider)}` : 'inherited';
         return html`
           <label class="setting-switch">
             <span class="setting-switch-text">
@@ -233,6 +234,34 @@ function JobProvidersCard({ prefs, save }) {
             </select>
             ${saved ? html`<input class="input" style="width:160px" aria-label=${`${job} model`} placeholder="provider default" value=${saved.model}
               disabled=${prefs.loading} onChange=${(e) => save({ jobProviders: { [job]: { provider: saved.provider, model: e.currentTarget.value.trim() } } })} />` : null}
+          </label>
+        `;
+      })}
+    </div>
+  `;
+}
+
+// The model a launch gets when none is named; saved per provider, read on every launch.
+function DefaultModelsCard({ prefs, save }) {
+  return html`
+    <div class="card">
+      <div class="card-header"><span class="card-title">Default Models</span></div>
+      <p class="note" style="margin-bottom:8px">
+        The model used when a session, task or job names none. Applies from the next launch.
+      </p>
+      ${Object.entries(prefs.modelChoices || {}).map(([provider, models]) => {
+        const entry = prefs.providerCatalog?.find((item) => item.id === provider);
+        return html`
+          <label class="setting-switch">
+            <span class="setting-switch-text">
+              <span>${entry?.label || provider}</span>
+              <span class="setting-switch-hint">In use: ${entry?.defaultModel || 'unknown'}.</span>
+            </span>
+            <select class="input" style="width:auto" aria-label=${`${provider} default model`} value=${prefs.defaultModels?.[provider] || ''} disabled=${prefs.loading}
+              onChange=${(e) => save({ defaultModels: { [provider]: e.currentTarget.value || null } })}>
+              <option value="">Catalog default</option>
+              ${models.map(({ id, label }) => html`<option value=${id}>${label}</option>`)}
+            </select>
           </label>
         `;
       })}
@@ -471,6 +500,7 @@ export function SettingsPage({ section }) {
       </div>
 
       ${isAuthenticated.value ? html`<${MachinesCard} />` : null}
+      ${isAuthenticated.value ? html`<${DefaultModelsCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
       ${isAuthenticated.value ? html`<${SessionGradingCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
       ${isAuthenticated.value ? html`<${JobProvidersCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
 

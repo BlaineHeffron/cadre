@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { createAgentSessionWorktree, removeAgentSessionWorktree } from '../modules/fleet/git-worktree.mjs';
 import { updateAgentProviderPreferences } from '../modules/agent/provider-preferences.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
+import { defaultModelForProvider } from '../modules/sessions/models.mjs';
 import { shouldSuppressSideEffectLoops } from '../modules/platform/side-effect-loops.mjs';
 import { defaultSkillsUpstreamRepoPath, scheduledAgentsPlugin } from '../modules/integrations/scheduled-agents-plugin.mjs';
 import {
@@ -1338,12 +1339,12 @@ describe('scheduled agents routes', () => {
     const setup = await app.inject({ method: 'POST', url: '/api/fleet/hygiene-audit/setup' });
     assert.equal(setup.statusCode, 200);
     assert.equal(setup.json().task.provider, 'codex');
-    assert.equal(setup.json().task.model, 'gpt-6.3-astra');
+    assert.equal(setup.json().task.model, null, 'left to the provider default at launch');
 
     const run = await app.inject({ method: 'POST', url: '/api/fleet/hygiene-audit/run-now' });
     assert.equal(run.statusCode, 200);
     assert.equal(launches[0].provider, 'codex');
-    assert.equal(launches[0].model, 'gpt-6.3-astra');
+    assert.equal(launches[0].model, '');
     await app.close();
   });
 
@@ -1522,7 +1523,7 @@ describe('scheduled agents routes', () => {
     const setup = await app.inject({ method: 'POST', url: '/api/fleet/dependency-watch/setup' });
     assert.equal(setup.statusCode, 200);
     assert.equal(setup.json().task.provider, 'codex');
-    assert.equal(setup.json().task.model, 'gpt-6.3-astra');
+    assert.equal(setup.json().task.model, null, 'left to the provider default at launch');
     await app.close();
   });
 
@@ -2513,10 +2514,10 @@ describe('architecture watch', () => {
     assert.deepEqual(launches, [
       ['codex', 'gpt-5.5'],
       ['claude', ''],
-      ['claude', 'claude-opus-5-6'],
+      ['claude', defaultModelForProvider('claude')],
       ['codex', 'gpt-5.5'],
     ], 'current config pair, Settings pair, disabled fallback, re-enabled back to the config pair');
-    assert.deepEqual(warnings, ['architectureWatch: provider codex is disabled; running on claude/claude-opus-5-6']);
+    assert.deepEqual(warnings, [`architectureWatch: provider codex is disabled; running on claude/${defaultModelForProvider('claude')}`]);
     await app.close();
   });
 

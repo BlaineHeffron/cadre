@@ -1,13 +1,13 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { exec } from '../../lib/exec.mjs';
-import { buildAgentProviderCatalog } from '../agent/provider-interface.mjs';
+import { buildAgentProviderCatalog, inferAgentProviderFromModel } from '../agent/provider-interface.mjs';
 import { listClaudeModels } from '../sessions/claude-models.mjs';
 import { listCodexModels } from '../sessions/codex-models.mjs';
 import { createAgentSession, enqueueAgentSessionCommand } from '../sessions/index.mjs';
 import { config } from '../../config.mjs';
 import { BROWSER_SESSION_COOKIE, createBrowserSessionCookieValue } from '../platform/auth.mjs';
-import { DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL, getPreferredModelForProvider } from '../sessions/provider-models.mjs';
+import { defaultModelForProvider } from '../sessions/models.mjs';
 import {
   getAgentProviderPreferencesSync,
 } from '../agent/provider-preferences.mjs';
@@ -49,32 +49,14 @@ let humanWorkQueueLoad = null;
 const COMPACT_INTERVAL_MS = 15 * 60_000; // Auto-compact every 15 minutes
 const WORK_QUEUE_PATH = resolve(DATA_DIR, 'work-queue.json');
 const LEGACY_WORK_QUEUE_PATH = resolve(LEGACY_DATA_DIR, 'work-queue.json');
-const DEFAULT_COMMAND_CENTER_MODEL = DEFAULT_CODEX_MODEL;
 const DEFAULT_COMMAND_CENTER_PROVIDER = 'codex';
 const DEFAULT_COMMAND_CENTER_THINKING_LEVEL = 'medium';
-
-const COMMAND_CENTER_PROVIDER_DEFAULTS = Object.freeze({
-  codex: DEFAULT_COMMAND_CENTER_MODEL,
-  claude: DEFAULT_CLAUDE_MODEL,
-});
 
 export function normalizeCommandCenterProvider(value = '') {
   const normalized = String(value || '').trim().toLowerCase();
   if (!normalized) return '';
   if (normalized === 'anthropic') return 'claude';
   return normalized === 'codex' || normalized === 'claude' ? normalized : '';
-}
-
-function inferCommandCenterProviderFromModel(model = '') {
-  const normalized = String(model || '').trim().toLowerCase();
-  if (!normalized) return '';
-  if (normalized.startsWith('claude')) return 'claude';
-  if (normalized.startsWith('gpt') || normalized.includes('codex')) return 'codex';
-  return '';
-}
-
-function defaultCommandCenterModelForProvider(provider = '') {
-  return COMMAND_CENTER_PROVIDER_DEFAULTS[provider] || '';
 }
 
 function isCommandCenterProviderEnabled(provider = '', preferences = getAgentProviderPreferencesSync()) {
@@ -86,7 +68,7 @@ export function getDefaultCommandCenterTarget(preferences = getAgentProviderPref
   if (isCommandCenterProviderEnabled('codex', preferences)) {
     return {
       provider: 'codex',
-      model: DEFAULT_COMMAND_CENTER_MODEL,
+      model: defaultModelForProvider('codex'),
       backendType: 'codex',
       runtime: 'codex',
       thinkingLevel: DEFAULT_COMMAND_CENTER_THINKING_LEVEL,
@@ -94,7 +76,7 @@ export function getDefaultCommandCenterTarget(preferences = getAgentProviderPref
   }
   return {
     provider: 'claude',
-    model: defaultCommandCenterModelForProvider('claude'),
+    model: defaultModelForProvider('claude'),
     backendType: 'claude',
     runtime: 'claude',
     thinkingLevel: '',
@@ -103,46 +85,22 @@ export function getDefaultCommandCenterTarget(preferences = getAgentProviderPref
 
 export function resolveCommandCenterTarget({ model, provider } = {}, preferences = getAgentProviderPreferencesSync()) {
   const requestedModel = String(model || '').trim();
-  const inferredProvider = inferCommandCenterProviderFromModel(requestedModel);
-  const requestedProvider = normalizeCommandCenterProvider(provider) || inferredProvider;
+  const inferredProvider = inferAgentProviderFromModel(requestedModel);
+  const requestedProvider = normalizeCommandCenterProvider(provider) || normalizeCommandCenterProvider(inferredProvider);
   const defaultTarget = getDefaultCommandCenterTarget(preferences);
   const resolvedProvider = isCommandCenterProviderEnabled(requestedProvider, preferences)
     ? requestedProvider
     : defaultTarget.provider;
-  const modelMatchesProvider = requestedModel && inferCommandCenterProviderFromModel(requestedModel) === resolvedProvider;
+  // An id the catalog does not know may still be a discovered one; the launch validates it.
+  const modelMatchesProvider = requestedModel && ['', resolvedProvider].includes(inferredProvider);
 
   return {
     provider: resolvedProvider,
-    model: modelMatchesProvider ? requestedModel : (defaultCommandCenterModelForProvider(resolvedProvider) || defaultTarget.model),
+    model: modelMatchesProvider ? requestedModel : defaultModelForProvider(resolvedProvider),
     backendType: resolvedProvider === 'codex' ? 'codex' : 'claude',
     runtime: resolvedProvider === 'codex' ? 'codex' : 'claude',
     thinkingLevel: resolvedProvider === 'codex' ? DEFAULT_COMMAND_CENTER_THINKING_LEVEL : '',
   };
-}
-
-async function resolveCommandCenterTargetDiscovered(
-  { model, provider } = {},
-  preferences = getAgentProviderPreferencesSync(),
-  getPreferredModel = getPreferredModelForProvider,
-) {
-  const resolved = resolveCommandCenterTarget({ model, provider }, preferences);
-  if (String(model || '').trim()) return resolved;
-
-  if (resolved.provider === 'codex') {
-    return {
-      ...resolved,
-      model: await getPreferredModel('codex').catch(() => resolved.model || DEFAULT_COMMAND_CENTER_MODEL),
-    };
-  }
-
-  if (resolved.provider === 'claude') {
-    return {
-      ...resolved,
-      model: await getPreferredModel('claude', { fast: false }).catch(() => resolved.model || DEFAULT_CLAUDE_MODEL),
-    };
-  }
-
-  return resolved;
 }
 
 export function buildCommandCenterModelCatalog({
@@ -678,18 +636,13 @@ async function launchManagedCommandCenterSession({
   createSession = createAgentSession,
   scheduleStartup = setTimeout,
   getPreferences = getAgentProviderPreferencesSync,
-  getPreferredModel = getPreferredModelForProvider,
 } = {}) {
   const supervisor = mode === 'fleet_supervisor';
   const existing = supervisor ? activeSupervisorSession : activeSession;
   if (existing) {
     return { alreadyRunning: true, ...existing };
   }
-  const resolvedTarget = await resolveCommandCenterTargetDiscovered(
-    { model, provider },
-    getPreferences(),
-    getPreferredModel,
-  );
+  const resolvedTarget = resolveCommandCenterTarget({ model, provider }, getPreferences());
   const result = await createSession(resolvedTarget.backendType, {
     workDir: resolvedTarget.backendType === 'codex' ? DATA_DIR : resolve('.'),
     model: resolvedTarget.model,
@@ -739,7 +692,7 @@ async function launchManagedCommandCenterSession({
 }
 
 export async function launchCommandCenterAI({
-  model = DEFAULT_COMMAND_CENTER_MODEL,
+  model,
   provider = DEFAULT_COMMAND_CENTER_PROVIDER,
   log,
   enqueueSessionCommand = enqueueAgentSessionCommand,
@@ -750,7 +703,7 @@ export async function launchCommandCenterAI({
 }
 
 export async function launchFleetSupervisorAI({
-  model = DEFAULT_COMMAND_CENTER_MODEL,
+  model,
   provider = DEFAULT_COMMAND_CENTER_PROVIDER,
   log,
   enqueueSessionCommand = enqueueAgentSessionCommand,

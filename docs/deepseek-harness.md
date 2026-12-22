@@ -62,8 +62,7 @@ failure returns 503 and never starts the attempt.
   `danger-full-access` only when explicitly intended.
 
 Enable the provider in Settings (`deepseekEnabled`) before spawning `deepseek`
-sessions. Models: `deepseek-v4-pro` (default), `deepseek-flash` and its
-legacy name `deepseek-v4-flash`.
+sessions. Its models and default are in the [model catalog](models.md).
 
 ## Termination
 

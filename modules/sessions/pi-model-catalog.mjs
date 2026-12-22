@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { exec } from '../../lib/exec.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
+import { catalogModels, defaultModelForProvider, isCatalogModel, offeredDefault } from './models.mjs';
 
 const DEFAULT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -10,62 +11,7 @@ const DEFAULT_CACHE_FILE = runtimeStatePath('pi_model_catalog_cache.json');
 const memoryCache = new Map();
 const inflightRequests = new Map();
 
-export const PI_PROVIDER_DEFINITIONS = Object.freeze({
-  xai: Object.freeze({ id: 'xai', label: 'xAI', defaultModel: 'grok-4.7' }),
-  google: Object.freeze({ id: 'google', label: 'Google', defaultModel: 'gemini-3.5-flash' }),
-  'opencode-go': Object.freeze({ id: 'opencode-go', label: 'OpenCode Go', defaultModel: 'glm-5.3' }),
-  openrouter: Object.freeze({ id: 'openrouter', label: 'OpenRouter', defaultModel: 'z-ai/glm-5.3-flash' }),
-});
-
-export const PI_FALLBACK_MODELS = Object.freeze({
-  xai: Object.freeze([
-    { id: 'grok-4.7', label: 'Grok 4.7' },
-    { id: 'grok-4.6', label: 'Grok 4.6' },
-    { id: 'grok-4.5', label: 'Grok 4.5' },
-    { id: 'grok-4.3', label: 'Grok 4.3' },
-    { id: 'grok-build-0.1', label: 'Grok Build 0.1' },
-  ]),
-  google: Object.freeze([{ id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' }]),
-  'opencode-go': Object.freeze([
-    { id: 'glm-5.3', label: 'GLM-5.3' },
-    { id: 'glm-5.3-flash', label: 'GLM-5.3-Flash' },
-    { id: 'glm-5.2', label: 'GLM-5.2' },
-    { id: 'glm-5.1', label: 'GLM-5.1' },
-    { id: 'kimi-k3.1-pro', label: 'Kimi K3.1 Pro' },
-    { id: 'kimi-k3', label: 'Kimi K3' },
-    { id: 'kimi-k2.7-code', label: 'Kimi K2.7 Code' },
-    { id: 'kimi-k2.6', label: 'Kimi K2.6' },
-    { id: 'minimax-m3.1-flash', label: 'MiniMax M3.1 Flash' },
-    { id: 'minimax-m3', label: 'MiniMax-M3' },
-    { id: 'minimax-m2.7', label: 'MiniMax-M2.7' },
-    { id: 'mimo-v2.6-pro', label: 'MiMo-V2.6-Pro' },
-    { id: 'mimo-v2.6-flash', label: 'MiMo-V2.6-Flash' },
-    { id: 'mimo-v2.5-pro', label: 'MiMo V2.5 Pro' },
-    { id: 'mimo-v2.5', label: 'MiMo V2.5' },
-    { id: 'qwen4-max', label: 'Qwen4 Max' },
-    { id: 'qwen3.8-max', label: 'Qwen3.8 Max' },
-    { id: 'qwen3.8-flash', label: 'Qwen3.8 Flash' },
-    { id: 'qwen3.7-max', label: 'Qwen3.7 Max' },
-    { id: 'qwen3.7-plus', label: 'Qwen3.7 Plus' },
-    { id: 'qwen3.6-plus', label: 'Qwen3.6 Plus' },
-    { id: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' },
-    { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' },
-    { id: 'deepseek-v4-flash', label: 'DeepSeek V4 Flash' },
-    { id: 'grok-4.7', label: 'Grok 4.7' },
-    { id: 'grok-4.5', label: 'Grok 4.5' },
-    { id: 'gpt-6-luna', label: 'GPT-6 Luna' },
-    { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna' },
-    { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
-    { id: 'gemini-4-argon', label: 'Gemini 4 Argon' },
-    { id: 'hy4', label: 'HY4' },
-    { id: 'hy3', label: 'HY3' },
-    { id: 'iceman-contributor-free', label: 'Iceman Contributor Free' },
-  ]),
-  openrouter: Object.freeze([
-    { id: 'z-ai/glm-5.3-flash', label: 'Z.ai GLM 5.3 Flash' },
-    { id: 'google/gemini-4-carbon', label: 'Gemini 4 Carbon' },
-  ]),
-});
+export const PI_PROVIDERS = Object.freeze({ xai: 'xAI', google: 'Google', 'opencode-go': 'OpenCode Go', openrouter: 'OpenRouter' });
 
 export async function listPiModels(options = {}) {
   const settings = resolveOptions(options);
@@ -133,8 +79,8 @@ export async function assertPiProviderModel(provider, model = '', options = {}) 
   const normalizedModel = normalizeText(model);
   const providerModels = catalog.models[normalizedProvider] || [];
   if (providerModels.length === 0) {
-    const candidate = normalizedModel || PI_PROVIDER_DEFINITIONS[normalizedProvider]?.defaultModel;
-    if (isKnownPiProviderModel(normalizedProvider, candidate) && catalog.errorCode !== 'pi_binary_missing') {
+    const candidate = normalizedModel || defaultModelForProvider(normalizedProvider);
+    if (isCatalogModel(normalizedProvider, candidate) && catalog.errorCode !== 'pi_binary_missing') {
       console.warn(JSON.stringify({
         event: 'pi_model_catalog_fallback',
         provider: normalizedProvider,
@@ -142,14 +88,13 @@ export async function assertPiProviderModel(provider, model = '', options = {}) 
       }));
       return candidate;
     }
-    throw unsupportedModelError(normalizedProvider, candidate, PI_FALLBACK_MODELS[normalizedProvider] || []);
+    throw unsupportedModelError(normalizedProvider, candidate, catalogModels(normalizedProvider));
   }
   if (!normalizedModel) {
     if (options.allowEmpty === false) {
       throw unsupportedModelError(normalizedProvider, normalizedModel, providerModels);
     }
-    return catalog.providers.find((entry) => entry.id === normalizedProvider)?.defaultModel
-      || PI_PROVIDER_DEFINITIONS[normalizedProvider].defaultModel;
+    return catalog.providers.find((entry) => entry.id === normalizedProvider).defaultModel;
   }
 
   if (!providerModels.some((entry) => entry.id === normalizedModel)) {
@@ -183,14 +128,7 @@ export function normalizePiProvider(value = '') {
   const normalized = normalizeText(value).toLowerCase();
   if (normalized === 'gemini') return 'google';
   if (normalized === 'opencode') return 'opencode-go';
-  return Object.hasOwn(PI_PROVIDER_DEFINITIONS, normalized) ? normalized : '';
-}
-
-export function isKnownPiProviderModel(provider, model = '') {
-  const normalizedProvider = normalizePiProvider(provider);
-  const normalizedModel = normalizeText(model);
-  if (!normalizedProvider || !normalizedModel) return false;
-  return (PI_FALLBACK_MODELS[normalizedProvider] || []).some((entry) => entry.id === normalizedModel);
+  return Object.hasOwn(PI_PROVIDERS, normalized) ? normalized : '';
 }
 
 function resolveOptions(options) {
@@ -245,15 +183,9 @@ function buildCatalog({ fetchedAt, source, models, stale = false, errorCode = ''
     normalizedModels[provider] = sortModels(Array.isArray(models?.[provider]) ? models[provider] : []);
   }
 
-  const providers = Object.values(PI_PROVIDER_DEFINITIONS)
-    .filter((definition) => normalizedModels[definition.id].length > 0)
-    .map((definition) => ({
-      id: definition.id,
-      label: definition.label,
-      defaultModel: normalizedModels[definition.id].some((entry) => entry.id === definition.defaultModel)
-        ? definition.defaultModel
-        : normalizedModels[definition.id][0].id,
-    }));
+  const providers = Object.entries(PI_PROVIDERS)
+    .filter(([id]) => normalizedModels[id].length > 0)
+    .map(([id, label]) => ({ id, label }));
 
   return { fetchedAt, source, stale, errorCode, error, providers, models: normalizedModels };
 }
@@ -263,13 +195,12 @@ function fallbackCatalog(fetchedAt, failure = {}) {
     fetchedAt,
     source: 'fallback',
     ...failure,
-    models: Object.fromEntries(Object.entries(PI_FALLBACK_MODELS)
-      .map(([provider, models]) => [provider, models.map((entry) => ({ ...entry }))])),
+    models: Object.fromEntries(Object.keys(PI_PROVIDERS).map((provider) => [provider, catalogModels(provider)])),
   });
 }
 
 function emptyModelMap() {
-  return Object.fromEntries(Object.keys(PI_PROVIDER_DEFINITIONS).map((provider) => [provider, []]));
+  return Object.fromEntries(Object.keys(PI_PROVIDERS).map((provider) => [provider, []]));
 }
 
 function countModels(models = {}) {
@@ -314,10 +245,11 @@ async function writeCache(settings, catalog) {
   }
 }
 
+// The default is picked here, not cached with the discovery, so a Settings change applies at once.
 function cloneCatalog(catalog) {
   return {
     ...catalog,
-    providers: catalog.providers.map((entry) => ({ ...entry })),
+    providers: catalog.providers.map((entry) => ({ ...entry, defaultModel: offeredDefault(entry.id, catalog.models[entry.id]) })),
     models: Object.fromEntries(Object.entries(catalog.models)
       .map(([provider, models]) => [provider, models.map((entry) => ({ ...entry }))])),
   };
@@ -395,7 +327,7 @@ function unsupportedModelError(provider, model, models) {
   const allowed = models.map((entry) => entry.id).join(', ');
   return piCatalogError(
     'pi_model_unsupported',
-    `Unsupported ${PI_PROVIDER_DEFINITIONS[provider].label} model "${model}". Allowed models: ${allowed}`,
+    `Unsupported ${PI_PROVIDERS[provider]} model "${model}". Allowed models: ${allowed}`,
     400,
   );
 }

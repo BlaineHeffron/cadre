@@ -1,8 +1,8 @@
-import { DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL } from '../sessions/provider-models.mjs';
-import { assertValidClaudeModel, isKnownClaudeModel, normalizeClaudeModel } from '../sessions/claude-models.mjs';
-import { assertValidCodexModel, isKnownCodexModel } from '../sessions/codex-models.mjs';
-import { AGY_DEFAULT_MODEL, assertAgyModel, findAgyBinarySync, isKnownAgyModel } from '../sessions/agy-models.mjs';
-import { assertPiProviderModel, isKnownPiProviderModel, PI_PROVIDER_DEFINITIONS } from '../sessions/pi-model-catalog.mjs';
+import { assertValidClaudeModel, normalizeClaudeModel } from '../sessions/claude-models.mjs';
+import { assertValidCodexModel } from '../sessions/codex-models.mjs';
+import { assertAgyModel, findAgyBinarySync } from '../sessions/agy-models.mjs';
+import { assertPiProviderModel, PI_PROVIDERS } from '../sessions/pi-model-catalog.mjs';
+import { catalogModels, defaultModelForProvider, isCatalogModel, providerForModel } from '../sessions/models.mjs';
 import { createBaseCapabilities } from './agent-transport.mjs';
 import { codexAppServerCapabilities } from './codex-app-server-transport.mjs';
 import {
@@ -82,12 +82,13 @@ const PROVIDER_DEFINITIONS = Object.freeze({
     backendType: 'codex',
     runtime: 'codex',
     backendProvider: 'codex',
-    defaultModel: DEFAULT_CODEX_MODEL,
+    get defaultModel() { return defaultModelForProvider('codex'); },
     get transportCapabilities() { return tmuxTransportCapabilities(); },
   }),
   'codex-app-server': Object.freeze({
     id: 'codex-app-server', label: 'Codex App Server', backendType: 'codex-app-server',
-    runtime: 'codex', backendProvider: 'codex-app-server', defaultModel: DEFAULT_CODEX_MODEL,
+    runtime: 'codex', backendProvider: 'codex-app-server',
+    get defaultModel() { return defaultModelForProvider('codex'); },
     supportsInteractiveSessions: false, supportsCollaboration: false, supportsOneOffTasks: false, oneOffExecutionMode: 'unsupported', experimental: true,
     get transportCapabilities() { return codexAppServerCapabilities(); },
   }),
@@ -97,7 +98,7 @@ const PROVIDER_DEFINITIONS = Object.freeze({
     backendType: 'claude',
     runtime: 'claude',
     backendProvider: 'claude',
-    defaultModel: DEFAULT_CLAUDE_MODEL,
+    get defaultModel() { return defaultModelForProvider('claude'); },
     get transportCapabilities() { return tmuxTransportCapabilities(); },
   }),
   deepseek: Object.freeze({
@@ -106,50 +107,22 @@ const PROVIDER_DEFINITIONS = Object.freeze({
     backendType: 'deepseek',
     runtime: 'deepseek',
     backendProvider: 'deepseek',
-    defaultModel: 'deepseek-v4-pro',
-    models: Object.freeze(['deepseek-v4-pro', 'deepseek-flash', 'deepseek-v4-flash']),
+    get defaultModel() { return defaultModelForProvider('deepseek'); },
     supportsInteractiveSessions: true,
     supportsOneOffTasks: false,
     oneOffExecutionMode: 'unsupported',
     experimental: true,
     get transportCapabilities() { return deepSeekTransportCapabilities(); },
   }),
-  xai: Object.freeze({
-    id: 'xai',
-    label: PI_PROVIDER_DEFINITIONS.xai.label,
+  ...Object.fromEntries(Object.entries(PI_PROVIDERS).map(([id, label]) => [id, Object.freeze({
+    id,
+    label,
     backendType: 'pi',
     runtime: 'pi',
-    backendProvider: 'xai',
-    defaultModel: PI_PROVIDER_DEFINITIONS.xai.defaultModel,
+    backendProvider: id,
+    get defaultModel() { return defaultModelForProvider(id); },
     get transportCapabilities() { return tmuxTransportCapabilities(); },
-  }),
-  google: Object.freeze({
-    id: 'google',
-    label: PI_PROVIDER_DEFINITIONS.google.label,
-    backendType: 'pi',
-    runtime: 'pi',
-    backendProvider: 'google',
-    defaultModel: PI_PROVIDER_DEFINITIONS.google.defaultModel,
-    get transportCapabilities() { return tmuxTransportCapabilities(); },
-  }),
-  'opencode-go': Object.freeze({
-    id: 'opencode-go',
-    label: PI_PROVIDER_DEFINITIONS['opencode-go'].label,
-    backendType: 'pi',
-    runtime: 'pi',
-    backendProvider: 'opencode-go',
-    defaultModel: PI_PROVIDER_DEFINITIONS['opencode-go'].defaultModel,
-    get transportCapabilities() { return tmuxTransportCapabilities(); },
-  }),
-  openrouter: Object.freeze({
-    id: 'openrouter',
-    label: PI_PROVIDER_DEFINITIONS.openrouter.label,
-    backendType: 'pi',
-    runtime: 'pi',
-    backendProvider: 'openrouter',
-    defaultModel: PI_PROVIDER_DEFINITIONS.openrouter.defaultModel,
-    get transportCapabilities() { return tmuxTransportCapabilities(); },
-  }),
+  })])),
   // Google's own interactive CLI; Cadre's dueno MCP comes from a private workspace (agyMcpWorkspacePath).
   agy: Object.freeze({
     id: 'agy',
@@ -157,7 +130,7 @@ const PROVIDER_DEFINITIONS = Object.freeze({
     backendType: 'agy',
     runtime: 'agy',
     backendProvider: 'agy',
-    defaultModel: AGY_DEFAULT_MODEL,
+    get defaultModel() { return defaultModelForProvider('agy'); },
     get transportCapabilities() { return tmuxTransportCapabilities(); },
   }),
 });
@@ -173,32 +146,9 @@ export function normalizeAgentProvider(value = '') {
   return normalized;
 }
 
+/** The provider whose catalog lists the model; '' for an id the catalog does not know. */
 export function inferAgentProviderFromModel(model = '') {
-  const normalized = String(model || '').trim().toLowerCase();
-  if (!normalized) return '';
-  const normalizedClaudeModel = normalizeClaudeModel(normalized).toLowerCase();
-  if (normalizedClaudeModel.startsWith('claude')) return 'claude';
-  if (
-    normalized.startsWith('gpt')
-    || normalized.startsWith('o')
-    || normalized.includes('codex')
-  ) return 'codex';
-  if (normalized.startsWith('grok')) return 'xai';
-  // Gemini 4 and Helium are served through Google's Antigravity CLI.
-  if (/^gemini-(4|helium)/.test(normalized)) return 'agy';
-  if (normalized.startsWith('gemini')) return 'google';
-  // DSH owns model selection in its profile configuration. DeepSeek model IDs
-  // exposed by Pi remain OpenCode Go models rather than implying this harness.
-  if (
-    normalized.startsWith('glm-')
-    || normalized.startsWith('kimi-')
-    || normalized.startsWith('deepseek-')
-    || normalized.startsWith('minimax-')
-    || normalized.startsWith('mimo-')
-    || normalized.startsWith('qwen')
-    || normalized === 'hy3'
-  ) return 'opencode-go';
-  return '';
+  return providerForModel(normalizeClaudeModel(model));
 }
 
 export function getAgentProviderDefinition(provider) {
@@ -257,6 +207,8 @@ export function resolveAgentProviderSelection({
   };
 }
 
+const modelCatalogKey = (provider) => (provider === 'codex-app-server' ? 'codex' : provider);
+
 export function isModelCompatibleWithProvider(provider, model = '') {
   const definition = getAgentProviderDefinition(provider);
   if (!definition) return false;
@@ -264,17 +216,13 @@ export function isModelCompatibleWithProvider(provider, model = '') {
   if (!rawModel) return true;
   const normalizedModel = definition.id === 'claude' ? normalizeClaudeModel(rawModel) : rawModel;
 
-  if (['codex', 'codex-app-server'].includes(definition.backendType)) return isKnownCodexModel(normalizedModel);
-  if (definition.backendType === 'claude') return isKnownClaudeModel(normalizedModel);
-  if (definition.backendType === 'deepseek') return definition.models.includes(normalizedModel);
-  if (definition.backendType === 'agy') return isKnownAgyModel(normalizedModel);
-  return isKnownPiProviderModel(definition.id, normalizedModel);
+  return isCatalogModel(modelCatalogKey(definition.id), normalizedModel);
 }
 
 /**
  * Resolve a configured provider/model pair so the two cannot desync.
- * An unset model uses the resolved provider's defaultModel. An explicit
- * incompatible pair logs loudly and falls back to that default.
+ * An unset model stays empty: the launch uses the provider's default at that time.
+ * An explicit incompatible pair logs loudly and falls back to that default.
  */
 export function resolveCompatibleProviderModelPair({
   provider = '',
@@ -298,7 +246,7 @@ export function resolveCompatibleProviderModelPair({
     fallbackProvider,
   });
   if (!rawModel) {
-    return { provider: selection.provider, model: selection.defaultModel || '' };
+    return { provider: selection.provider, model: '' };
   }
 
   const resolved = resolveAgentProviderSelection({
@@ -310,11 +258,10 @@ export function resolveCompatibleProviderModelPair({
     return { provider: resolved.provider, model: resolved.model };
   }
 
-  const fallbackModel = selection.defaultModel || '';
   logger.error(
-    `${label}: incompatible provider/model pair ${resolved.provider}/${resolved.model}; falling back to ${resolved.provider}/${fallbackModel}`,
+    `${label}: incompatible provider/model pair ${resolved.provider}/${resolved.model}; falling back to ${resolved.provider}/${resolved.defaultModel}`,
   );
-  return { provider: resolved.provider, model: fallbackModel };
+  return { provider: resolved.provider, model: '' };
 }
 
 export async function assertAgentProviderModelPair(provider, model = '', options = {}) {
@@ -324,8 +271,8 @@ export async function assertAgentProviderModelPair(provider, model = '', options
   } else if (selection.backendType === 'claude') {
     await assertValidClaudeModel(selection.model, options);
   } else if (selection.backendType === 'deepseek') {
-    if (!selection.model || !selection.models.includes(selection.model)) {
-      const error = new Error(`Unsupported DeepSeek Harness model "${selection.model}". Allowed models: ${selection.models.join(', ')}`);
+    if (!isCatalogModel('deepseek', selection.model)) {
+      const error = new Error(`Unsupported DeepSeek Harness model "${selection.model}". Allowed models: ${catalogModels('deepseek').map((entry) => entry.id).join(', ')}`);
       error.statusCode = 400;
       throw error;
     }

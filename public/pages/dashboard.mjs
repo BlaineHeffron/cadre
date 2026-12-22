@@ -8,7 +8,6 @@ import { ErrorState, LoadingState } from '../components/page-state.mjs';
 import { addToast } from '../app/state.mjs';
 
 const DEFAULT_PROVIDER = 'codex';
-const DEFAULT_MODEL = 'gpt-6.3-astra';
 
 const REPORT_TASK_LABELS = {
   sched_bhc_daily_ceo_brief: 'Daily CEO Brief',
@@ -287,7 +286,6 @@ export function DashboardPage() {
     try {
       const result = await api.post('/command-center/supervisor/launch', {
         provider: DEFAULT_PROVIDER,
-        model: DEFAULT_MODEL,
       });
       ccStatus.value = { ...(ccStatus.value || {}), supervisor: { active: true, session: result } };
       addToast(result.alreadyRunning ? 'Fleet Supervisor already running' : 'Fleet Supervisor launched', 'success');

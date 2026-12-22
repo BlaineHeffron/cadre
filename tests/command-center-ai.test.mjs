@@ -20,6 +20,7 @@ import {
   serializeWorkQueue,
 } from '../modules/integrations/command-center-ai.mjs';
 import { runtimeStatePath } from '../modules/ops/runtime-state.mjs';
+import { defaultModelForProvider } from '../modules/sessions/models.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -42,7 +43,7 @@ describe('command center AI', () => {
     assert.equal(normalizeCommandCenterProvider('codex'), 'codex');
   });
 
-  it('defaults to flagship Codex GPT-6.3 Astra medium when codex is enabled', () => {
+  it('defaults to the Codex default model on medium when codex is enabled', () => {
     const result = getDefaultCommandCenterTarget({
       codexEnabled: true,
       claudeEnabled: false,
@@ -50,7 +51,7 @@ describe('command center AI', () => {
 
     assert.deepEqual(result, {
       provider: 'codex',
-      model: 'gpt-6.3-astra',
+      model: defaultModelForProvider('codex'),
       backendType: 'codex',
       runtime: 'codex',
       thinkingLevel: 'medium',
@@ -65,7 +66,7 @@ describe('command center AI', () => {
 
     assert.deepEqual(result, {
       provider: 'codex',
-      model: 'gpt-6.3-astra',
+      model: defaultModelForProvider('codex'),
       backendType: 'codex',
       runtime: 'codex',
       thinkingLevel: 'medium',
@@ -96,7 +97,7 @@ describe('command center AI', () => {
 
     assert.deepEqual(result, {
       defaultProvider: 'codex',
-      defaultModel: 'gpt-6.3-astra',
+      defaultModel: defaultModelForProvider('codex'),
       providers: [{ id: 'codex', label: 'Codex' }],
       available: [{ id: 'gpt-5.4', label: 'GPT-5.4', provider: 'codex' }],
     });
@@ -166,7 +167,6 @@ describe('command center AI', () => {
 
   it('launches command-center and supervisor sessions through isolated dependencies', async () => {
     const creations = [];
-    const discoveries = [];
     const scheduled = [];
     const enqueued = [];
     const createSession = async (backendType, options) => {
@@ -189,28 +189,23 @@ describe('command center AI', () => {
       createSession,
       scheduleStartup,
       getPreferences: () => ({ codexEnabled: true, claudeEnabled: false }),
-      getPreferredModel: async (...args) => {
-        discoveries.push(args);
-        return 'gpt-5.4';
-      },
     });
 
     assert.deepEqual(command, {
       id: 'codex-command',
       sessionName: 'codex-command-session',
-      model: 'gpt-5.4',
+      model: defaultModelForProvider('codex'),
       provider: 'codex',
       backendType: 'codex',
       runtime: 'codex',
       thinkingLevel: 'medium',
       startedAt: command.startedAt,
     });
-    assert.deepEqual(discoveries, [['codex']]);
     assert.deepEqual(creations[0], {
       backendType: 'codex',
       options: {
         workDir: runtimeStatePath('command_center'),
-        model: 'gpt-5.4',
+        model: defaultModelForProvider('codex'),
         provider: 'codex',
         thinkingLevel: 'medium',
         source: 'command-center-ai',
@@ -239,22 +234,17 @@ describe('command center AI', () => {
       createSession,
       scheduleStartup,
       getPreferences: () => ({ codexEnabled: false, claudeEnabled: true }),
-      getPreferredModel: async (...args) => {
-        discoveries.push(args);
-        throw new Error('model catalog unavailable');
-      },
     });
 
-    assert.equal(supervisor.model, 'claude-opus-5-6');
+    assert.equal(supervisor.model, defaultModelForProvider('claude'));
     assert.equal(supervisor.provider, 'claude');
     assert.equal(supervisor.backendType, 'claude');
     assert.equal(supervisor.thinkingLevel, '');
-    assert.deepEqual(discoveries[1], ['claude', { fast: false }]);
     assert.deepEqual(creations[1], {
       backendType: 'claude',
       options: {
         workDir: process.cwd(),
-        model: 'claude-opus-5-6',
+        model: defaultModelForProvider('claude'),
         provider: 'claude',
         thinkingLevel: '',
         source: 'fleet-supervisor-ai',

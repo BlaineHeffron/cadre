@@ -27,7 +27,7 @@ test('session grading card saves grader settings, toggles the improver and summa
   const calls = [];
   let prefs = {
     claudeEnabled: true, codexEnabled: true, piEnabled: true, headroomEnabled: true, availableSpawnTypes: ['claude', 'codex'],
-    graderSampleRate: null, graderModel: null, graderModels: ['claude-sonnet-5-5', 'claude-haiku-5-5'],
+    graderSampleRate: null, graderModel: null, modelChoices: { claude: [{ id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' }, { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' }] },
     graderDefaults: { sampleRate: 0.25, model: 'claude-sonnet-5-5' },
   };
   let improver = null;

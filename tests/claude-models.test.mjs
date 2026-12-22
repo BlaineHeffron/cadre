@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertValidClaudeModel, getPreferredClaudeModel, isValidClaudeModel, listClaudeModels, normalizeClaudeModel } from '../modules/sessions/claude-models.mjs';
+import { assertValidClaudeModel, isValidClaudeModel, listClaudeModels, normalizeClaudeModel } from '../modules/sessions/claude-models.mjs';
+import { catalogModels } from '../modules/sessions/models.mjs';
+
+const offered = catalogModels('claude').map((entry) => entry.id).sort();
 
 describe('Claude model validation', () => {
   it('exposes the supported Claude fallback list when the API is unavailable', async () => {
@@ -16,23 +19,9 @@ describe('Claude model validation', () => {
         forceRefresh: true,
         env: {},
       })).map((entry) => entry.id);
-      assert.deepEqual(ids, [
-        'claude-fable-5-2',
-        'claude-haiku-4-5',
-        'claude-haiku-5-5',
-        'claude-opus-4-8',
-        'claude-opus-5',
-        'claude-opus-5-5',
-        'claude-opus-5-6',
-        'claude-sonnet-4-6',
-        'claude-sonnet-5-5',
-        'claude-sonnet-5-6',
-      ]);
+      assert.deepEqual(ids, offered);
       assert.equal(normalizeClaudeModel(' claude-opus-5 '), 'claude-opus-5');
-      assert.equal(await isValidClaudeModel('claude-opus-5', { apiKey: '', cacheFile, forceRefresh: true, env: {} }), true);
-      assert.equal(await isValidClaudeModel('claude-opus-5-5', { apiKey: '', cacheFile, forceRefresh: true, env: {} }), true);
-      assert.equal(await isValidClaudeModel('claude-opus-4-8', { apiKey: '', cacheFile, forceRefresh: true, env: {} }), true);
-      assert.equal(await isValidClaudeModel('claude-fable-5-2', { apiKey: '', cacheFile, forceRefresh: true, env: {} }), true);
+      for (const id of offered) assert.equal(await isValidClaudeModel(id, { apiKey: '', cacheFile, forceRefresh: true, env: {} }), true, id);
       assert.equal(await isValidClaudeModel('fable', { apiKey: '', cacheFile, forceRefresh: true, env: {} }), false);
       assert.equal(await isValidClaudeModel('claude-opus-4-6', { apiKey: '', cacheFile, forceRefresh: true, env: {} }), false);
       assert.equal(await isValidClaudeModel('claude-2', { apiKey: '', cacheFile, forceRefresh: true, env: {} }), false);
@@ -81,36 +70,6 @@ describe('Claude model validation', () => {
     }
   });
 
-  it('prefers opus for default and sonnet for fast discovered model selection', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'dueno-claude-models-'));
-    const cacheFile = join(dir, 'model-cache.json');
-    try {
-      const opts = {
-        forceRefresh: true,
-        cacheFile,
-        apiKey: 'test-key',
-        fetchImpl: async () => ({
-          ok: true,
-          async json() {
-            return {
-              data: [
-                { id: 'claude-sonnet-4-6' },
-                { id: 'claude-haiku-4-5' },
-                { id: 'claude-opus-4-8' },
-                { id: 'claude-opus-5' },
-              ],
-              has_more: false,
-            };
-          },
-        }),
-      };
-      assert.equal(await getPreferredClaudeModel(opts), 'claude-opus-5-6');
-      assert.equal(await getPreferredClaudeModel({ ...opts, fast: true }), 'claude-sonnet-4-6');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it('rejects removed Claude models returned by the API', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dueno-claude-models-'));
     const cacheFile = join(dir, 'model-cache.json');
@@ -135,18 +94,7 @@ describe('Claude model validation', () => {
       };
 
       const ids = (await listClaudeModels(options)).map((entry) => entry.id);
-      assert.deepEqual(ids, [
-        'claude-fable-5-2',
-        'claude-haiku-4-5',
-        'claude-haiku-5-5',
-        'claude-opus-4-8',
-        'claude-opus-5',
-        'claude-opus-5-5',
-        'claude-opus-5-6',
-        'claude-sonnet-4-6',
-        'claude-sonnet-5-5',
-        'claude-sonnet-5-6',
-      ]);
+      assert.deepEqual(ids, offered);
       assert.equal(await isValidClaudeModel('claude-opus-4-6', options), false);
       assert.equal(await isValidClaudeModel('claude-sonnet-4-7', options), false);
     } finally {

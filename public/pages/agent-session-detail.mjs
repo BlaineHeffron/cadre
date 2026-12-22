@@ -410,7 +410,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     // Claude and Codex sessions report their runtime's provider (anthropic, openai); a pi session's is its agent provider.
     const provider = descriptor.kind === 'pi' ? state.value.sessionInfo.provider || 'pi' : descriptor.kind;
     const model = state.value.sessionInfo.model || '';
-    dispatch({ type: 'handoff_opened', handoff: { provider, model, thinkingLevel: defaultThinkingLevelFor(provider, model) } });
+    dispatch({ type: 'handoff_opened', handoff: { provider, model, thinkingLevel: defaultThinkingLevelFor(provider, model, state.value.modelCatalog) } });
     if (!state.value.modelCatalogLoading && !state.value.modelCatalog.providers.length) loadModelCatalog(modelCatalogSink, modelCatalogLoadingSink);
   }
 
