@@ -53,6 +53,8 @@ describe('Files module', () => {
     assert.deepEqual((await search('cadre/tests')).folders, ['cadre/tests']);
     assert.deepEqual((await search('cad unit')).folders, ['cadre/tests/unit']);
     assert.deepEqual((await search(' ')).folders, []);
+    process.env.FILE_BROWSER_ROOT = join(root, 'missing');
+    assert.equal((await app.inject({ url: '/api/files/folders?q=cadre' })).statusCode, 404);
   });
 
   it('uploads a file into the selected directory', async () => {

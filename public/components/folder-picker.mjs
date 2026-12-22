@@ -10,7 +10,7 @@ export function FolderPicker({ onSelect, onCancel }) {
   const loading = useMemo(() => signal(false), []);
   const error = useMemo(() => signal(''), []);
   const query = useMemo(() => signal(''), []);
-  const matches = useMemo(() => signal(null), []); // null until the current query has results
+  const matches = useMemo(() => signal(null), []); // { term, folders } of the last finished search
   const searchInput = useRef(null);
 
   async function browse(relPath) {
@@ -43,13 +43,18 @@ export function FolderPicker({ onSelect, onCancel }) {
         const data = await api.get(`/files/folders?q=${encodeURIComponent(term)}`);
         if (!active) return;
         root.value = data.root;
-        matches.value = data.folders;
+        error.value = '';
+        matches.value = { term, folders: data.folders };
       } catch (e) {
         if (active) error.value = e.message;
       }
     }, 120);
     return () => { active = false; clearTimeout(timer); };
   }, [term]);
+
+  // Input can be ahead of the last render and effect, so only results for the text as typed count.
+  const currentMatches = () => (matches.value?.term === query.value.trim() ? matches.value.folders : null);
+  const folders = currentMatches();
 
   function openDir(name) {
     const next = currentPath.value ? `${currentPath.value}/${name}` : name;
@@ -93,7 +98,8 @@ export function FolderPicker({ onSelect, onCancel }) {
           onKeyDown=${e => {
             if (e.key !== 'Enter') return;
             e.preventDefault(); // never submit the form around the picker
-            if (matches.value?.length) selectPath(matches.value[0]);
+            const first = currentMatches()?.[0];
+            if (first) selectPath(first);
           }} />
       </div>
 
@@ -134,11 +140,11 @@ export function FolderPicker({ onSelect, onCancel }) {
           </button>
         ` : null}
 
-        ${!error.value && (term ? !matches.value : loading.value) ? html`
+        ${!error.value && (term ? !folders : loading.value) ? html`
           <div style="padding:16px 12px; text-align:center; color:var(--text-muted); font-size:var(--fs-xs)">Loading...</div>
         ` : error.value ? html`
           <div style="padding:16px 12px; text-align:center; color:var(--danger); font-size:var(--fs-xs)">${error.value}</div>
-        ` : term ? (matches.value.length ? matches.value.map((path) => html`
+        ` : term ? (folders.length ? folders.map((path) => html`
           <button
             key=${path}
             class="btn"

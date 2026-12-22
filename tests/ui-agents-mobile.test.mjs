@@ -31,7 +31,7 @@ test('phone Agents page leads with sessions, keeps bulk actions folded until use
   app.get('/api/claude/sessions', () => ({ sessions }));
   // The built-in default profile selects no servers, so nothing has been removed and Advanced stays shut.
   const any = ['claude', 'codex', 'pi'];
-  app.get('/api/agents/mcp-servers', () => ({ defaultProfileId: 'default', profiles: [{ id: 'default', serverIds: [] }, { id: 'cadre', serverIds: ['dueno'] }, { id: 'dueno-full', serverIds: ['dueno'] }], servers: [{ id: 'dueno', providers: any, runtimes: any, availability: { state: 'configured' } }] }));
+  app.get('/api/agents/mcp-servers', () => ({ defaultProfileId: 'default', profiles: [{ id: 'default', serverIds: [] }, { id: 'cadre', serverIds: ['dueno'] }, { id: 'dueno', serverIds: ['dueno'] }, { id: 'dueno-full', serverIds: ['dueno'] }], servers: [{ id: 'dueno', providers: any, runtimes: any, availability: { state: 'configured' } }] }));
   app.get('/api/agents/skills', () => ({ skills: [{ id: 'review', name: 'Review' }] }));
   app.get('/api/files/browse', () => ({ root: '/home/me', path: '', items: [{ name: 'repo', type: 'dir' }] }));
   app.get('/api/files/folders', (req) => ({ root: '/home/me', folders: ['repo', 'work/repo-two'].filter((path) => path.includes(req.query.q)) }));
@@ -161,6 +161,26 @@ test('phone Agents page leads with sessions, keeps bulk actions folded until use
   await page.locator('.mcp-selector-control select').selectOption('cadre');
   await page.getByRole('checkbox', { name: /dueno/ }).uncheck();
   assert.match(await page.getByRole('alert').innerText(), /Cadre MCP \(dueno\) removed/);
+  // Coordinator's profile switch drops a dueno override in both directions.
+  await mcpProfile.selectOption('dueno');
+  await page.getByRole('checkbox', { name: /dueno/ }).uncheck();
+  await page.getByRole('alert').waitFor();
+  await coordinator.check();
+  await profileIs('dueno-full');
+  await page.getByRole('alert').waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('checkbox', { name: /dueno/ }).isChecked(), true);
+  await page.getByRole('checkbox', { name: /dueno/ }).uncheck();
+  await page.getByRole('alert').waitFor();
+  await coordinator.uncheck();
+  await profileIs('default');
+  // A refused create keeps the form open.
+  await page.route('**/api/agents/sessions', (route) => route.fulfill({ status: 500, json: { error: 'refused' } }));
+  const [create] = await Promise.all([
+    page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/agents/sessions')),
+    page.getByRole('button', { name: 'Create session', exact: true }).click(),
+  ]);
+  const { mcpProfile: sentProfile, mcpServers } = create.postDataJSON();
+  assert.deepEqual({ sentProfile, mcpServers }, { sentProfile: 'default', mcpServers: { add: [], remove: [] } });
   // The form is a named modal dialog over a dimmed page. Escape and a backdrop click close an empty
   // form, never a typed draft, and focus returns to the button that opened it.
   const dialog = page.getByRole('dialog', { name: 'New Agent Session' });
@@ -198,6 +218,16 @@ test('phone Agents page leads with sessions, keeps bulk actions folded until use
   await page.getByRole('button', { name: 'work/repo-two', exact: true }).waitFor();
   assert.equal(await page.locator('.new-agent-folder-picker').getByRole('button', { name: 'repo', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Use Current' }).count(), 0, 'a search hides the browsed folder controls');
+  // Enter in the same tick as new text must not pick the previous query's match.
+  await folderSearch.evaluate((el) => {
+    el.value = 'repo';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  });
+  await page.locator('.new-agent-folder-picker').getByRole('button', { name: 'repo', exact: true }).waitFor();
+  await folderSearch.fill('two');
+  await page.locator('.new-agent-folder-picker').getByRole('button', { name: 'repo', exact: true }).waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'work/repo-two', exact: true }).waitFor();
   await page.keyboard.press('Enter');
   assert.equal(await page.locator('#agents-workdir-input').inputValue(), '/home/me/work/repo-two');
   assert.equal(await page.locator('.new-agent-folder-picker').count(), 0);

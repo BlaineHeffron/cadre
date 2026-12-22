@@ -154,7 +154,7 @@ async function searchFolders(root, query) {
         .map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
       for (const name of names) {
         const path = join(parent, name);
-        next.push(path);
+        if (depth < FOLDER_SEARCH_DEPTH - 1) next.push(path);
         if (!name.toLowerCase().includes(terms.at(-1)) || !terms.every((term) => path.toLowerCase().includes(term))) continue;
         matches.push(path);
         if (matches.length === FOLDER_SEARCH_LIMIT) return matches;
@@ -166,9 +166,14 @@ async function searchFolders(root, query) {
 }
 
 export async function filesPlugin(app) {
-  app.get('/api/files/folders', async (req) => {
-    const root = realpathSync(getAllowedRoot());
-    return { root, folders: await searchFolders(root, req.query.q) };
+  app.get('/api/files/folders', async (req, reply) => {
+    try {
+      const root = realpathSync(getAllowedRoot());
+      return { root, folders: await searchFolders(root, req.query.q) };
+    } catch (err) {
+      if (err.code === 'ENOENT') return reply.code(404).send({ error: 'Directory not found' });
+      return reply.code(400).send({ error: err.message });
+    }
   });
 
   // Browse directories — list all entries with metadata

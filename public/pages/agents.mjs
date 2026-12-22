@@ -464,11 +464,14 @@ export function AgentsPage({ focus = '' } = {}) {
   function selectPromptProfile(profileId) {
     const wasCoordinator = newPromptProfile.value === 'coordinator';
     newPromptProfile.value = profileId;
-    const { mcpProfile } = newMcpSelection.value;
+    const { mcpProfile, mcpServers: { add, remove } } = newMcpSelection.value;
+    // A dueno override belongs to the profile being left; overrides for other servers carry over.
+    const withoutDueno = (ids) => ids.filter((id) => id !== 'dueno');
+    const mcpServers = { add: withoutDueno(add), remove: withoutDueno(remove) };
     if (profileId === 'coordinator' && ['default', 'dueno'].includes(mcpProfile)) {
-      newMcpSelection.value = { ...newMcpSelection.value, mcpProfile: 'dueno-full' };
+      newMcpSelection.value = { mcpProfile: 'dueno-full', mcpServers };
     } else if (wasCoordinator && profileId !== 'coordinator' && mcpProfile === 'dueno-full') {
-      newMcpSelection.value = { ...newMcpSelection.value, mcpProfile: 'default' };
+      newMcpSelection.value = { mcpProfile: 'default', mcpServers };
     }
   }
 
