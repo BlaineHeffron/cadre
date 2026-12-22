@@ -270,6 +270,7 @@ describe('MCP launch preflight', () => {
     });
     assert.equal(result.prepared.codexArgs.includes('mcp_servers={}'), true);
     assert.equal(result.prepared.codexArgs.some((arg) => arg.includes('mcp_servers.dueno.url=')), true);
+    assert.equal(result.prepared.codexArgs.some((arg) => /^mcp_servers\.[^.]+\.type=/.test(arg)), false);
     assert.equal(result.prepared.codexArgs.some((arg) => arg.includes('bearer_token_env_var')), true);
     assert.equal(result.prepared.codexArgs.some((arg) => arg.includes('/missing/private')), false);
     const token = await readFile(result.prepared.credentialPath, 'utf8');

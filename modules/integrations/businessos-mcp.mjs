@@ -269,8 +269,6 @@ export function buildBusinessOsCodexConfigArgs(businessOsMcp = null) {
   if (!url) return [];
   return [
     '-c',
-    'mcp_servers.businessos.type="http"',
-    '-c',
     `mcp_servers.businessos.url=${JSON.stringify(url)}`,
     '-c',
     'mcp_servers.businessos.enabled=true',
