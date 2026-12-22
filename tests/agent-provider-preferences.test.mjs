@@ -9,7 +9,6 @@ import {
   resolveGraderSettings,
   getAgentProviderPreferences,
   availableInteractiveProviders,
-  resolveCollabModels,
   resolveSpawnType,
   updateAgentProviderPreferences,
 } from '../modules/agent/provider-preferences.mjs';
@@ -106,47 +105,11 @@ describe('agent provider preferences', () => {
   });
 });
 
-describe('resolveCollabModels', () => {
-  it('returns default collab models and enables collab when claude and codex are on', () => {
-    const resolved = resolveCollabModels();
-    assert.equal(typeof resolved.codexModel, 'string');
-    assert.ok(resolved.codexModel.length > 0);
-    assert.equal(typeof resolved.claudeModel, 'string');
-    assert.ok(resolved.claudeModel.length > 0);
-    assert.equal(resolved.enabled, true);
-  });
-
-  it('trims requested overrides and keeps defaults for blank values', () => {
-    const defaults = resolveCollabModels();
-    const resolved = resolveCollabModels(
-      { claudeEnabled: true, codexEnabled: true },
-      { codexModel: '  gpt-5.6-terra  ', claudeModel: '   ' },
-    );
-    assert.equal(resolved.codexModel, 'gpt-5.6-terra');
-    assert.equal(resolved.claudeModel, defaults.claudeModel);
-    assert.equal(resolved.enabled, true);
-  });
-
-  it('derives collab availability from enabled providers with proven collaboration grades', () => {
-    assert.equal(resolveCollabModels({ claudeEnabled: false, codexEnabled: true, deepseekEnabled: false, piEnabled: false }).enabled, false);
-    assert.equal(resolveCollabModels({ claudeEnabled: true, codexEnabled: false, deepseekEnabled: true, piEnabled: false }).enabled, true);
-    const unproven = { deepSeekE2eEvidence: { proven: false } };
-    assert.deepEqual(
-      availableInteractiveProviders({ claudeEnabled: true, codexEnabled: false, deepseekEnabled: true, piEnabled: false }, unproven),
-      ['claude'],
-    );
-    assert.equal(
-      resolveCollabModels(
-        { claudeEnabled: true, codexEnabled: false, deepseekEnabled: true, piEnabled: false },
-        {},
-        unproven,
-      ).enabled,
-      false,
-    );
-  });
-
-  it('enables collab from shorthand claude and codex keys while deepseek is on', () => {
-    assert.equal(resolveCollabModels({ claude: true, codex: true, deepseek: true }).enabled, true);
+describe('availableInteractiveProviders', () => {
+  it('counts only providers with proven collaboration', () => {
+    const preferences = { claudeEnabled: true, codexEnabled: false, deepseekEnabled: true, piEnabled: false };
+    assert.deepEqual(availableInteractiveProviders(preferences), ['claude', 'deepseek']);
+    assert.deepEqual(availableInteractiveProviders(preferences, { deepSeekE2eEvidence: { proven: false } }), ['claude']);
   });
 });
 
@@ -161,7 +124,7 @@ describe('session grading settings', () => {
     const initial = (await app.inject({ method: 'GET', url: '/api/agent-provider-preferences' })).json();
     assert.equal(initial.graderSampleRate, null);
     assert.deepEqual(initial.graderDefaults, env);
-    assert.ok(initial.graderModels.includes('claude-haiku-5-5'));
+    assert.ok(initial.modelChoices.claude.some((entry) => entry.id === 'claude-haiku-5-5'));
     assert.deepEqual(await resolveGraderSettings(env, { storeFile }), env);
 
     for (const body of [{ graderSampleRate: 1.5 }, { graderSampleRate: -0.1 }, { graderSampleRate: '0.5' }, { graderModel: 'gpt-6.1-sol' }]) {

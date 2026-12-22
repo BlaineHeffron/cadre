@@ -15,7 +15,7 @@ import {
   cleanupPromptProfileLaunch,
 } from '../modules/integrations/prompt-profile-launch.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
-import { ANTHROPIC_FALLBACK_MODELS, OPENAI_FALLBACK_MODELS } from '../modules/sessions/model-catalog.mjs';
+import { catalogModels } from '../modules/sessions/models.mjs';
 
 describe('prompt profile catalog', () => {
   it('defaults to no style and publishes command-center as a catalog entry', () => {
@@ -50,7 +50,7 @@ describe('prompt profile catalog', () => {
   });
 
   it('names no catalog model in any built-in profile', () => {
-    const models = [...OPENAI_FALLBACK_MODELS, ...ANTHROPIC_FALLBACK_MODELS].map((model) => model.id);
+    const models = [...catalogModels('codex'), ...catalogModels('claude')].map((model) => model.id);
     const catalog = buildPromptProfileCatalog({ sourceConfig: {} });
     for (const { id } of catalog.profiles) {
       const { body, startupTask } = resolvePromptProfile({ promptProfile: id, catalog });

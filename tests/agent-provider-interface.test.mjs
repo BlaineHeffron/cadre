@@ -13,19 +13,23 @@ import {
   resolveAgentProviderSelection,
   resolveCompatibleProviderModelPair,
 } from '../modules/agent/provider-interface.mjs';
+import { MODEL_CATALOG } from '../modules/sessions/models.mjs';
 
 describe('Agent provider interface', () => {
-  it('infers Claude for bare Claude model aliases before OpenAI o-series models', () => {
+  it('infers the provider whose catalog lists the model, resolving Claude aliases', () => {
     assert.equal(inferAgentProviderFromModel('opus 5'), 'claude');
     assert.equal(inferAgentProviderFromModel('opus 4.8'), 'claude');
     assert.equal(inferAgentProviderFromModel('sonnet 4.6'), 'claude');
-    assert.equal(inferAgentProviderFromModel('o3'), 'codex');
+    for (const [provider, { models }] of Object.entries(MODEL_CATALOG).filter(([id]) => !['opencode-go', 'deepseek'].includes(id))) {
+      for (const { id } of models) assert.equal(inferAgentProviderFromModel(id), provider, id);
+    }
+    assert.equal(inferAgentProviderFromModel('gpt-unheard-of'), '');
   });
 
   it('resolves Claude aliases to Claude sessions with canonical model ids', () => {
     assert.equal(
       resolveAgentProviderSelection({ provider: 'claude' }).model,
-      'claude-opus-5-6',
+      MODEL_CATALOG.claude.defaultModel,
     );
 
     assert.deepEqual(
@@ -228,17 +232,17 @@ describe('Agent provider interface', () => {
     assert.equal(isModelCompatibleWithProvider('xai', 'grok-4.7'), true);
   });
 
-  it('derives the model default and falls back on an incompatible explicit pair', () => {
+  it('leaves an unset model to the provider default and falls back on an incompatible explicit pair', () => {
     const logs = [];
     const logger = { error: (...args) => logs.push(args.join(' ')) };
 
     assert.deepEqual(
       resolveCompatibleProviderModelPair({ provider: 'codex', model: '', logger }),
-      { provider: 'codex', model: 'gpt-6.3-astra' },
+      { provider: 'codex', model: '' },
     );
     assert.deepEqual(
       resolveCompatibleProviderModelPair({ provider: 'xai', model: '', logger }),
-      { provider: 'xai', model: 'grok-4.7' },
+      { provider: 'xai', model: '' },
     );
     assert.deepEqual(
       resolveCompatibleProviderModelPair({
@@ -247,7 +251,7 @@ describe('Agent provider interface', () => {
         label: 'githubAgents',
         logger,
       }),
-      { provider: 'codex', model: 'gpt-6.3-astra' },
+      { provider: 'codex', model: '' },
     );
     assert.match(logs[0], /githubAgents: incompatible provider\/model pair codex\/grok-4\.6/);
     assert.deepEqual(

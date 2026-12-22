@@ -1,14 +1,8 @@
-import {
-  ANTHROPIC_FALLBACK_MODELS,
-  OPENAI_FALLBACK_MODELS,
-  normalizeModelId,
-} from '../sessions/model-catalog.mjs';
+import { normalizeModelId } from '../sessions/model-catalog.mjs';
+import { catalogModels, isCatalogModel } from '../sessions/models.mjs';
 import { getAgentProviderDefinition, normalizeAgentProvider } from '../agent/provider-interface.mjs';
 
 export const MCP_AGENT_PROVIDERS = Object.freeze(['claude', 'codex', 'xai', 'google', 'opencode-go', 'openrouter']);
-export const MCP_CODEX_MODELS = Object.freeze(OPENAI_FALLBACK_MODELS.map((entry) => entry.id));
-export const MCP_CLAUDE_MODELS = Object.freeze(ANTHROPIC_FALLBACK_MODELS.map((entry) => entry.id));
-export const MCP_AGENT_MODELS = Object.freeze([...new Set([...MCP_CODEX_MODELS, ...MCP_CLAUDE_MODELS])]);
 
 export const MCP_PROVIDER_SCHEMA = Object.freeze({
   type: 'string',
@@ -30,15 +24,14 @@ export function assertMcpProviderModel(provider = '', model = '', { allowEmpty =
     throw unsupportedModelError(normalizedProvider, normalizedModel);
   }
   if (!['claude', 'codex'].includes(normalizedProvider)) return normalizedModel;
-  const allowed = normalizedProvider === 'claude' ? MCP_CLAUDE_MODELS : MCP_CODEX_MODELS;
-  if (!allowed.includes(normalizedModel)) {
+  if (!isCatalogModel(normalizedProvider, normalizedModel)) {
     throw unsupportedModelError(normalizedProvider, normalizedModel);
   }
   return normalizedModel;
 }
 
 function unsupportedModelError(provider, model) {
-  const allowed = provider === 'claude' ? MCP_CLAUDE_MODELS : MCP_CODEX_MODELS;
+  const allowed = catalogModels(provider === 'claude' ? 'claude' : 'codex').map((entry) => entry.id);
   const label = provider === 'claude' ? 'Claude' : 'Codex';
   const error = new Error(`Unsupported ${label} model "${model}". Allowed models: ${allowed.join(', ')}`);
   error.statusCode = 400;

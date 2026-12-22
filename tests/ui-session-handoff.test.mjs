@@ -38,7 +38,7 @@ test('Actions ▾ Hand off… picks a provider and model, starts the handoff and
   }));
   app.get('/api/agent-bus/model-catalog', () => ({
     providers: [{ id: 'claude', label: 'Claude', defaultModel: 'claude-opus-5-5' }, { id: 'codex', label: 'Codex', defaultModel: 'gpt-6.1-sol' }, { id: 'xai', label: 'xAI (pi)', defaultModel: 'grok-5' }],
-    models: { claude: [{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }], codex: [{ id: 'gpt-6.1-sol' }, { id: 'gpt-6-luna' }], xai: [{ id: 'grok-5' }] },
+    models: { claude: [{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }], codex: [{ id: 'gpt-6.1-sol', efforts: ['low', 'medium'], defaultEffort: 'low' }, { id: 'gpt-6-luna', efforts: ['medium', 'high'] }], xai: [{ id: 'grok-5' }] },
   }));
   app.get('/api/agents/providers', () => ({ providers: [{ id: 'claude' }, { id: 'codex' }, { id: 'xai' }] }));
   app.post('/api/agents/sessions/:id/handoff', (req, reply) => {
@@ -82,6 +82,7 @@ test('Actions ▾ Hand off… picks a provider and model, starts the handoff and
   assert.equal(await model.inputValue(), 'claude-opus-5-5');
   await provider.selectOption('codex');
   assert.equal(await model.inputValue(), 'gpt-6.1-sol');
+  assert.equal(await dialog.getByLabel('Thinking level').inputValue(), 'low');
   await model.selectOption('gpt-6-luna');
   await dialog.getByLabel('Thinking level').selectOption('high');
   await dialog.getByRole('button', { name: 'Hand off', exact: true }).click();

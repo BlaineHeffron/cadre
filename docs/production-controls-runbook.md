@@ -143,7 +143,7 @@ provider default) and are read on every launch, so no restart is needed.
 Precedence: a value saved in Settings wins; with none saved, the env vars
 (`DM_<JOB>_PROVIDER` / `DM_<JOB>_MODEL`) apply; with neither, the code default. If the
 resolved provider is disabled (the `enabled` flag `monitor_list_agent_providers` reports),
-the job runs on `claude` / `claude-opus-5-6` and logs one warning naming the job and the
+the job runs on `claude` with its [default model](models.md) and logs one warning naming the job and the
 disabled provider.
 
 Limits:

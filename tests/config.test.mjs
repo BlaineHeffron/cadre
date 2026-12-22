@@ -343,7 +343,7 @@ describe('config.githubAgents', () => {
     assert.deepEqual(config.githubAgents.repoPaths, {});
     assert.equal(config.githubAgents.workDir, '~/.dueno-fleet/github-agents');
     assert.equal(config.githubAgents.provider, 'xai');
-    assert.equal(config.githubAgents.model, 'grok-4.7');
+    assert.equal(config.githubAgents.model, '');
     assert.equal(config.githubAgents.thinkingLevel, 'low');
     assert.equal(config.githubAgents.maxSpawnsPerPoll, 5);
     assert.equal(config.githubAgents.worktreeReapMaxPerPass, 20);
@@ -386,7 +386,7 @@ describe('config.githubAgents', () => {
     });
 
     assert.equal(config.githubAgents.provider, 'codex');
-    assert.equal(config.githubAgents.model, 'gpt-6.3-astra');
+    assert.equal(config.githubAgents.model, '');
   });
 
   it('falls back to the provider default when the explicit pair is incompatible', async () => {
@@ -396,7 +396,7 @@ describe('config.githubAgents', () => {
     });
 
     assert.equal(config.githubAgents.provider, 'codex');
-    assert.equal(config.githubAgents.model, 'gpt-6.3-astra');
+    assert.equal(config.githubAgents.model, '');
     assert.match(stderr, /githubAgents: incompatible provider\/model pair codex\/grok-4\.6/);
   });
 
@@ -407,7 +407,7 @@ describe('config.githubAgents', () => {
     });
 
     assert.equal(config.githubAgents.provider, 'codex');
-    assert.equal(config.githubAgents.model, 'gpt-6.3-astra');
+    assert.equal(config.githubAgents.model, '');
     assert.match(stderr, /githubAgents: incompatible provider\/model pair codex\/gpt-test/);
   });
 });
@@ -438,7 +438,7 @@ describe('config.fleetHygiene', () => {
     });
 
     assert.equal(config.fleetHygiene.provider, 'codex');
-    assert.equal(config.fleetHygiene.model, 'gpt-6.3-astra');
+    assert.equal(config.fleetHygiene.model, '');
   });
 
   it('falls back when hygiene provider/model are an incompatible pair', async () => {
@@ -448,7 +448,7 @@ describe('config.fleetHygiene', () => {
     });
 
     assert.equal(config.fleetHygiene.provider, 'codex');
-    assert.equal(config.fleetHygiene.model, 'gpt-6.3-astra');
+    assert.equal(config.fleetHygiene.model, '');
     assert.match(stderr, /fleetHygiene: incompatible provider\/model pair codex\/grok-4\.6/);
   });
 
@@ -492,7 +492,7 @@ describe('config.dependencyWatch', () => {
     });
 
     assert.equal(config.dependencyWatch.provider, 'xai');
-    assert.equal(config.dependencyWatch.model, 'grok-4.7');
+    assert.equal(config.dependencyWatch.model, '');
     assert.match(stderr, /dependencyWatch: incompatible provider\/model pair xai\/gpt-5\.6-sol/);
   });
 });
@@ -538,7 +538,7 @@ describe('config.skillsUpstream', () => {
 describe('config.architectureWatch', () => {
   it('defaults to the claude pair and honors env overrides', async () => {
     const defaults = await importConfigWithEnv({ CADRE_ARCHITECTURE_WATCH_PROVIDER: undefined, CADRE_ARCHITECTURE_WATCH_MODEL: undefined });
-    assert.deepEqual(defaults.config.architectureWatch, { provider: 'claude', model: 'claude-opus-5-6' });
+    assert.deepEqual(defaults.config.architectureWatch, { provider: 'claude', model: '' });
     const override = await importConfigWithEnv({ CADRE_ARCHITECTURE_WATCH_PROVIDER: 'codex', CADRE_ARCHITECTURE_WATCH_MODEL: 'gpt-5.5' });
     assert.deepEqual(override.config.architectureWatch, { provider: 'codex', model: 'gpt-5.5' });
   });
@@ -558,7 +558,7 @@ describe('config.repoQuality', () => {
 
     assert.deepEqual(config.repoQuality.repoPaths, {});
     assert.equal(config.repoQuality.provider, 'claude');
-    assert.equal(config.repoQuality.model, 'claude-opus-5-6');
+    assert.equal(config.repoQuality.model, '');
     assert.equal(config.repoQuality.intervalSeconds, 604800);
     assert.equal(config.repoQuality.maxFanout, 2);
     assert.equal(config.repoQuality.topN, 10);
@@ -604,7 +604,7 @@ describe('config.repoQuality', () => {
     });
 
     assert.equal(config.repoQuality.provider, 'codex');
-    assert.equal(config.repoQuality.model, 'gpt-6.3-astra');
+    assert.equal(config.repoQuality.model, '');
     assert.match(stderr, /repoQuality: incompatible provider\/model pair codex\/grok-4\.6/);
   });
 });

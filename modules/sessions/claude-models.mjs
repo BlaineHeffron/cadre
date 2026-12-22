@@ -1,16 +1,4 @@
-import {
-  ANTHROPIC_FALLBACK_MODELS,
-  assertProviderModel,
-  isProviderModelSupported,
-  listProviderModels,
-  normalizeModelId,
-} from './model-catalog.mjs';
-import {
-  DEFAULT_CLAUDE_MODEL,
-  FAST_CLAUDE_MODEL,
-  getPreferredModelForProvider,
-} from './provider-models.mjs';
-export { DEFAULT_CLAUDE_MODEL, FAST_CLAUDE_MODEL };
+import { assertProviderModel, isProviderModelSupported, listProviderModels, normalizeModelId } from './model-catalog.mjs';
 
 const CLAUDE_MODEL_FAMILIES = new Set(['opus', 'sonnet', 'haiku']);
 
@@ -36,11 +24,6 @@ export function normalizeClaudeModel(model = '') {
   return `claude-${family}-${suffix.join('-')}`;
 }
 
-export function isKnownClaudeModel(model = '') {
-  const normalized = normalizeClaudeModel(model);
-  return Boolean(normalized) && ANTHROPIC_FALLBACK_MODELS.some((entry) => entry.id === normalized);
-}
-
 export function normalizeClaudeProvider(provider = '') {
   const normalized = String(provider || '').trim().toLowerCase();
   if (!normalized || normalized === 'claude' || normalized === 'anthropic') return 'anthropic';
@@ -52,18 +35,10 @@ export async function listClaudeModels(options = {}) {
   return [...catalog.models];
 }
 
-export async function getPreferredClaudeModel({ fast = false, ...options } = {}) {
-  return getPreferredModelForProvider('claude', { fast, ...options });
-}
-
 export async function isValidClaudeModel(model = '', options = {}) {
   return isProviderModelSupported('anthropic', normalizeClaudeModel(model), options);
 }
 
 export async function assertValidClaudeModel(model = '', options = {}) {
   return assertProviderModel('anthropic', normalizeClaudeModel(model), options);
-}
-
-export function listFallbackClaudeModels() {
-  return [...ANTHROPIC_FALLBACK_MODELS];
 }

@@ -1,25 +1,17 @@
 // The provider, model and thinking-level fields of the new-session form, shared with Hand off….
 import { html } from 'htm/preact';
+import { useEffect } from 'preact/hooks';
 import { api } from '../app/api.mjs';
 import { normalizeProvider } from '../app/agent-session-nav.mjs';
 import { addToast } from '../app/state.mjs';
 
 export const DEFAULT_THINKING_LEVEL = 'medium';
 
-const FALLBACK_PROVIDER_MODELS = Object.freeze({
-  codex: 'gpt-6.3-astra',
-  claude: 'claude-opus-5-6',
-});
-
-const CODEX_REASONING_LEVELS = Object.freeze([
+const REASONING_LEVELS = Object.freeze([
   { id: 'low', label: 'Low', description: 'Fast responses with lighter reasoning' },
   { id: 'medium', label: 'Medium', description: 'Balances speed and reasoning depth' },
   { id: 'high', label: 'High', description: 'Greater reasoning depth for complex problems' },
   { id: 'xhigh', label: 'Extra high', description: 'Extra high reasoning depth for complex problems' },
-]);
-
-const ULTRA_REASONING_LEVELS = Object.freeze([
-  ...CODEX_REASONING_LEVELS,
   { id: 'max', label: 'Max', description: 'Maximum reasoning depth for the hardest problems' },
   { id: 'ultra', label: 'Ultra', description: 'Maximum reasoning with automatic task delegation' },
 ]);
@@ -40,28 +32,22 @@ export function sessionKindForProvider(provider = '', modelCatalog = null) {
   return '';
 }
 
+// Models, defaults and efforts all come from the server's model catalog; '' until it has loaded.
 export function defaultModelForProvider(provider = '', modelCatalog = null) {
-  const normalizedProvider = normalizeProvider(provider);
-  const providerCatalog = modelCatalog?.providers || [];
-  const catalogEntry = providerCatalog.find((entry) => normalizeProvider(entry?.id) === normalizedProvider) || null;
-  const discoveredDefault = String(catalogEntry?.defaultModel || '').trim();
-  if (discoveredDefault) return discoveredDefault;
-  return FALLBACK_PROVIDER_MODELS[normalizedProvider] || '';
+  const normalized = normalizeProvider(provider);
+  return (modelCatalog?.providers || []).find((entry) => normalizeProvider(entry?.id) === normalized)?.defaultModel || '';
 }
 
-// Which models take max and ultra, and which default to low, per the Codex CLI's models_cache.json.
-const CODEX_ULTRA_MODEL = /^gpt-(5\.6|6(\.\d+)?)-(sol|terra|astra)$/i;
-const CODEX_LOW_DEFAULT_MODEL = /^gpt-(5\.6-sol|6\.1-(sol|terra)|6\.2-(sol|astra))$/i;
+const catalogModel = (provider, model, modelCatalog) => (modelCatalog?.models?.[normalizeProvider(provider)] || []).find((entry) => entry.id === model);
 
-export function codexReasoningLevels(model = '') {
-  return CODEX_ULTRA_MODEL.test(model) ? ULTRA_REASONING_LEVELS : CODEX_REASONING_LEVELS;
+export function codexReasoningLevels(model = '', modelCatalog = null) {
+  const efforts = catalogModel('codex', model, modelCatalog)?.efforts || [DEFAULT_THINKING_LEVEL];
+  return REASONING_LEVELS.filter((level) => efforts.includes(level.id));
 }
 
-export function defaultThinkingLevelFor(provider = '', model = '') {
-  if (/fable/i.test(String(model))) return 'high';
-  return normalizeProvider(provider) === 'codex' && CODEX_LOW_DEFAULT_MODEL.test(model)
-    ? 'low'
-    : DEFAULT_THINKING_LEVEL;
+export function defaultThinkingLevelFor(provider = '', model = '', modelCatalog = null) {
+  if (!modelCatalog?.providers?.length) return '';
+  return catalogModel(provider, model, modelCatalog)?.defaultEffort || DEFAULT_THINKING_LEVEL;
 }
 
 export function withDefaultModelChoice(provider = '', choices = [], modelCatalog = null) {
@@ -105,7 +91,13 @@ export function ProviderModelFields({ catalog, value, onChange, afterProvider = 
     ? catalog.providers.map((entry) => ({ id: normalizeProvider(entry.id), label: entry.label || providerLabel(entry.id) }))
     : [{ id: 'codex', label: 'Codex' }, { id: 'claude', label: 'Claude' }];
   const modelChoices = withDefaultModelChoice(provider, catalog?.models?.[provider] || [], catalog);
-  const setModel = (model, next = provider) => onChange({ provider: next, model, thinkingLevel: defaultThinkingLevelFor(next, model) });
+  const setModel = (model, next = provider) => onChange({ provider: next, model, thinkingLevel: defaultThinkingLevelFor(next, model, catalog) });
+  // A form opened before the catalog loaded has no default model or thinking level yet.
+  useEffect(() => {
+    if (!catalog?.providers?.length || (value.model && value.thinkingLevel)) return;
+    const model = value.model || defaultModelForProvider(provider, catalog);
+    onChange({ provider, model, thinkingLevel: value.thinkingLevel || defaultThinkingLevelFor(provider, model, catalog) });
+  }, [catalog]);
   return html`
     <label class="new-agent-field">
       <span>Provider</span>
@@ -131,7 +123,7 @@ export function ProviderModelFields({ catalog, value, onChange, afterProvider = 
       <span>Thinking level</span>
       ${provider === 'codex' ? html`
         <select class="input" value=${value.thinkingLevel} onInput=${(e) => onChange({ ...value, thinkingLevel: e.target.value })}>
-          ${codexReasoningLevels(value.model).map((level) => html`
+          ${codexReasoningLevels(value.model, catalog).map((level) => html`
             <option value=${level.id} title=${level.description}>${level.label}</option>
           `)}
         </select>

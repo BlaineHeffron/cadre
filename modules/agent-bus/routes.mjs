@@ -2,9 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createManagedWorktree, cleanupManagedWorktree, sweepManagedWorktrees } from './managed-worktrees.mjs';
 import { listCodexModels } from '../sessions/codex-models.mjs';
 import { listProviderModels } from '../sessions/model-catalog.mjs';
-import { AGY_DEFAULT_MODEL, listAgyModels } from '../sessions/agy-models.mjs';
-import { listPiModels, PI_FALLBACK_MODELS, PI_PROVIDER_DEFINITIONS } from '../sessions/pi-model-catalog.mjs';
-import { DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL } from '../sessions/provider-models.mjs';
+import { listAgyModels } from '../sessions/agy-models.mjs';
+import { listPiModels, PI_PROVIDERS } from '../sessions/pi-model-catalog.mjs';
+import { catalogModels, modelCapabilities, offeredDefault } from '../sessions/models.mjs';
 import { renderCollabStartupPrompt } from './protocol.mjs';
 import { spawnerMetadata } from './coordinator-policy.mjs';
 import { collectReplayEligibleDeliveriesFromStore } from './replay-eligible.mjs';
@@ -33,25 +33,18 @@ export async function buildAgentModelCatalog({ listCodexModelsImpl = listCodexMo
   const failures = [codex, claude, pi].filter((item) => item.status === 'rejected').map((item) => item.reason?.message || 'discovery failed');
   if (failures.length) logger?.warn?.(`agent-bus model catalog partial failure: ${failures.join('; ')}`);
   const codexModels = codex.status === 'fulfilled' ? codex.value || [] : [];
-  const claudeModels = claude.status === 'fulfilled' ? claude.value?.models || [] : [];
+  const claudeModels = claude.status === 'fulfilled' ? (claude.value?.models || []).map((entry) => ({ ...entry, ...modelCapabilities('claude', entry.id) })) : [];
   const piCatalog = pi.status === 'fulfilled' ? pi.value || {} : {};
   const agyModels = agy.status === 'fulfilled' ? agy.value || [] : [];
   const models = { codex: codexModels, claude: claudeModels, agy: agyModels, ...(piCatalog.models || {}) };
   const providers = [...(piCatalog.providers || [])];
-  const xai = PI_PROVIDER_DEFINITIONS.xai;
-  if (!models.xai?.length) models.xai = [...PI_FALLBACK_MODELS.xai];
-  if (!providers.some((item) => item.id === 'xai')) providers.push(xai);
-  const defaultModel = (items, fallback = '') => {
-    const ids = new Set((items || []).map((entry) => entry?.id).filter(Boolean));
-    if (fallback && ids.has(fallback)) return fallback;
-    return (items || [])[0]?.id || fallback;
-  };
+  if (!models.xai?.length) models.xai = catalogModels('xai');
+  if (!providers.some((item) => item.id === 'xai')) providers.push({ id: 'xai', label: PI_PROVIDERS.xai, defaultModel: offeredDefault('xai', models.xai) });
   return { providers: [
-    { id: 'codex', label: 'Codex', backendType: 'codex', runtime: 'codex', sessionKind: 'codex', defaultModel: defaultModel(codexModels, DEFAULT_CODEX_MODEL) },
-    { id: 'claude', label: 'Claude', backendType: 'claude', runtime: 'claude', sessionKind: 'claude', defaultModel: defaultModel(claudeModels, DEFAULT_CLAUDE_MODEL) },
-    { id: 'agy', label: 'Antigravity', backendType: 'agy', runtime: 'agy', sessionKind: 'agy', defaultModel: defaultModel(agyModels, AGY_DEFAULT_MODEL) },
-    ...providers.map((item) => ({ ...item, backendType: 'pi', runtime: 'pi', sessionKind: 'pi',
-      defaultModel: defaultModel(models[item.id] || [], item.defaultModel) })),
+    { id: 'codex', label: 'Codex', backendType: 'codex', runtime: 'codex', sessionKind: 'codex', defaultModel: offeredDefault('codex', codexModels) },
+    { id: 'claude', label: 'Claude', backendType: 'claude', runtime: 'claude', sessionKind: 'claude', defaultModel: offeredDefault('claude', claudeModels) },
+    { id: 'agy', label: 'Antigravity', backendType: 'agy', runtime: 'agy', sessionKind: 'agy', defaultModel: offeredDefault('agy', agyModels) },
+    ...providers.map((item) => ({ ...item, backendType: 'pi', runtime: 'pi', sessionKind: 'pi' })),
   ], models };
 }
 

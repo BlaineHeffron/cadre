@@ -1,6 +1,7 @@
 import { appendFile, lstat, mkdir, open, opendir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findModel } from '../sessions/models.mjs';
 import { deriveHookState } from '../session-state/providers/hook.mjs';
 
 // Claude Code plugin that forwards lifecycle hooks to scripts/agent-hooks/log-event.mjs.
@@ -510,7 +511,7 @@ export async function readHookEventsSince({ workDir = '', provider = '', session
   }
 }
 
-/** Fable-class models default to high effort; other models keep the caller's or CLI default. */
+/** The caller's effort, else the model's catalog default; '' keeps the CLI default. */
 export function defaultClaudeEffort(thinkingLevel = '', model = '') {
-  return thinkingLevel || (/fable/i.test(String(model)) ? 'high' : '');
+  return thinkingLevel || findModel('claude', model)?.defaultEffort || '';
 }

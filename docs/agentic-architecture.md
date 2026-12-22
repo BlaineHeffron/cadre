@@ -101,7 +101,7 @@ Privileged scheduled coordinator control remains a separate, narrower policy.
 Pi model discovery can vary by process launch context. If a successful fresh
 catalog omits one known built-in provider, Fleet retains the bounded built-in
 provider/model pairs as launch candidates so catalog prevalidation and the real
-launch do not drift (including `xai/grok-4.6`). The provider launch remains the
+launch do not drift. The provider launch remains the
 authority; total discovery/auth failures and unknown model IDs still fail
 closed rather than being reclassified as a user-login request.
 
@@ -159,9 +159,9 @@ Current provider mapping:
 - `google` (`gemini` alias) -> backend `pi`, runtime `pi`, Pi provider `google`
 - `opencode-go` (`opencode` alias) -> backend `pi`, runtime `pi`, Pi provider `opencode-go`
 - `openrouter` -> backend `pi`, runtime `pi`, Pi provider `openrouter`
-- `agy` (`gemini-4-*` and `gemini-helium-*` models) -> backend `agy`, runtime `agy`: Google's unmodified interactive
+- `agy` -> backend `agy`, runtime `agy`: Google's unmodified interactive
   Antigravity CLI in tmux, enabled only when the binary is found (`PATH`, `~/.local/bin`, or `AGY_BIN`).
-  Models come from `agy models`; the id carries the effort (`gemini-4-neon-medium`), so
+  Models come from `agy models`; the id carries the effort, so
   thinkingLevel is not passed. `--settings` trusts the workDir for that run only. Cadre's dueno MCP
   (the only MCP server agy accepts) comes from a private `--add-dir` workspace holding
   `.agents/mcp_config.json`; neither the repo nor `~/.gemini` is written. That workspace also holds

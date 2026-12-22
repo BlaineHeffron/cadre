@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { legacyRootStatePath, runtimeStatePath } from '../ops/runtime-state.mjs';
+import { catalogModels, findModel } from './models.mjs';
 
 const DEFAULT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_CACHE_FILE = runtimeStatePath('model_catalog_cache.json');
@@ -10,63 +11,9 @@ const REQUEST_TIMEOUT_MS = 5000;
 const memoryCache = new Map();
 const inflightRequests = new Map();
 
-export const OPENAI_FALLBACK_MODELS = Object.freeze([
-  { id: 'gpt-5.4', label: 'GPT-5.4' },
-  { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' },
-  { id: 'gpt-5.5', label: 'GPT-5.5' },
-  { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra' },
-  { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' },
-  { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna' },
-  { id: 'gpt-6-astra', label: 'GPT-6 Astra' },
-  { id: 'gpt-6-sol', label: 'GPT-6 Sol' },
-  { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' },
-  { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
-  { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
-  { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra' },
-  { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' },
-  { id: 'gpt-6-luna', label: 'GPT-6 Luna' },
-]);
-
-export const ANTHROPIC_FALLBACK_MODELS = Object.freeze([
-  { id: 'claude-opus-5-6', label: 'Claude Opus 5.6' },
-  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
-  { id: 'claude-opus-5', label: 'Claude Opus 5' },
-  { id: 'claude-opus-4-8', label: 'Claude Opus 4.8' },
-  { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
-  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
-  { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
-  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
-  { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
-  { id: 'claude-fable-5-2', label: 'Fable 5.2' },
-]);
-
 const PROVIDERS = Object.freeze({
-  openai: {
-    name: 'Codex',
-    apiKeyEnv: 'OPENAI_API_KEY',
-    fallbackModels: OPENAI_FALLBACK_MODELS,
-    removedModelIds: Object.freeze([
-      'gpt-5.3-codex',
-      'gpt-5.3-codex-spark',
-    ]),
-    fetchModels: fetchOpenAiModels,
-  },
-  anthropic: {
-    name: 'Claude',
-    apiKeyEnv: 'ANTHROPIC_API_KEY',
-    fallbackModels: ANTHROPIC_FALLBACK_MODELS,
-    removedModelIds: Object.freeze([
-      'claude-haiku-3-5-20241022',
-      'claude-opus-4-20250514',
-      'claude-opus-4-6',
-      'claude-opus-4-7',
-      'claude-sonnet-4-20250514',
-      'claude-sonnet-4-7',
-      'claude-sonnet-5',
-      'fable',
-    ]),
-    fetchModels: fetchAnthropicModels,
-  },
+  openai: { name: 'Codex', catalog: 'codex', apiKeyEnv: 'OPENAI_API_KEY', fetchModels: fetchOpenAiModels },
+  anthropic: { name: 'Claude', catalog: 'claude', apiKeyEnv: 'ANTHROPIC_API_KEY', fetchModels: fetchAnthropicModels },
 });
 
 export async function listProviderModels(provider, options = {}) {
@@ -152,7 +99,7 @@ async function refreshProviderModels(provider, settings, cacheKey) {
   try {
     const fetched = await settings.fetchModels(settings);
     const { models, source } = normalizeFetchedModels(fetched, settings.catalogSource || 'api');
-    const supportedModels = filterRemovedModels(settings, models);
+    const supportedModels = filterRemovedModels(provider, models);
     if (supportedModels.length > 0) {
       const entry = { fetchedAt: now, source, models: supportedModels };
       memoryCache.set(cacheKey, entry);
@@ -172,7 +119,7 @@ async function refreshProviderModels(provider, settings, cacheKey) {
   const fallback = {
     fetchedAt: now,
     source: 'fallback',
-    models: settings.fallbackModels.map((entry) => ({ ...entry })),
+    models: catalogModels(settings.catalog),
   };
   memoryCache.set(cacheKey, fallback);
   return fallback;
@@ -182,7 +129,7 @@ async function fetchOpenAiModels({ apiKey, fetchImpl }) {
   if (!apiKey) {
     return {
       source: 'subscription',
-      models: sortModels(OPENAI_FALLBACK_MODELS.map((entry) => ({ ...entry }))),
+      models: sortModels(catalogModels('codex')),
     };
   }
   const fetchFn = assertFetch(fetchImpl);
@@ -327,34 +274,12 @@ function sortModels(models) {
   return [...deduped.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function filterRemovedModels(providerOrSettings, models = []) {
-  const removedModelIds = new Set((providerOrSettings?.removedModelIds || PROVIDERS[providerOrSettings]?.removedModelIds || [])
-    .map((id) => normalizeModelId(id).toLowerCase())
-    .filter(Boolean));
-  if (removedModelIds.size === 0) return sortModels(models);
-  return sortModels(models.filter((entry) => !removedModelIds.has(normalizeModelId(entry?.id).toLowerCase())));
+function filterRemovedModels(provider, models = []) {
+  return sortModels(models.filter((entry) => !findModel(PROVIDERS[provider].catalog, entry?.id)?.removed));
 }
 
 function ensureFallbackModels(provider, entry) {
-  const fallbackModels = PROVIDERS[provider]?.fallbackModels || [];
-  const mergeModels = (models = []) => filterRemovedModels(provider, [
-    ...models.map((model) => ({ ...model })),
-    ...fallbackModels.map((model) => ({ ...model })),
-  ]);
-  if (fallbackModels.length === 0) {
-    return entry;
-  }
-  if (!entry || !Array.isArray(entry.models)) {
-    return {
-      fetchedAt: Date.now(),
-      source: 'fallback',
-      models: filterRemovedModels(provider, fallbackModels.map((model) => ({ ...model }))),
-    };
-  }
-  return {
-    ...entry,
-    models: mergeModels(entry.models),
-  };
+  return { ...entry, models: filterRemovedModels(provider, [...entry.models, ...catalogModels(PROVIDERS[provider].catalog)]) };
 }
 
 function assertFetch(fetchImpl) {

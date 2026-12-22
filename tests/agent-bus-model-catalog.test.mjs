@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAgentModelCatalog } from '../modules/agent-bus/routes.mjs';
+import { MODEL_CATALOG, catalogModels } from '../modules/sessions/models.mjs';
 
 describe('agent-bus model catalog route data', () => {
   it('exposes Pi provider identities with one Pi backend/session kind', async () => {
@@ -99,25 +100,15 @@ describe('agent-bus model catalog route data', () => {
       }),
     });
 
-    assert.equal(catalog.providers.find((entry) => entry.id === 'xai')?.defaultModel, 'grok-4.7');
-    assert.equal(catalog.models.xai.some((entry) => entry.id === 'grok-4.6'), true);
-    assert.equal(catalog.models.xai.some((entry) => entry.id === 'grok-4.7'), true);
+    assert.equal(catalog.providers.find((entry) => entry.id === 'xai')?.defaultModel, MODEL_CATALOG.xai.defaultModel);
+    assert.deepEqual(catalog.models.xai, catalogModels('xai'));
   });
 
   it('prefers provider flagship defaults over alphabetically first catalog ids', async () => {
     const catalog = await buildAgentModelCatalog({
       listAgyModelsImpl: async () => [{ id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' }],
-      listCodexModelsImpl: async () => [
-        { id: 'gpt-5.4', label: 'GPT-5.4' },
-        { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' },
-        { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' },
-      ],
-      listProviderModelsImpl: async () => ({
-        models: [
-          { id: 'claude-fable-5-2', label: 'Fable 5.2' },
-          { id: 'claude-opus-5-6', label: 'Claude Opus 5.6' },
-        ],
-      }),
+      listCodexModelsImpl: async () => catalogModels('codex').reverse(),
+      listProviderModelsImpl: async () => ({ models: catalogModels('claude').reverse() }),
       listPiModelsImpl: async () => ({
         providers: [{ id: 'xai', label: 'xAI', defaultModel: 'grok-4.6' }],
         models: {
@@ -130,8 +121,8 @@ describe('agent-bus model catalog route data', () => {
       }),
     });
 
-    assert.equal(catalog.providers.find((entry) => entry.id === 'codex')?.defaultModel, 'gpt-6.3-astra');
-    assert.equal(catalog.providers.find((entry) => entry.id === 'claude')?.defaultModel, 'claude-opus-5-6');
+    assert.equal(catalog.providers.find((entry) => entry.id === 'codex')?.defaultModel, MODEL_CATALOG.codex.defaultModel);
+    assert.equal(catalog.providers.find((entry) => entry.id === 'claude')?.defaultModel, MODEL_CATALOG.claude.defaultModel);
     assert.equal(catalog.providers.find((entry) => entry.id === 'xai')?.defaultModel, 'grok-4.6');
   });
 });

@@ -1,0 +1,76 @@
+// The real Agents, Alerts and Settings pages in headless Chromium, on the real model catalog and preferences routes.
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import Fastify from 'fastify';
+import fastifyStatic from '@fastify/static';
+import { chromium } from 'playwright-core';
+import { buildAgentModelCatalog } from '../modules/agent-bus/routes.mjs';
+import { buildAgentProviderCatalog } from '../modules/agent/provider-interface.mjs';
+import { agentProviderPreferencesPlugin } from '../modules/agent/provider-preferences.mjs';
+import { MODEL_CATALOG, catalogModels } from '../modules/sessions/models.mjs';
+
+test('a default saved in Settings is what the new-session form offers, even when the form opens before the catalog loads', { skip: !process.env.CHROMIUM_BIN, timeout: 30000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'cadre-ui-models-'));
+  process.env.AGENT_PROVIDER_PREFERENCES_FILE = join(dir, 'preferences.json');
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const app = Fastify();
+  let browser;
+  t.after(async () => { await browser?.close(); await app.close(); await rm(dir, { recursive: true, force: true }); });
+  await app.register(fastifyStatic, { root: `${root}public`, prefix: '/' });
+  await app.register(fastifyStatic, { root: `${root}node_modules`, prefix: '/vendor/npm/', decorateReply: false });
+  await app.register(agentProviderPreferencesPlugin);
+  const index = await readFile(`${root}public/index.html`, 'utf8');
+  app.get('/fixture/:page', (req, reply) => reply.type('text/html').send(index.replace('<script type="module" src="/app/app.mjs"></script>', `<script type="module">
+    import { h, render } from 'preact';
+    import { isAuthenticated } from '/app/state.mjs';
+    import { AgentsPage } from '/pages/agents.mjs';
+    import { DashboardPage } from '/pages/dashboard.mjs';
+    import { SettingsPage } from '/pages/settings.mjs';
+    isAuthenticated.value = true;
+    render(h({ agents: AgentsPage, dashboard: DashboardPage, settings: SettingsPage }['${req.params.page}'], {}), document.getElementById('app'));
+  </script>`)));
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  app.get('/api/agent-bus/model-catalog', async () => { await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}) }); });
+  app.get('/api/agents/providers', () => ({ providers: buildAgentProviderCatalog({}, { agyAvailable: true }) }));
+  const posted = [];
+  app.post('/api/*', (req) => { posted.push(req.body); return { id: 'x1' }; });
+  app.get('/api/machines', () => ({ role: 'hub', canAdd: false, machines: [] }));
+  app.get('/api/*', () => ({}));
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto(`${origin}/fixture/settings`);
+  const setting = page.getByRole('combobox', { name: 'codex default model' });
+  await page.getByText(`In use: ${MODEL_CATALOG.codex.defaultModel}.`).waitFor();
+  assert.deepEqual(await setting.locator('option').allInnerTexts(), ['Catalog default', ...catalogModels('codex').map((entry) => entry.label)]);
+  await setting.selectOption('gpt-6.1-sol');
+  await page.getByText('In use: gpt-6.1-sol.').waitFor();
+
+  await page.goto(`${origin}/fixture/agents`);
+  await page.getByRole('button', { name: 'New session', exact: true }).first().click();
+  const form = page.locator('form.new-agent-form');
+  assert.equal(await form.getByLabel('Model').innerText(), 'Loading models...');
+  release();
+  await form.locator('option[value="gpt-6.1-sol"]').waitFor({ state: 'attached' });
+  const shown = async () => [await form.getByLabel('Model').inputValue(), await form.getByLabel('Thinking level').inputValue()];
+  assert.deepEqual(await shown(), ['gpt-6.1-sol', 'low']);
+  await form.getByLabel('Provider').selectOption('claude');
+  assert.deepEqual(await shown(), [MODEL_CATALOG.claude.defaultModel, 'medium']);
+  await form.getByLabel('Model').selectOption('claude-fable-5-2');
+  assert.deepEqual(await shown(), ['claude-fable-5-2', 'high']);
+
+  // The Alerts page names no model, so the server's default applies.
+  await page.goto(`${origin}/fixture/dashboard`);
+  await Promise.all([page.waitForResponse(/supervisor\/launch/), page.getByRole('button', { name: 'Launch Supervisor' }).click()]);
+  assert.deepEqual(posted, [{ provider: 'codex' }]);
+  assert.deepEqual(errors, []);
+});

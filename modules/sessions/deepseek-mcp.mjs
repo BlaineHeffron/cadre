@@ -6,6 +6,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { entryListSchema } from '@deepseek-ai/cordis-plugin-include';
 import yaml from 'js-yaml';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
+import { isCatalogModel } from './models.mjs';
 
 export const DEEPSEEK_MCP_CLIENT_PACKAGE = '@deepseek-ai/dsh-mcp-client';
 export const DEEPSEEK_MCP_CLIENT_VERSION = '0.1.0-rc.8';
@@ -41,7 +42,7 @@ function text(value) {
 
 function assertDeepSeekModel(model) {
   const value = text(model);
-  if (!['deepseek-v4-pro', 'deepseek-flash', 'deepseek-v4-flash'].includes(value)) {
+  if (!isCatalogModel('deepseek', value)) {
     throw new TypeError(`Unsupported DeepSeek Harness model: ${value || '(empty)'}`);
   }
   return value;

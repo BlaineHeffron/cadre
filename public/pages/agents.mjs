@@ -312,8 +312,8 @@ export function AgentsPage({ focus = '' } = {}) {
     dialog.querySelector('[aria-label="Initial prompt"]')?.focus();
   }, [showNewModal.value]);
   const newProvider = useMemo(() => signal('codex'), []);
-  const newModel = useMemo(() => signal(defaultModelForProvider('codex')), []);
-  const newThinkingLevel = useMemo(() => signal(DEFAULT_THINKING_LEVEL), []);
+  const newModel = useMemo(() => signal(''), []);
+  const newThinkingLevel = useMemo(() => signal(''), []);
   const newDisplayName = useMemo(() => signal(''), []);
   const newWorkDir = useMemo(() => signal(''), []);
   const newMcpSelection = useMemo(() => signal({
@@ -366,7 +366,7 @@ export function AgentsPage({ focus = '' } = {}) {
     }))
     : PROVIDER_OPTIONS.filter((option) => option.id !== 'all');
 
-  const codexThinkingLevels = codexReasoningLevels(newModel.value);
+  const codexThinkingLevels = codexReasoningLevels(newModel.value, modelCatalogState.value);
   const advancedNeedsAttention = newMcpWarning.value
     || newPromptProfile.value !== 'none'
     || (newMcpSelection.value?.mcpServers?.add || []).length > 0
@@ -384,7 +384,7 @@ export function AgentsPage({ focus = '' } = {}) {
     showFolderPicker.value = false;
     newProvider.value = normalized;
     newModel.value = defaultModelForProvider(normalized, modelCatalogState.value);
-    newThinkingLevel.value = defaultThinkingLevelFor(normalized, newModel.value);
+    newThinkingLevel.value = defaultThinkingLevelFor(normalized, newModel.value, modelCatalogState.value);
     newMcpSelection.value = {
       mcpProfile: 'default',
       mcpServers: { add: [], remove: [] },

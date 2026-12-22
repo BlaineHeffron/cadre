@@ -1,11 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import { codexSessionsPlugin, createCodexSession } from '../modules/sessions/codex-sessions.mjs';
-import { getPreferredCodexModel, isValidCodexModel, listCodexModels, normalizeCodexModel } from '../modules/sessions/codex-models.mjs';
+import { isValidCodexModel, listCodexModels, normalizeCodexModel } from '../modules/sessions/codex-models.mjs';
+import { catalogModels } from '../modules/sessions/models.mjs';
+
+const offered = catalogModels('codex').map((entry) => entry.id).sort();
 
 describe('Codex model validation', () => {
   it('exposes the supported Codex model list', async () => {
@@ -17,31 +20,8 @@ describe('Codex model validation', () => {
         cacheFile,
         env: {},
       })).map((entry) => entry.id);
-      assert.deepEqual(ids, [
-        'gpt-5.4',
-        'gpt-5.4-mini',
-        'gpt-5.5',
-        'gpt-5.6-luna',
-        'gpt-5.6-sol',
-        'gpt-5.6-terra',
-        'gpt-6-astra',
-        'gpt-6-luna',
-        'gpt-6-sol',
-        'gpt-6.1-sol',
-        'gpt-6.1-terra',
-        'gpt-6.2-astra',
-        'gpt-6.2-sol',
-        'gpt-6.3-astra',
-      ]);
-      assert.equal(await isValidCodexModel('gpt-5.4', { forceRefresh: true, cacheFile, env: {} }), true);
-      assert.equal(await isValidCodexModel('gpt-5.4-mini', { forceRefresh: true, cacheFile, env: {} }), true);
-      assert.equal(await isValidCodexModel('gpt-5.5', { forceRefresh: true, cacheFile, env: {} }), true);
-      assert.equal(await isValidCodexModel('gpt-5.6-terra', { forceRefresh: true, cacheFile, env: {} }), true);
-      assert.equal(await isValidCodexModel('gpt-5.6-sol', { forceRefresh: true, cacheFile, env: {} }), true);
-      assert.equal(await isValidCodexModel('gpt-5.6-luna', { forceRefresh: true, cacheFile, env: {} }), true);
-      assert.equal(await isValidCodexModel('gpt-6-astra', { forceRefresh: true, cacheFile, env: {} }), true);
-      assert.equal(await isValidCodexModel('gpt-6.1-sol', { forceRefresh: true, cacheFile, env: {} }), true);
-      assert.equal(await isValidCodexModel('gpt-6-luna', { forceRefresh: true, cacheFile, env: {} }), true);
+      assert.deepEqual(ids, offered);
+      for (const id of offered) assert.equal(await isValidCodexModel(id, { forceRefresh: true, cacheFile, env: {} }), true, id);
       assert.equal(normalizeCodexModel('gpt-5.4'), 'gpt-5.4');
       assert.equal(await isValidCodexModel('gpt-5.3-codex', { forceRefresh: true, cacheFile, env: {} }), false);
       assert.equal(await isValidCodexModel('gpt-5.1-codex-mini', { forceRefresh: true, cacheFile, env: {} }), false);
@@ -51,18 +31,33 @@ describe('Codex model validation', () => {
     }
   });
 
-  it('offers the picker effort levels and default each Codex model supports', async () => {
+  it('offers the picker the efforts and default each model has, from the Codex CLI cache when there is one', async (t) => {
     globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
-    const { codexReasoningLevels, defaultModelForProvider, defaultThinkingLevelFor } = await import('../public/components/provider-model-picker.mjs');
-    const top = (model) => codexReasoningLevels(model).at(-1).id;
-    assert.equal(defaultModelForProvider('codex'), 'gpt-6.3-astra');
-    for (const model of ['gpt-6.3-astra', 'gpt-6-astra', 'gpt-6-sol']) {
-      assert.deepEqual([top(model), defaultThinkingLevelFor('codex', model)], ['ultra', 'medium'], model);
-    }
-    for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-5.6-sol']) {
-      assert.deepEqual([top(model), defaultThinkingLevelFor('codex', model)], ['ultra', 'low'], model);
-    }
-    assert.deepEqual([top('gpt-6-luna'), defaultThinkingLevelFor('codex', 'gpt-6-luna')], ['xhigh', 'medium']);
+    const { codexReasoningLevels, defaultThinkingLevelFor } = await import('../public/components/provider-model-picker.mjs');
+    const codexHome = await mkdtemp(join(tmpdir(), 'dueno-codex-home-'));
+    const previous = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    t.after(async () => {
+      if (previous === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previous;
+      await rm(codexHome, { recursive: true, force: true });
+    });
+    const picker = async (model) => {
+      const models = { codex: await listCodexModels({ forceRefresh: true, cacheFile: join(codexHome, 'catalog.json'), env: {} }) };
+      const catalog = { providers: [{ id: 'codex' }], models };
+      return [codexReasoningLevels(model, catalog).map((level) => level.id).join(), defaultThinkingLevelFor('codex', model, catalog)];
+    };
+    const base = 'low,medium,high,xhigh';
+    for (const model of ['gpt-6.3-astra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-terra']) assert.deepEqual(await picker(model), [`${base},max,ultra`, 'medium'], model);
+    for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-5.6-sol']) assert.deepEqual(await picker(model), [`${base},max,ultra`, 'low'], model);
+    for (const model of ['gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini']) assert.deepEqual(await picker(model), [base, 'medium'], model);
+
+    // What the CLI reports wins for the models it lists; an effort the picker has no label for is not offered.
+    await writeFile(join(codexHome, 'models_cache.json'), JSON.stringify({ models: [
+      { slug: 'gpt-5.5', default_reasoning_level: 'high', supported_reasoning_levels: [{ effort: 'high' }, { effort: 'max' }, { effort: 'persistent' }] },
+    ] }));
+    assert.deepEqual(await picker('gpt-5.5'), ['high,max', 'high']);
+    assert.deepEqual(await picker('gpt-5.4'), [base, 'medium']);
   });
 
   it('rejects invalid models before creating a Codex session', async () => {
@@ -90,32 +85,6 @@ describe('Codex model validation', () => {
     await app.close();
   });
 
-  it('prefers a stable discovered Codex model', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'dueno-codex-models-'));
-    const cacheFile = join(dir, 'model-cache.json');
-    try {
-      const model = await getPreferredCodexModel({
-        forceRefresh: true,
-        cacheFile,
-        apiKey: 'test-key',
-        fetchImpl: async () => ({
-          ok: true,
-          async json() {
-            return {
-              data: [
-                { id: 'gpt-5.6' },
-                { id: 'gpt-5.4-mini' },
-              ],
-            };
-          },
-        }),
-      });
-      assert.equal(model, 'gpt-6.3-astra');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it('rejects removed Codex models returned by the API', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dueno-codex-models-'));
     const cacheFile = join(dir, 'model-cache.json');
@@ -139,22 +108,7 @@ describe('Codex model validation', () => {
       };
 
       const ids = (await listCodexModels(options)).map((entry) => entry.id);
-      assert.deepEqual(ids, [
-        'gpt-5.4',
-        'gpt-5.4-mini',
-        'gpt-5.5',
-        'gpt-5.6-luna',
-        'gpt-5.6-sol',
-        'gpt-5.6-terra',
-        'gpt-6-astra',
-        'gpt-6-luna',
-        'gpt-6-sol',
-        'gpt-6.1-sol',
-        'gpt-6.1-terra',
-        'gpt-6.2-astra',
-        'gpt-6.2-sol',
-        'gpt-6.3-astra',
-      ]);
+      assert.deepEqual(ids, offered);
       assert.equal(await isValidCodexModel('gpt-5.3-codex', options), false);
       assert.equal(await isValidCodexModel('gpt-5.3-codex-spark', options), false);
     } finally {

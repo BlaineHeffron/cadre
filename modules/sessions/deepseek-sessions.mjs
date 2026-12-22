@@ -28,12 +28,12 @@ import {
   removeDeepSeekAttemptCordis,
   writeDeepSeekAttemptCordis,
 } from './deepseek-mcp.mjs';
+import { defaultModelForProvider, isCatalogModel } from './models.mjs';
 import { withCadreEnv } from '../platform/cadre-env.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_CONFIG_PATH = resolve(REPO_ROOT, 'config/deepseek-acp.cordis.yml');
 const LOCAL_ACP_BINARY = resolve(REPO_ROOT, 'node_modules/.bin/dsh-acp-demo');
-const DEEPSEEK_MODELS = new Set(['deepseek-v4-pro', 'deepseek-flash', 'deepseek-v4-flash']);
 const LIST_BROADCAST_MS = 250;
 export const DEEPSEEK_ENV_ALLOWLIST = Object.freeze([
   'PATH', 'HOME', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'DEEPSEEK_API_KEY',
@@ -66,7 +66,7 @@ export function buildDeepSeekChildEnv({ sourceEnv = process.env, model, sessionR
   for (const key of DEEPSEEK_ENV_ALLOWLIST) {
     if (sourceEnv[key] != null && sourceEnv[key] !== '') env[key] = String(sourceEnv[key]);
   }
-  env.DEEPSEEK_MODEL = model || env.DEEPSEEK_MODEL || 'deepseek-v4-pro';
+  env.DEEPSEEK_MODEL = model || env.DEEPSEEK_MODEL || defaultModelForProvider('deepseek');
   if (sessionRoot) env.DSH_SESSION_ROOT = sessionRoot;
   env.DSH_PERMISSION_MODE = permissionMode || resolveDeepSeekPermissionMode(sourceEnv);
   if (homeDir) {
@@ -305,8 +305,8 @@ export async function deepseekSessionsPlugin(app, {
         error.statusCode = 400;
         throw error;
       }
-      const model = text(req.body?.model) || 'deepseek-v4-pro';
-      if (!DEEPSEEK_MODELS.has(model)) {
+      const model = text(req.body?.model) || defaultModelForProvider('deepseek');
+      if (!isCatalogModel('deepseek', model)) {
         const error = new Error(`Unsupported DeepSeek Harness model: ${model}`);
         error.statusCode = 400;
         error.code = 'unsupported_model';

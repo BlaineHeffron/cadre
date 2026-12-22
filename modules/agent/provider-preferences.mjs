@@ -1,18 +1,10 @@
-import { existsSync } from 'node:fs';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { buildAgentProviderCatalog, isModelCompatibleWithProvider, listAgentProviderDefinitions } from './provider-interface.mjs';
-import {
-  DEFAULT_CODEX_MODEL,
-  FAST_CLAUDE_MODEL,
-  defaultModelForSpawnType as unifiedDefaultModelForSpawnType,
-} from '../sessions/provider-models.mjs';
-import { ANTHROPIC_FALLBACK_MODELS } from '../sessions/model-catalog.mjs';
+import { MODEL_CATALOG, catalogModels, defaultModelForProvider, isCatalogModel, preferencesFile } from '../sessions/models.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
-import { legacyRootStatePath, runtimeStatePath } from '../ops/runtime-state.mjs';
+import { legacyRootStatePath } from '../ops/runtime-state.mjs';
 
-const DEFAULT_STORE_FILE = runtimeStatePath('agent_provider_preferences.json');
 const LEGACY_STORE_FILE = legacyRootStatePath('agent_provider_preferences.json');
 const HEADROOM_USERS_SCRIPT = fileURLToPath(new URL('../../scripts/headroom-users.sh', import.meta.url));
 
@@ -25,13 +17,13 @@ const DEFAULT_PREFERENCES = Object.freeze({
   graderSampleRate: null,
   graderModel: null,
   claudeCodeMode: false,
+  defaultModels: {},
   jobProviders: {},
   modelLadders: {},
 });
 
 // Jobs whose provider/model come from envProviderModel in config.mjs; Settings can override each one.
 export const JOB_PROVIDER_KEYS = ['githubAgents', 'fleetHygiene', 'dependencyWatch', 'skillsUpstream', 'jobOpportunities', 'repoQuality', 'architectureWatch'];
-const JOB_FALLBACK = Object.freeze({ provider: 'claude', model: 'claude-opus-5-6' });
 
 function jobProviderProblem(entry) {
   if (!listAgentProviderDefinitions().some((definition) => definition.id === entry?.provider)) return 'provider must be a known agent provider';
@@ -70,7 +62,7 @@ function normalizeModelLadders(input = {}) {
   return ladders;
 }
 
-const GRADER_MODELS = ANTHROPIC_FALLBACK_MODELS.map((entry) => entry.id);
+const MODEL_CHOICES = Object.fromEntries(Object.keys(MODEL_CATALOG).map((provider) => [provider, catalogModels(provider)]));
 const validRate = (value) => typeof value === 'number' && value >= 0 && value <= 1;
 
 function normalizePreferences(input = {}) {
@@ -83,8 +75,10 @@ function normalizePreferences(input = {}) {
     headroomEnabled: input?.headroomEnabled !== false,
     // null falls back to the env defaults in config.githubAgents.
     graderSampleRate: validRate(input?.graderSampleRate) ? input.graderSampleRate : null,
-    graderModel: GRADER_MODELS.includes(input?.graderModel) ? input.graderModel : null,
+    graderModel: isCatalogModel('claude', input?.graderModel) ? input.graderModel : null,
     claudeCodeMode: input?.claudeCodeMode === true,
+    // A saved model the catalog has since removed is dropped, so the catalog default applies.
+    defaultModels: Object.fromEntries(Object.entries(input?.defaultModels || {}).filter(([provider, model]) => isCatalogModel(provider, model))),
     jobProviders: normalizeJobProviders(input?.jobProviders),
     modelLadders: normalizeModelLadders(input?.modelLadders),
   };
@@ -108,16 +102,12 @@ function defaultMetadata(preferences) {
     preferredSingleAgent: preferredSingleAgent(normalized),
     preferredSingleProvider: preferredSingleProvider(normalized),
     providerCatalog: buildAgentProviderCatalog(normalized),
-    graderModels: GRADER_MODELS,
+    modelChoices: MODEL_CHOICES,
   };
 }
 
-function resolveStoreFile(storeFile) {
-  return resolve(storeFile || process.env.AGENT_PROVIDER_PREFERENCES_FILE || DEFAULT_STORE_FILE);
-}
-
 function readStoreSync(storeFile) {
-  const resolvedStoreFile = resolveStoreFile(storeFile);
+  const resolvedStoreFile = preferencesFile(storeFile);
   if (!existsSync(resolvedStoreFile)) return { ...DEFAULT_PREFERENCES };
   try {
     return normalizePreferences(JSON.parse(readFileSync(resolvedStoreFile, 'utf8')));
@@ -127,7 +117,7 @@ function readStoreSync(storeFile) {
 }
 
 async function readStore(storeFile) {
-  const resolvedStoreFile = resolveStoreFile(storeFile);
+  const resolvedStoreFile = preferencesFile(storeFile);
   const stateStore = buildPostgresJsonStore({
     namespace: 'agent_provider_preferences',
     filePath: resolvedStoreFile,
@@ -144,7 +134,7 @@ async function readStore(storeFile) {
 }
 
 async function writeStore(preferences, storeFile) {
-  const resolvedStoreFile = resolveStoreFile(storeFile);
+  const resolvedStoreFile = preferencesFile(storeFile);
   const stateStore = buildPostgresJsonStore({
     namespace: 'agent_provider_preferences',
     filePath: resolvedStoreFile,
@@ -173,8 +163,11 @@ export async function updateAgentProviderPreferences(input = {}, { storeFile } =
   if (input.graderSampleRate != null && !validRate(input.graderSampleRate)) {
     throw new TypeError('graderSampleRate must be a number from 0 to 1, or null for the env default');
   }
-  if (input.graderModel != null && !GRADER_MODELS.includes(input.graderModel)) {
-    throw new TypeError(`graderModel must be one of ${GRADER_MODELS.join(', ')}, or null for the env default`);
+  if (input.graderModel != null && !isCatalogModel('claude', input.graderModel)) {
+    throw new TypeError(`graderModel must be one of ${MODEL_CHOICES.claude.map((entry) => entry.id).join(', ')}, or null for the env default`);
+  }
+  for (const [provider, model] of Object.entries(input.defaultModels || {})) {
+    if (model !== null && !isCatalogModel(provider, model)) throw new TypeError(`defaultModels.${provider} must be a ${provider} model in the catalog, or null for the catalog default`);
   }
   for (const [job, entry] of Object.entries(input.jobProviders || {})) {
     const problem = !JOB_PROVIDER_KEYS.includes(job) ? 'is not a known job' : entry === null ? '' : jobProviderProblem(entry);
@@ -188,7 +181,8 @@ export async function updateAgentProviderPreferences(input = {}, { storeFile } =
   const next = normalizePreferences({
     ...current,
     ...input,
-    // A partial map: each named job is replaced, null clears it.
+    // Partial maps: each named entry is replaced, null clears it.
+    defaultModels: { ...current.defaultModels, ...input.defaultModels },
     jobProviders: { ...current.jobProviders, ...input.jobProviders },
     modelLadders: { ...current.modelLadders, ...input.modelLadders },
   });
@@ -202,13 +196,14 @@ export async function resolveGraderSettings(defaults = {}, { storeFile } = {}) {
   return { sampleRate: saved.graderSampleRate ?? defaults.sampleRate ?? 0, model: saved.graderModel ?? defaults.model };
 }
 
-// Settings > the job's current env/code pair; a disabled provider runs on claude/opus with one warning. Read on every launch.
+// Settings > the job's current env/code pair; a disabled provider runs on the Claude default with one warning. Read on every launch.
 export async function resolveJobProviderModel(job, pair = {}, { storeFile, logger = console } = {}) {
   const preferences = await getAgentProviderPreferences({ storeFile });
   const chosen = preferences.jobProviders[job] || { provider: pair.provider || '', model: pair.model || '' };
   if (preferences.availableProviders.includes(chosen.provider)) return chosen;
-  logger.warn(`${job}: provider ${chosen.provider || '(none)'} is disabled; running on ${JOB_FALLBACK.provider}/${JOB_FALLBACK.model}`);
-  return { ...JOB_FALLBACK };
+  const model = defaultModelForProvider('claude');
+  logger.warn(`${job}: provider ${chosen.provider || '(none)'} is disabled; running on claude/${model}`);
+  return { provider: 'claude', model };
 }
 
 export function availableSpawnTypes(preferences = DEFAULT_PREFERENCES, capabilityOptions = {}) {
@@ -271,26 +266,6 @@ export function resolveSpawnType(requested, preferences = DEFAULT_PREFERENCES) {
     return normalizedPreferences.deepseek ? 'deepseek' : preferredSingleAgent(normalizedPreferences);
   }
   return preferredSingleAgent(normalizedPreferences);
-}
-
-export function defaultModelForSpawnType(spawnType, { fast = false } = {}) {
-  return unifiedDefaultModelForSpawnType(spawnType, { fast });
-}
-
-export function resolveTaskModel(requestedModel, spawnType, { fast = false } = {}) {
-  const normalized = String(requestedModel || '').trim();
-  return normalized || defaultModelForSpawnType(spawnType, { fast });
-}
-
-export function resolveCollabModels(preferences = DEFAULT_PREFERENCES, requested = {}, capabilityOptions = {}) {
-  const normalized = normalizePreferences(preferences);
-  const codexModel = String(requested?.codexModel || '').trim() || DEFAULT_CODEX_MODEL;
-  const claudeModel = String(requested?.claudeModel || '').trim() || FAST_CLAUDE_MODEL;
-  return {
-    codexModel,
-    claudeModel,
-    enabled: availableInteractiveProviders(normalized, capabilityOptions).length >= 2,
-  };
 }
 
 export async function agentProviderPreferencesPlugin(app, opts = {}) {

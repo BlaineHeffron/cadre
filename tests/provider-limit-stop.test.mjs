@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readHookEventsSince, recordHookPayload, registerHookSessionRegistry } from '../modules/agent/hook-events.mjs';
 import { readHookDerivedState } from '../modules/session-state/providers/hook.mjs';
+import { MODEL_CATALOG } from '../modules/sessions/models.mjs';
 import { createAgentBusHarness } from './helpers/agent-bus-test-harness.mjs';
 
 // Captured: agy's CLI log (~/.gemini/antigravity-cli/log, 2026-12-01, session 660f9043) logged this error when the
@@ -123,7 +124,11 @@ test('a Claude usage-limit StopFailure reaches its room, and a returnResults agy
     && message.from.sessionId === 'agy-child' && message.body.includes('Individual quota reached'))));
 });
 
-test('a Fable session stopped by a limit or an unavailable model restarts on Opus with its prompt and tells its room; Opus does not', async (t) => {
+test('a Fable session stopped by a limit or an unavailable model restarts on the Claude default with its prompt and tells its room; Opus does not', async (t) => {
+  // Not the shipped default, so the fallback is seen to follow it.
+  const shipped = MODEL_CATALOG.claude.defaultModel;
+  MODEL_CATALOG.claude.defaultModel = 'claude-opus-4-8';
+  t.after(() => { MODEL_CATALOG.claude.defaultModel = shipped; });
   const restarts = [];
   const { h, add, notices, sessions } = await setup(t, async (app) => app.post('/api/claude/sessions/:id/restart', async (req) => {
     restarts.push([req.params.id, req.body.model]);
@@ -152,12 +157,12 @@ test('a Fable session stopped by a limit or an unavailable model restarts on Opu
   const fallbacks = (id) => h.store.listMessages().filter((message) => message.from.sessionId === id && message.body.includes('fell back'));
   assert.ok(await settle(() => fallbacks('fable-limit').length && fallbacks('fable-gone').length && notices('opus-limit').length));
   await delay(200);
-  assert.deepEqual(restarts.sort(), [['fable-gone', 'claude-opus-5-6'], ['fable-limit', 'claude-opus-5-6']]);
+  assert.deepEqual(restarts.sort(), [['fable-gone', 'claude-opus-4-8'], ['fable-limit', 'claude-opus-4-8']]);
   assert.ok(['fable-limit', 'fable-gone'].every((id) => h.injected.claude.includes(`Review for ${id}`)));
   assert.equal(h.injected.claude.includes('Review for opus-limit'), false);
   assert.equal(fallbacks('fable-limit')[0].threadId, room.id);
-  assert.match(fallbacks('fable-limit')[0].body, /^Cadre: claude:fable-limit fell back from claude-fable-5-2 to claude-opus-5-6: Provider limit: You've hit your limit/);
-  assert.match(fallbacks('fable-gone')[0].body, /fell back from claude-fable-5-2 to claude-opus-5-6: There's an issue with the selected model/);
+  assert.match(fallbacks('fable-limit')[0].body, /^Cadre: claude:fable-limit fell back from claude-fable-5-2 to claude-opus-4-8: Provider limit: You've hit your limit/);
+  assert.match(fallbacks('fable-gone')[0].body, /fell back from claude-fable-5-2 to claude-opus-4-8: There's an issue with the selected model/);
   assert.deepEqual(['fable-limit', 'fable-gone', 'opus-limit', 'fable-old', 'fable-ended'].map((id) => fallbacks(id).length), [1, 1, 0, 0, 0]);
   assert.equal(['old', 'ended'].some((id) => h.injected.claude.includes(`Review for fable-${id}`)), false);
   assert.deepEqual([notices('fable-limit').length, notices('fable-gone').length], [0, 0]);
