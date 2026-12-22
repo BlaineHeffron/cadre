@@ -1,6 +1,6 @@
 import { html } from 'htm/preact';
 import { signal } from '@preact/signals';
-import { useEffect, useMemo } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import { api } from '../app/api.mjs';
 
 export function FolderPicker({ onSelect, onCancel }) {
@@ -9,6 +9,9 @@ export function FolderPicker({ onSelect, onCancel }) {
   const root = useMemo(() => signal(''), []);
   const loading = useMemo(() => signal(false), []);
   const error = useMemo(() => signal(''), []);
+  const query = useMemo(() => signal(''), []);
+  const matches = useMemo(() => signal(null), []); // null until the current query has results
+  const searchInput = useRef(null);
 
   async function browse(relPath) {
     loading.value = true;
@@ -27,6 +30,26 @@ export function FolderPicker({ onSelect, onCancel }) {
   }
 
   useEffect(() => { browse(''); }, []);
+  useLayoutEffect(() => { searchInput.current?.focus(); }, []);
+
+  const term = query.value.trim();
+  useEffect(() => {
+    matches.value = null;
+    error.value = '';
+    if (!term) return undefined;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await api.get(`/files/folders?q=${encodeURIComponent(term)}`);
+        if (!active) return;
+        root.value = data.root;
+        matches.value = data.folders;
+      } catch (e) {
+        if (active) error.value = e.message;
+      }
+    }, 120);
+    return () => { active = false; clearTimeout(timer); };
+  }, [term]);
 
   function openDir(name) {
     const next = currentPath.value ? `${currentPath.value}/${name}` : name;
@@ -56,7 +79,26 @@ export function FolderPicker({ onSelect, onCancel }) {
         <button class="btn" type="button" style="padding:2px 8px; font-size:var(--fs-xs)" onclick=${onCancel}>Cancel</button>
       </div>
 
-      <!-- Breadcrumb -->
+      <div style="padding:8px 12px; border-bottom:1px solid var(--border)">
+        <input
+          ref=${searchInput}
+          class="input"
+          type="search"
+          style="width:100%"
+          aria-label="Search folders"
+          placeholder="Type to search folders, Enter picks the first"
+          autocomplete="off"
+          value=${query.value}
+          onInput=${e => { query.value = e.target.value; }}
+          onKeyDown=${e => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault(); // never submit the form around the picker
+            if (matches.value?.length) selectPath(matches.value[0]);
+          }} />
+      </div>
+
+      <!-- Breadcrumb; like the footer, it acts on the browsed folder, which a search hides -->
+      ${term ? null : html`
       <div style="display:flex; align-items:center; gap:4px; padding:6px 12px; border-bottom:1px solid var(--border); font-size:var(--fs-xs); flex-wrap:wrap; min-height:32px">
         <button
           type="button"
@@ -75,10 +117,11 @@ export function FolderPicker({ onSelect, onCancel }) {
           `;
         })}
       </div>
+      `}
 
       <!-- Directory list -->
       <div style="max-height:240px; overflow-y:auto">
-        ${currentPath.value ? html`
+        ${currentPath.value && !term ? html`
           <button
             type="button"
             onclick=${goUp}
@@ -91,11 +134,21 @@ export function FolderPicker({ onSelect, onCancel }) {
           </button>
         ` : null}
 
-        ${loading.value ? html`
+        ${!error.value && (term ? !matches.value : loading.value) ? html`
           <div style="padding:16px 12px; text-align:center; color:var(--text-muted); font-size:var(--fs-xs)">Loading...</div>
         ` : error.value ? html`
           <div style="padding:16px 12px; text-align:center; color:var(--danger); font-size:var(--fs-xs)">${error.value}</div>
-        ` : items.value.length === 0 ? html`
+        ` : term ? (matches.value.length ? matches.value.map((path) => html`
+          <button
+            key=${path}
+            class="btn"
+            type="button"
+            style="display:block; width:100%; padding:6px 12px; border:none; border-bottom:1px solid var(--border); border-radius:0; background:transparent; color:var(--text-primary); font-family:var(--font-mono); font-size:var(--fs-sm); text-align:left; white-space:normal; overflow-wrap:anywhere"
+            onclick=${() => selectPath(path)}
+          >${path}</button>
+        `) : html`
+          <div style="padding:16px 12px; text-align:center; color:var(--text-muted); font-size:var(--fs-xs)">No matching folders</div>
+        `) : items.value.length === 0 ? html`
           <div style="padding:16px 12px; text-align:center; color:var(--text-muted); font-size:var(--fs-xs)">No subdirectories</div>
         ` : items.value.map(item => html`
           <div
@@ -123,6 +176,7 @@ export function FolderPicker({ onSelect, onCancel }) {
         `)}
       </div>
 
+      ${term ? null : html`
       <div style="display:flex; align-items:center; justify-content:space-between; padding:8px 12px; border-top:1px solid var(--border); background:var(--bg-surface)">
         <span style="font-size:var(--fs-xs); color:var(--text-muted); font-family:var(--font-mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:70%">
           Click a folder name to select it. Use Open to browse deeper.
@@ -131,6 +185,7 @@ export function FolderPicker({ onSelect, onCancel }) {
           Use Current
         </button>
       </div>
+      `}
     </div>
   `;
 }

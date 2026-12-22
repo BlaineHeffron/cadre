@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -36,6 +36,23 @@ describe('Files module', () => {
     assert.equal(JSON.parse(inside.body).type, 'file');
     const outside = await app.inject({ url: `/api/files/info?path=${encodeURIComponent('/etc/hostname')}` });
     assert.equal(outside.statusCode, 400);
+  });
+
+  it('finds folders by name at any searched depth, shallowest first', async () => {
+    for (const dir of ['cadre/tests/unit', 'work/cadre-live', 'other/tests', 'a/b/c/cadre', '.cadre', 'node_modules/cadre']) {
+      mkdirSync(join(root, dir), { recursive: true });
+    }
+    writeFileSync(join(root, 'cadre.txt'), '');
+    symlinkSync(tmpdir(), join(root, 'cadre-link'));
+    const search = async (q) => {
+      const response = await app.inject({ url: `/api/files/folders?q=${encodeURIComponent(q)}` });
+      assert.equal(response.statusCode, 200);
+      return response.json();
+    };
+    assert.deepEqual(await search('CADRE'), { root: realpathSync(root), folders: ['cadre', 'work/cadre-live'] });
+    assert.deepEqual((await search('cadre/tests')).folders, ['cadre/tests']);
+    assert.deepEqual((await search('cad unit')).folders, ['cadre/tests/unit']);
+    assert.deepEqual((await search(' ')).folders, []);
   });
 
   it('uploads a file into the selected directory', async () => {

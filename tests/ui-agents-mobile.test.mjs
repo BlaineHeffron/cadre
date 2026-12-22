@@ -31,8 +31,10 @@ test('phone Agents page leads with sessions, keeps bulk actions folded until use
   app.get('/api/claude/sessions', () => ({ sessions }));
   // The built-in default profile selects no servers, so nothing has been removed and Advanced stays shut.
   const any = ['claude', 'codex', 'pi'];
-  app.get('/api/agents/mcp-servers', () => ({ defaultProfileId: 'default', profiles: [{ id: 'default', serverIds: [] }, { id: 'cadre', serverIds: ['dueno'] }], servers: [{ id: 'dueno', providers: any, runtimes: any, availability: { state: 'configured' } }] }));
+  app.get('/api/agents/mcp-servers', () => ({ defaultProfileId: 'default', profiles: [{ id: 'default', serverIds: [] }, { id: 'cadre', serverIds: ['dueno'] }, { id: 'dueno-full', serverIds: ['dueno'] }], servers: [{ id: 'dueno', providers: any, runtimes: any, availability: { state: 'configured' } }] }));
   app.get('/api/agents/skills', () => ({ skills: [{ id: 'review', name: 'Review' }] }));
+  app.get('/api/files/browse', () => ({ root: '/home/me', path: '', items: [{ name: 'repo', type: 'dir' }] }));
+  app.get('/api/files/folders', (req) => ({ root: '/home/me', folders: ['repo', 'work/repo-two'].filter((path) => path.includes(req.query.q)) }));
   app.get('/api/*', () => ({ sessions: [] }));
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN, headless: true, args: ['--no-sandbox'] });
@@ -141,6 +143,20 @@ test('phone Agents page leads with sessions, keeps bulk actions folded until use
   assert.equal(await page.getByPlaceholder('Optional label').isVisible(), true);
   assert.equal(await page.getByRole('checkbox', { name: /Coordinator/ }).isVisible(), true);
   assert.equal(await page.getByRole('alert').count(), 0, 'no dueno warning on the empty default profile');
+  // Coordinator selects every Cadre tool, gives it back when unticked, and leaves another chosen profile alone.
+  const mcpProfile = page.locator('.mcp-selector-control select');
+  // The selector follows the form's value a render later, so wait for it.
+  const profileIs = (id) => page.waitForFunction((want) => document.querySelector('.mcp-selector-control select').value === want, id);
+  const coordinator = page.getByRole('checkbox', { name: /Coordinator/ });
+  await coordinator.check();
+  await profileIs('dueno-full');
+  assert.equal(await page.getByRole('checkbox', { name: /dueno/ }).isChecked(), true);
+  await coordinator.uncheck();
+  await profileIs('default');
+  await mcpProfile.selectOption('cadre');
+  await coordinator.check();
+  await profileIs('cadre');
+  await coordinator.uncheck();
   // Unchecking dueno from a profile that has it still warns.
   await page.locator('.mcp-selector-control select').selectOption('cadre');
   await page.getByRole('checkbox', { name: /dueno/ }).uncheck();
@@ -174,6 +190,18 @@ test('phone Agents page leads with sessions, keeps bulk actions folded until use
   await page.keyboard.press('Escape');
   assert.equal(await dialog.isVisible(), true, 'the draft survives picker, Escape, Escape');
   assert.equal(await prompt.innerText(), 'draft');
+  // Browse opens ready to type; Enter takes the first match without submitting the form.
+  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  const folderSearch = page.getByRole('searchbox', { name: 'Search folders' });
+  assert.equal(await folderSearch.evaluate((el) => el === document.activeElement), true, 'the folder search has focus');
+  await page.keyboard.type('two');
+  await page.getByRole('button', { name: 'work/repo-two', exact: true }).waitFor();
+  assert.equal(await page.locator('.new-agent-folder-picker').getByRole('button', { name: 'repo', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Use Current' }).count(), 0, 'a search hides the browsed folder controls');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#agents-workdir-input').inputValue(), '/home/me/work/repo-two');
+  assert.equal(await page.locator('.new-agent-folder-picker').count(), 0);
+  assert.equal(await dialog.isVisible(), true);
   await prompt.fill('');
   await page.mouse.click(10, 20);
   assert.equal(await dialog.count(), 0, 'an empty form closes from the backdrop');
