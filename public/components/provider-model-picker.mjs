@@ -1,6 +1,6 @@
 // The provider, model and thinking-level fields of the new-session form, shared with Hand off….
 import { html } from 'htm/preact';
-import { useEffect } from 'preact/hooks';
+import { useLayoutEffect } from 'preact/hooks';
 import { api } from '../app/api.mjs';
 import { normalizeProvider } from '../app/agent-session-nav.mjs';
 import { addToast } from '../app/state.mjs';
@@ -92,8 +92,8 @@ export function ProviderModelFields({ catalog, value, onChange, afterProvider = 
     : [{ id: 'codex', label: 'Codex' }, { id: 'claude', label: 'Claude' }];
   const modelChoices = withDefaultModelChoice(provider, catalog?.models?.[provider] || [], catalog);
   const setModel = (model, next = provider) => onChange({ provider: next, model, thinkingLevel: defaultThinkingLevelFor(next, model, catalog) });
-  // A form opened before the catalog loaded has no default model or thinking level yet.
-  useEffect(() => {
+  // A form opened before the catalog loaded has no default model or thinking level yet; fill them before it paints.
+  useLayoutEffect(() => {
     if (!catalog?.providers?.length || (value.model && value.thinkingLevel)) return;
     const model = value.model || defaultModelForProvider(provider, catalog);
     onChange({ provider, model, thinkingLevel: value.thinkingLevel || defaultThinkingLevelFor(provider, model, catalog) });

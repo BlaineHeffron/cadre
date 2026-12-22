@@ -35,7 +35,7 @@ test('a default saved in Settings is what the new-session form offers, even when
   </script>`)));
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  app.get('/api/agent-bus/model-catalog', async () => { await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}) }); });
+  app.get('/api/agent-bus/model-catalog', async () => { await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}), listAgyModelsImpl: async () => catalogModels('agy') }); });
   app.get('/api/agents/providers', () => ({ providers: buildAgentProviderCatalog({}, { agyAvailable: true }) }));
   const posted = [];
   app.post('/api/*', (req) => { posted.push(req.body); return { id: 'x1' }; });
