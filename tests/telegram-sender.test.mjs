@@ -761,7 +761,7 @@ describe('telegram sender links', () => {
         'https://a.example/end', 'https://a.example/b', 'https://a.example/c',
         'https://en.wikipedia.org/wiki/Foo_(bar)', 'https://en.wikipedia.org/wiki/Foo_(bar)',
       ]);
-      assert.ok(sent.entities.every(({ type }) => type === 'url'));
+      assert.ok(sent.entities.every(({ type, offset, length, url }) => type === 'text_link' && url === sent.text.slice(offset, offset + length)));
     });
   });
 
@@ -774,7 +774,7 @@ describe('telegram sender links', () => {
       await sender.sendMessagePages(text, { threadId: 5 });
       const pages = calls.map((call) => call.body);
       assert.ok(pages.length > 1);
-      assert.deepEqual(pages.flatMap((page) => linked(page)), [['url', bugUrl]]);
+      assert.deepEqual(pages.flatMap((page) => linked(page)), [['text_link', bugUrl]]);
       assert.equal(pages.map((page) => page.text.replace(/^\[\d+\/\d+\] /, '')).join(''), text);
     });
   });
@@ -800,7 +800,7 @@ describe('telegram sender links', () => {
       const calls = [];
       const sender = new TelegramSender({ stateDir, fetchImpl: buildFetchRecorder(calls) });
       await sender.editMessageText(7, `**${bugUrl}**`);
-      assert.deepEqual(linked(calls[0].body), [['url', bugUrl]]);
+      assert.deepEqual(linked(calls[0].body), [['text_link', bugUrl]]);
     });
   });
 });
