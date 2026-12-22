@@ -139,10 +139,13 @@ export function pagedMessages(text = '', maxLength = DEFAULT_MAX_MESSAGE_LENGTH)
   return chunks.map((chunk, index) => `[${index + 1}/${total}] ${chunk}`);
 }
 
-// Explicit `url` entities, so Telegram's own detection cannot run a link into markdown like `**`.
+// `text_link` entities, so Telegram cannot run a link into markdown like `**`: it re-detects
+// a `url` entity's extent itself, but keeps a `text_link` as sent.
 // Text without a link is sent exactly as before, with no `entities` field.
 function linkEntities(text) {
-  const entities = urlEntities(text);
+  const entities = urlEntities(text).map(({ offset, length }) => ({
+    type: 'text_link', offset, length, url: text.slice(offset, offset + length),
+  }));
   return entities.length ? { entities } : {};
 }
 
