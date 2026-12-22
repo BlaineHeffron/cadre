@@ -295,6 +295,9 @@ describe('MCP launch preflight', () => {
       ADS_API_KEY: 'dummy-ads-key',
       OPENALEX_EMAIL: 'openalex@example.test',
       UNPAYWALL_EMAIL: 'unpaywall@example.test',
+      PAPER_SEARCH_INSTITUTION_NAME: 'Example University',
+      PAPER_SEARCH_LIBRARY_PROXY_URL: 'https://proxy.example.test/login',
+      PAPER_SEARCH_DATA_DIR: '/dummy/paper-search-data',
     };
 
     for (const [stdioEnv, forwarded] of [[{ ...keys, UNRELATED_SECRET: 'dummy-unrelated-secret' }, keys], [{ UNRELATED_SECRET: 'dummy-unrelated-secret' }, {}]]) {

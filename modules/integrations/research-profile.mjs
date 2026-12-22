@@ -19,6 +19,9 @@ export const PAPER_SEARCH_ENV_KEYS = Object.freeze([
   'ADS_API_KEY',
   'OPENALEX_EMAIL',
   'UNPAYWALL_EMAIL',
+  'PAPER_SEARCH_INSTITUTION_NAME',
+  'PAPER_SEARCH_LIBRARY_PROXY_URL',
+  'PAPER_SEARCH_DATA_DIR',
 ]);
 
 export function researchProfilePaths(source = {}) {
