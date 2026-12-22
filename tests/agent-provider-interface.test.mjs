@@ -106,6 +106,7 @@ describe('Agent provider interface', () => {
     assert.equal(isModelCompatibleWithProvider('antigravity', 'gemini-4-argon-high'), false);
     // Gemini 4 now belongs to Google's Antigravity CLI provider.
     assert.equal(inferAgentProviderFromModel('gemini-4-argon-high'), 'agy');
+    assert.equal(inferAgentProviderFromModel('gemini-helium-high'), 'agy');
     assert.equal(inferAgentProviderFromModel('gemini-3.5-flash'), 'google');
     assert.equal(inferAgentProviderFromModel('glm-5.2'), 'opencode-go');
     assert.equal(inferAgentProviderFromModel('kimi-k3'), 'opencode-go');
@@ -218,10 +219,11 @@ describe('Agent provider interface', () => {
       assert.equal(isModelCompatibleWithProvider('claude', 'claude-fable-5-2'), true);
     });
 
-  it('accepts GPT-6.1 Sol/Luna, Opus 5.5, and Grok 4.7', () => {
+  it('accepts GPT-6 family, Opus 5.5, and Grok 4.7 ids', () => {
     assert.equal(isModelCompatibleWithProvider('codex', 'gpt-6-astra'), true);
     assert.equal(isModelCompatibleWithProvider('codex', 'gpt-6.1-sol'), true);
     assert.equal(isModelCompatibleWithProvider('codex', 'gpt-6-luna'), true);
+    assert.equal(isModelCompatibleWithProvider('codex-app-server', 'gpt-6.3-astra'), true);
     assert.equal(isModelCompatibleWithProvider('claude', 'claude-opus-5-5'), true);
     assert.equal(isModelCompatibleWithProvider('xai', 'grok-4.7'), true);
   });
@@ -232,11 +234,11 @@ describe('Agent provider interface', () => {
 
     assert.deepEqual(
       resolveCompatibleProviderModelPair({ provider: 'codex', model: '', logger }),
-      { provider: 'codex', model: 'gpt-6.1-sol' },
+      { provider: 'codex', model: 'gpt-6.3-astra' },
     );
     assert.deepEqual(
       resolveCompatibleProviderModelPair({ provider: 'xai', model: '', logger }),
-      { provider: 'xai', model: 'grok-4.6' },
+      { provider: 'xai', model: 'grok-4.7' },
     );
     assert.deepEqual(
       resolveCompatibleProviderModelPair({
@@ -245,7 +247,7 @@ describe('Agent provider interface', () => {
         label: 'githubAgents',
         logger,
       }),
-      { provider: 'codex', model: 'gpt-6.1-sol' },
+      { provider: 'codex', model: 'gpt-6.3-astra' },
     );
     assert.match(logs[0], /githubAgents: incompatible provider\/model pair codex\/grok-4\.6/);
     assert.deepEqual(
@@ -299,7 +301,7 @@ describe('assertAgentProviderModelPair backend branches', () => {
       () => assertAgentProviderModelPair('deepseek', 'deepseek-v9'),
       (error) => error?.statusCode === 400
         && /Unsupported DeepSeek Harness model "deepseek-v9"/.test(error.message)
-        && /deepseek-v4-pro, deepseek-v4-flash/.test(error.message),
+        && /deepseek-v4-pro, deepseek-flash, deepseek-v4-flash/.test(error.message),
     );
   });
 

@@ -42,7 +42,7 @@ describe('command center AI', () => {
     assert.equal(normalizeCommandCenterProvider('codex'), 'codex');
   });
 
-  it('defaults to flagship Codex GPT-6.1 Sol medium when codex is enabled', () => {
+  it('defaults to flagship Codex GPT-6.3 Astra medium when codex is enabled', () => {
     const result = getDefaultCommandCenterTarget({
       codexEnabled: true,
       claudeEnabled: false,
@@ -50,7 +50,7 @@ describe('command center AI', () => {
 
     assert.deepEqual(result, {
       provider: 'codex',
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.3-astra',
       backendType: 'codex',
       runtime: 'codex',
       thinkingLevel: 'medium',
@@ -65,7 +65,7 @@ describe('command center AI', () => {
 
     assert.deepEqual(result, {
       provider: 'codex',
-      model: 'gpt-6.1-sol',
+      model: 'gpt-6.3-astra',
       backendType: 'codex',
       runtime: 'codex',
       thinkingLevel: 'medium',
@@ -96,7 +96,7 @@ describe('command center AI', () => {
 
     assert.deepEqual(result, {
       defaultProvider: 'codex',
-      defaultModel: 'gpt-6.1-sol',
+      defaultModel: 'gpt-6.3-astra',
       providers: [{ id: 'codex', label: 'Codex' }],
       available: [{ id: 'gpt-5.4', label: 'GPT-5.4', provider: 'codex' }],
     });

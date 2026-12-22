@@ -6,6 +6,7 @@
     thinking: enabled
     reasoningEffort: max
     models:
+      - id: deepseek-flash
       - id: deepseek-v4-flash
       - id: deepseek-v4-pro
 

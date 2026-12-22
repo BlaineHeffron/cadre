@@ -1338,12 +1338,12 @@ describe('scheduled agents routes', () => {
     const setup = await app.inject({ method: 'POST', url: '/api/fleet/hygiene-audit/setup' });
     assert.equal(setup.statusCode, 200);
     assert.equal(setup.json().task.provider, 'codex');
-    assert.equal(setup.json().task.model, 'gpt-6.1-sol');
+    assert.equal(setup.json().task.model, 'gpt-6.3-astra');
 
     const run = await app.inject({ method: 'POST', url: '/api/fleet/hygiene-audit/run-now' });
     assert.equal(run.statusCode, 200);
     assert.equal(launches[0].provider, 'codex');
-    assert.equal(launches[0].model, 'gpt-6.1-sol');
+    assert.equal(launches[0].model, 'gpt-6.3-astra');
     await app.close();
   });
 
@@ -1522,7 +1522,7 @@ describe('scheduled agents routes', () => {
     const setup = await app.inject({ method: 'POST', url: '/api/fleet/dependency-watch/setup' });
     assert.equal(setup.statusCode, 200);
     assert.equal(setup.json().task.provider, 'codex');
-    assert.equal(setup.json().task.model, 'gpt-6.1-sol');
+    assert.equal(setup.json().task.model, 'gpt-6.3-astra');
     await app.close();
   });
 

@@ -72,7 +72,7 @@ describe('Pi model catalog', () => {
 
     assert.equal(first.source, 'pi');
     assert.deepEqual(first.providers.map((entry) => entry.id), ['xai', 'google', 'opencode-go', 'openrouter']);
-    assert.deepEqual(first.providers.map((entry) => entry.defaultModel), ['grok-4.6', 'gemini-3.5-flash', 'glm-5.2', 'z-ai/glm-5.3-flash']);
+    assert.deepEqual(first.providers.map((entry) => entry.defaultModel), ['grok-4.7', 'gemini-3.5-flash', 'glm-5.2', 'z-ai/glm-5.3-flash']);
     assert.equal(second.source, 'pi');
     assert.equal(calls.length, 1);
     assert.equal(calls[0][0], 'pi');
@@ -148,25 +148,39 @@ describe('Pi model catalog', () => {
       xai: ['grok-4.3', 'grok-4.5', 'grok-4.6', 'grok-4.7', 'grok-build-0.1'],
       google: ['gemini-3.5-flash'],
       'opencode-go': [
+        'claude-haiku-5-5',
         'deepseek-v4-flash',
         'deepseek-v4-pro',
+        'deepseek-v4.1-flash',
+        'gemini-4-argon',
         'glm-5.1',
         'glm-5.2',
         'glm-5.3',
+        'glm-5.3-flash',
         'gpt-5.6-luna',
+        'gpt-6-luna',
         'grok-4.5',
+        'grok-4.7',
         'hy3',
+        'hy4',
+        'iceman-contributor-free',
         'kimi-k2.6',
         'kimi-k2.7-code',
         'kimi-k3',
+        'kimi-k3.1-pro',
         'mimo-v2.5',
         'mimo-v2.5-pro',
+        'mimo-v2.6-flash',
+        'mimo-v2.6-pro',
         'minimax-m2.7',
         'minimax-m3',
+        'minimax-m3.1-flash',
         'qwen3.6-plus',
         'qwen3.7-max',
         'qwen3.7-plus',
+        'qwen3.8-flash',
         'qwen3.8-max',
+        'qwen4-max',
       ],
       openrouter: ['google/gemini-4-carbon', 'z-ai/glm-5.3-flash'],
     });
