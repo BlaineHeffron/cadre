@@ -26,7 +26,12 @@ describe('Codex model validation', () => {
         'gpt-5.6-terra',
         'gpt-6-astra',
         'gpt-6-luna',
+        'gpt-6-sol',
         'gpt-6.1-sol',
+        'gpt-6.1-terra',
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
+        'gpt-6.3-astra',
       ]);
       assert.equal(await isValidCodexModel('gpt-5.4', { forceRefresh: true, cacheFile, env: {} }), true);
       assert.equal(await isValidCodexModel('gpt-5.4-mini', { forceRefresh: true, cacheFile, env: {} }), true);
@@ -44,6 +49,20 @@ describe('Codex model validation', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('offers the picker effort levels and default each Codex model supports', async () => {
+    globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
+    const { codexReasoningLevels, defaultModelForProvider, defaultThinkingLevelFor } = await import('../public/components/provider-model-picker.mjs');
+    const top = (model) => codexReasoningLevels(model).at(-1).id;
+    assert.equal(defaultModelForProvider('codex'), 'gpt-6.3-astra');
+    for (const model of ['gpt-6.3-astra', 'gpt-6-astra', 'gpt-6-sol']) {
+      assert.deepEqual([top(model), defaultThinkingLevelFor('codex', model)], ['ultra', 'medium'], model);
+    }
+    for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-5.6-sol']) {
+      assert.deepEqual([top(model), defaultThinkingLevelFor('codex', model)], ['ultra', 'low'], model);
+    }
+    assert.deepEqual([top('gpt-6-luna'), defaultThinkingLevelFor('codex', 'gpt-6-luna')], ['xhigh', 'medium']);
   });
 
   it('rejects invalid models before creating a Codex session', async () => {
@@ -91,7 +110,7 @@ describe('Codex model validation', () => {
           },
         }),
       });
-      assert.equal(model, 'gpt-6.1-sol');
+      assert.equal(model, 'gpt-6.3-astra');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -129,7 +148,12 @@ describe('Codex model validation', () => {
         'gpt-5.6-terra',
         'gpt-6-astra',
         'gpt-6-luna',
+        'gpt-6-sol',
         'gpt-6.1-sol',
+        'gpt-6.1-terra',
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
+        'gpt-6.3-astra',
       ]);
       assert.equal(await isValidCodexModel('gpt-5.3-codex', options), false);
       assert.equal(await isValidCodexModel('gpt-5.3-codex-spark', options), false);

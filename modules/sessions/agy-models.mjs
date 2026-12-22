@@ -10,12 +10,15 @@ const variants = (base, label, efforts) => efforts.map((effort) => ({
   id: `${base}-${effort}`, label: `${label} (${effort === 'xhigh' ? 'XHigh' : effort[0].toUpperCase() + effort.slice(1)})`,
 }));
 
-// `agy models` as of agy 1.5.12; the effort is part of the id.
+// `agy models` as of agy 1.6.1, plus ids earlier releases listed; the effort is part of the id.
 export const AGY_FALLBACK_MODELS = Object.freeze([
   ...variants('gemini-4-neon', 'Gemini 4 Neon', ['medium', 'low', 'high', 'xhigh']),
+  ...variants('gemini-4-carbon', 'Gemini 4 Carbon', ['medium', 'low', 'high']),
+  ...variants('gemini-helium', 'Gemini Helium', ['medium', 'low', 'high', 'xhigh']),
   ...variants('gemini-4-argon', 'Gemini 4 Argon', ['medium', 'low', 'high']),
   ...variants('gemini-4-hydrogen', 'Gemini 4 Hydrogen', ['medium', 'low', 'high', 'xhigh']),
   { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+  { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
   { id: 'gemini-pro-orchestrator-g1-pro', label: 'Orchestrator (Argon)' },
   ...variants('gemini-3.8-flash', 'Gemini 3.8 Flash', ['medium', 'low', 'high']),
   ...variants('claude-opus-5-5', 'Claude Opus 5.5', ['medium', 'low', 'high']),

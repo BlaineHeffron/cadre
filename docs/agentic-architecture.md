@@ -159,7 +159,7 @@ Current provider mapping:
 - `google` (`gemini` alias) -> backend `pi`, runtime `pi`, Pi provider `google`
 - `opencode-go` (`opencode` alias) -> backend `pi`, runtime `pi`, Pi provider `opencode-go`
 - `openrouter` -> backend `pi`, runtime `pi`, Pi provider `openrouter`
-- `agy` (`gemini-4-*` models) -> backend `agy`, runtime `agy`: Google's unmodified interactive
+- `agy` (`gemini-4-*` and `gemini-helium-*` models) -> backend `agy`, runtime `agy`: Google's unmodified interactive
   Antigravity CLI in tmux, enabled only when the binary is found (`PATH`, `~/.local/bin`, or `AGY_BIN`).
   Models come from `agy models`; the id carries the effort (`gemini-4-neon-medium`), so
   thinkingLevel is not passed. `--settings` trusts the workDir for that run only. Cadre's dueno MCP

@@ -33,7 +33,7 @@ import { withCadreEnv } from '../platform/cadre-env.mjs';
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_CONFIG_PATH = resolve(REPO_ROOT, 'config/deepseek-acp.cordis.yml');
 const LOCAL_ACP_BINARY = resolve(REPO_ROOT, 'node_modules/.bin/dsh-acp-demo');
-const DEEPSEEK_MODELS = new Set(['deepseek-v4-pro', 'deepseek-v4-flash']);
+const DEEPSEEK_MODELS = new Set(['deepseek-v4-pro', 'deepseek-flash', 'deepseek-v4-flash']);
 const LIST_BROADCAST_MS = 250;
 export const DEEPSEEK_ENV_ALLOWLIST = Object.freeze([
   'PATH', 'HOME', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'DEEPSEEK_API_KEY',

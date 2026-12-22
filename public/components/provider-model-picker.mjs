@@ -7,7 +7,7 @@ import { addToast } from '../app/state.mjs';
 export const DEFAULT_THINKING_LEVEL = 'medium';
 
 const FALLBACK_PROVIDER_MODELS = Object.freeze({
-  codex: 'gpt-6.1-sol',
+  codex: 'gpt-6.3-astra',
   claude: 'claude-opus-5-6',
 });
 
@@ -18,7 +18,7 @@ const CODEX_REASONING_LEVELS = Object.freeze([
   { id: 'xhigh', label: 'Extra high', description: 'Extra high reasoning depth for complex problems' },
 ]);
 
-const SOL_REASONING_LEVELS = Object.freeze([
+const ULTRA_REASONING_LEVELS = Object.freeze([
   ...CODEX_REASONING_LEVELS,
   { id: 'max', label: 'Max', description: 'Maximum reasoning depth for the hardest problems' },
   { id: 'ultra', label: 'Ultra', description: 'Maximum reasoning with automatic task delegation' },
@@ -49,18 +49,17 @@ export function defaultModelForProvider(provider = '', modelCatalog = null) {
   return FALLBACK_PROVIDER_MODELS[normalizedProvider] || '';
 }
 
-export function isCodexSolModel(model = '') {
-  const id = String(model || '').trim().toLowerCase();
-  return id === 'gpt-6.1-sol' || id === 'gpt-5.6-sol';
-}
+// Which models take max and ultra, and which default to low, per the Codex CLI's models_cache.json.
+const CODEX_ULTRA_MODEL = /^gpt-(5\.6|6(\.\d+)?)-(sol|terra|astra)$/i;
+const CODEX_LOW_DEFAULT_MODEL = /^gpt-(5\.6-sol|6\.1-(sol|terra)|6\.2-(sol|astra))$/i;
 
 export function codexReasoningLevels(model = '') {
-  return isCodexSolModel(model) ? SOL_REASONING_LEVELS : CODEX_REASONING_LEVELS;
+  return CODEX_ULTRA_MODEL.test(model) ? ULTRA_REASONING_LEVELS : CODEX_REASONING_LEVELS;
 }
 
 export function defaultThinkingLevelFor(provider = '', model = '') {
   if (/fable/i.test(String(model))) return 'high';
-  return normalizeProvider(provider) === 'codex' && isCodexSolModel(model)
+  return normalizeProvider(provider) === 'codex' && CODEX_LOW_DEFAULT_MODEL.test(model)
     ? 'low'
     : DEFAULT_THINKING_LEVEL;
 }

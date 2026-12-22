@@ -107,7 +107,7 @@ const PROVIDER_DEFINITIONS = Object.freeze({
     runtime: 'deepseek',
     backendProvider: 'deepseek',
     defaultModel: 'deepseek-v4-pro',
-    models: Object.freeze(['deepseek-v4-pro', 'deepseek-v4-flash']),
+    models: Object.freeze(['deepseek-v4-pro', 'deepseek-flash', 'deepseek-v4-flash']),
     supportsInteractiveSessions: true,
     supportsOneOffTasks: false,
     oneOffExecutionMode: 'unsupported',
@@ -184,8 +184,8 @@ export function inferAgentProviderFromModel(model = '') {
     || normalized.includes('codex')
   ) return 'codex';
   if (normalized.startsWith('grok')) return 'xai';
-  // Gemini 4 is served through Google's Antigravity CLI.
-  if (normalized.startsWith('gemini-4')) return 'agy';
+  // Gemini 4 and Helium are served through Google's Antigravity CLI.
+  if (/^gemini-(4|helium)/.test(normalized)) return 'agy';
   if (normalized.startsWith('gemini')) return 'google';
   // DSH owns model selection in its profile configuration. DeepSeek model IDs
   // exposed by Pi remain OpenCode Go models rather than implying this harness.

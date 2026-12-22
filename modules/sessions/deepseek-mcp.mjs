@@ -41,7 +41,7 @@ function text(value) {
 
 function assertDeepSeekModel(model) {
   const value = text(model);
-  if (!['deepseek-v4-pro', 'deepseek-v4-flash'].includes(value)) {
+  if (!['deepseek-v4-pro', 'deepseek-flash', 'deepseek-v4-flash'].includes(value)) {
     throw new TypeError(`Unsupported DeepSeek Harness model: ${value || '(empty)'}`);
   }
   return value;

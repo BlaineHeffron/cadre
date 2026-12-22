@@ -99,7 +99,7 @@ describe('agent-bus model catalog route data', () => {
       }),
     });
 
-    assert.equal(catalog.providers.find((entry) => entry.id === 'xai')?.defaultModel, 'grok-4.6');
+    assert.equal(catalog.providers.find((entry) => entry.id === 'xai')?.defaultModel, 'grok-4.7');
     assert.equal(catalog.models.xai.some((entry) => entry.id === 'grok-4.6'), true);
     assert.equal(catalog.models.xai.some((entry) => entry.id === 'grok-4.7'), true);
   });
@@ -110,6 +110,7 @@ describe('agent-bus model catalog route data', () => {
       listCodexModelsImpl: async () => [
         { id: 'gpt-5.4', label: 'GPT-5.4' },
         { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' },
+        { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' },
       ],
       listProviderModelsImpl: async () => ({
         models: [
@@ -129,7 +130,7 @@ describe('agent-bus model catalog route data', () => {
       }),
     });
 
-    assert.equal(catalog.providers.find((entry) => entry.id === 'codex')?.defaultModel, 'gpt-6.1-sol');
+    assert.equal(catalog.providers.find((entry) => entry.id === 'codex')?.defaultModel, 'gpt-6.3-astra');
     assert.equal(catalog.providers.find((entry) => entry.id === 'claude')?.defaultModel, 'claude-opus-5-6');
     assert.equal(catalog.providers.find((entry) => entry.id === 'xai')?.defaultModel, 'grok-4.6');
   });

@@ -62,7 +62,8 @@ describe('agy provider', () => {
     assert.deepEqual(parseAgyModels(MODELS_OUTPUT).map((entry) => entry.id), ['gemini-4-neon-medium', 'gemini-4-argon-high']);
     const fallback = await listAgyModels({ binary: '' });
     assert.ok(fallback.some((entry) => entry.id === 'gemini-4-hydrogen-xhigh'));
-    assert.equal(fallback.some((entry) => /carbon/.test(entry.id)), false);
+    assert.ok(fallback.some((entry) => entry.id === 'gemini-4-carbon-medium'));
+    assert.ok(fallback.some((entry) => entry.id === 'gemini-helium-xhigh'));
     const bin = join(await tempDir(), 'agy');
     await writeFakeAgy(bin);
     assert.deepEqual((await listAgyModels({ binary: bin })).map((entry) => entry.label), ['Gemini 4 Neon (Medium)', 'Gemini 4 Argon (High)']);
