@@ -460,6 +460,21 @@ export function AgentsPage({ focus = '' } = {}) {
     piSessions: piSessions.value,
     agySessions: agySessions.value,
   });
+  // A coordinator starts with every Cadre tool; a profile the operator picked for other servers stays.
+  function selectPromptProfile(profileId) {
+    const wasCoordinator = newPromptProfile.value === 'coordinator';
+    newPromptProfile.value = profileId;
+    const { mcpProfile, mcpServers: { add, remove } } = newMcpSelection.value;
+    // A dueno override belongs to the profile being left; overrides for other servers carry over.
+    const withoutDueno = (ids) => ids.filter((id) => id !== 'dueno');
+    const mcpServers = { add: withoutDueno(add), remove: withoutDueno(remove) };
+    if (profileId === 'coordinator' && ['default', 'dueno'].includes(mcpProfile)) {
+      newMcpSelection.value = { mcpProfile: 'dueno-full', mcpServers };
+    } else if (wasCoordinator && profileId !== 'coordinator' && mcpProfile === 'dueno-full') {
+      newMcpSelection.value = { mcpProfile: 'default', mcpServers };
+    }
+  }
+
   const recentDirs = recentWorkDirs([claudeSessions.value, codexSessions.value, deepseekSessions.value, piSessions.value, agySessions.value]);
   const workDirOptions = Array.from(new Set(
     allSessions
@@ -916,12 +931,12 @@ export function AgentsPage({ focus = '' } = {}) {
                 <input
                   type="checkbox"
                   checked=${newPromptProfile.value === 'coordinator'}
-                  onInput=${e => { newPromptProfile.value = e.target.checked ? 'coordinator' : 'none'; }} />
+                  onInput=${e => selectPromptProfile(e.target.checked ? 'coordinator' : 'none')} />
                 <span>Coordinator<small class="new-agent-hint">Runs workers and sends your decisions to the Queue</small></span>
               </label>
               <${PromptProfileSelector}
                 value=${newPromptProfile.value}
-                onChange=${(profileId) => { newPromptProfile.value = profileId; }} />
+                onChange=${selectPromptProfile} />
               <${McpCapabilitySelector}
                 provider=${newProvider.value}
                 runtime=${runtimeForProvider(newProvider.value, modelCatalogState.value)}

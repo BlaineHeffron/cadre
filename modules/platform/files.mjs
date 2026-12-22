@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync, writeFileSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { join, resolve, normalize, extname, basename, dirname } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -134,7 +135,47 @@ function infoForFile(filePath, requestedPath) {
   };
 }
 
+const FOLDER_SEARCH_DEPTH = 3;
+const FOLDER_SEARCH_LIMIT = 50;
+
+// Every term must appear in the path and the last one in the folder's own name, so a match does not
+// drag in everything beneath it. Walks level by level: the shallowest matches come first.
+async function searchFolders(root, query) {
+  const terms = String(query || '').toLowerCase().split(/[\s/]+/).filter(Boolean);
+  const matches = [];
+  if (!terms.length) return matches;
+  let level = [''];
+  for (let depth = 0; depth < FOLDER_SEARCH_DEPTH && level.length; depth += 1) {
+    const next = [];
+    for (const parent of level) {
+      const entries = await readdir(join(root, parent), { withFileTypes: true }).catch(() => []);
+      // Symlinks are not directories here, so the walk cannot leave the root.
+      const names = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules')
+        .map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
+      for (const name of names) {
+        const path = join(parent, name);
+        if (depth < FOLDER_SEARCH_DEPTH - 1) next.push(path);
+        if (!name.toLowerCase().includes(terms.at(-1)) || !terms.every((term) => path.toLowerCase().includes(term))) continue;
+        matches.push(path);
+        if (matches.length === FOLDER_SEARCH_LIMIT) return matches;
+      }
+    }
+    level = next;
+  }
+  return matches;
+}
+
 export async function filesPlugin(app) {
+  app.get('/api/files/folders', async (req, reply) => {
+    try {
+      const root = realpathSync(getAllowedRoot());
+      return { root, folders: await searchFolders(root, req.query.q) };
+    } catch (err) {
+      if (err.code === 'ENOENT') return reply.code(404).send({ error: 'Directory not found' });
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
   // Browse directories — list all entries with metadata
   app.get('/api/files/browse', async (req, reply) => {
     try {
