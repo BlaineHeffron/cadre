@@ -171,7 +171,7 @@ describe('BusinessOS MCP proxy', () => {
 
     assert.equal(claudeConfigPath.includes('businessos_mcp_client_configs'), true);
     assert.equal(claudeConfigPath.startsWith(join(tmpdir(), 'workspace')), false);
-    assert.deepEqual(codexArgs.slice(0, 2), ['-c', 'mcp_servers.businessos.type="http"']);
+    assert.deepEqual(codexArgs.slice(0, 2), ['-c', `mcp_servers.businessos.url=${JSON.stringify(descriptor.url)}`]);
     assert.equal(JSON.stringify(codexArgs).includes('Bearer'), false);
     await rm(storeFile, { force: true });
   });

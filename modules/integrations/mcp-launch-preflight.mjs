@@ -169,7 +169,6 @@ export function mcpClientEnvPath(backendType, sessionId) {
 
 function codexHttpServerArgs(id, url, { bearerTokenEnvVar = '' } = {}) {
   return [
-    '-c', `mcp_servers.${id}.type="http"`,
     '-c', `mcp_servers.${id}.url=${toml(url)}`,
     '-c', `mcp_servers.${id}.enabled=true`,
     '-c', `mcp_servers.${id}.startup_timeout_sec=30`,

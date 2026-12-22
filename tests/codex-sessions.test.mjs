@@ -1803,12 +1803,12 @@ describe('Codex Sessions module', () => {
     }).slice(-2), ['--resume', 'claude-cli-uuid']);
   });
 
-  it('uses read-only sandboxing and untrusted approvals for server-owned research launches', async () => {
+  it('uses read-only sandboxing and on-request approvals for server-owned research launches', async () => {
     const workDir = await mkdtemp(join(tmpdir(), 'dueno-runtime-research-safe-'));
     tempDirs.push(workDir);
     const { buildCodexLaunchArgs } = await import('../modules/agent/runtime-args.mjs');
     const args = buildCodexLaunchArgs({ workDir, safeRuntime: true });
-    assert.deepEqual(args.slice(0, 4), ['--sandbox', 'read-only', '--ask-for-approval', 'untrusted']);
+    assert.deepEqual(args.slice(0, 4), ['--sandbox', 'read-only', '--ask-for-approval', 'on-request']);
     assert.equal(args.includes('--dangerously-bypass-approvals-and-sandbox'), false);
   });
 
@@ -1898,7 +1898,8 @@ describe('Codex Sessions module', () => {
     const result = await runResumeScenario({ businessOsMcp: true });
 
     assert.equal(result.statusCode, 200, JSON.stringify(result.body));
-    assert.match(result.tmuxArgs, /mcp_servers\.businessos\.type="http"/);
+    // Codex 0.179 exits on an mcp_servers.<id>.type override; url alone selects HTTP.
+    assert.doesNotMatch(result.tmuxArgs, /mcp_servers\.\w+\.type=/);
     assert.match(result.tmuxArgs, /mcp_servers\.businessos\.enabled=true/);
     assert.match(result.tmuxArgs, /mcp_servers\.businessos\.url="http:\/\/127\.0\.0\.1:9876\/businessos-test\/[a-f0-9]{64}"/);
     assert.doesNotMatch(result.tmuxArgs, /old-capability/);
@@ -1924,7 +1925,7 @@ describe('Codex Sessions module', () => {
     assert.match(result.tmuxArgs, /mcp_servers\.paper-search\.tools\.get_pdf_url\.approval_mode="approve"/);
     assert.doesNotMatch(result.tmuxArgs, /mcp_servers\.paper-search\.tools\.index_(paper|from_query)\.approval_mode/);
     assert.match(result.tmuxArgs, /'--sandbox' 'read-only'/);
-    assert.match(result.tmuxArgs, /'--ask-for-approval' 'untrusted'/);
+    assert.match(result.tmuxArgs, /'--ask-for-approval' 'on-request'/);
     assert.doesNotMatch(result.tmuxArgs, /dangerously-bypass-approvals-and-sandbox/);
     assert.doesNotMatch(result.tmuxArgs, /RESEARCH_WORKBENCH_FLEET_TOKEN/);
   });

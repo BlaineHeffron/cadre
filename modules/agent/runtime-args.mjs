@@ -113,7 +113,7 @@ class CodexRuntimeHarness extends AgentRuntimeHarness {
     // than inheriting an unrelated provider from the user's local config.
     const nextArgs = [
       ...(safeRuntime
-        ? ['--sandbox', 'read-only', '--ask-for-approval', 'untrusted']
+        ? ['--sandbox', 'read-only', '--ask-for-approval', 'on-request']
         : ['--dangerously-bypass-approvals-and-sandbox']),
       '--cd',
       resolvedWorkDir,
