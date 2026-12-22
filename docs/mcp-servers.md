@@ -167,8 +167,10 @@ only. No send scope is requested anywhere.
   by name into the server. The forwarded value is still agent-visible: the
   server, and Codex itself, can read it.
 - `paper-search` (Research Workbench) receives `SEMANTIC_SCHOLAR_API_KEY`,
-  `ADS_API_KEY`, `OPENALEX_EMAIL`, and `UNPAYWALL_EMAIL` when they are set in the
-  fleet environment; unset keys are not forwarded.
+  `ADS_API_KEY`, `OPENALEX_EMAIL`, `UNPAYWALL_EMAIL`,
+  `PAPER_SEARCH_INSTITUTION_NAME`, `PAPER_SEARCH_LIBRARY_PROXY_URL`, and
+  `PAPER_SEARCH_DATA_DIR` when they are set in the fleet environment; unset keys
+  are not forwarded.
 - `google-ads` is intentionally separate from every Google Workspace catalog
   ID. It is unavailable until its endpoint, developer token, OAuth client, and
   dedicated `google-ads` grant are ready. The agent receives only a random
@@ -207,7 +209,7 @@ DM_MCP_GITHUB_TOKEN=...
 DM_MCP_EXA_API_KEY=...
 DM_MCP_PIXELLAB_API_KEY=...                           # pixellab.ai account API token
 MESHY_API_KEY=...                                     # forwarded into the meshy stdio server (agent-visible)
-SEMANTIC_SCHOLAR_API_KEY=...                          # optional; also ADS_API_KEY, OPENALEX_EMAIL, UNPAYWALL_EMAIL for paper-search
+SEMANTIC_SCHOLAR_API_KEY=...                          # optional; also ADS_API_KEY, OPENALEX_EMAIL, UNPAYWALL_EMAIL, PAPER_SEARCH_INSTITUTION_NAME, PAPER_SEARCH_LIBRARY_PROXY_URL, PAPER_SEARCH_DATA_DIR for paper-search
 DM_MCP_HUGGINGFACE_TOKEN=...
 DM_MCP_ESPOCRM_TOKEN=...
 DM_MCP_INVOICE_NINJA_TOKEN=...
