@@ -25,15 +25,15 @@ test('aggregates real session, room and queue records with identity and 48h boun
 test('overview routes call model only on request, coalesce concurrent requests and persist cache/brief', async (t) => {
   const app = Fastify();
   t.after(() => app.close());
-  let saved = {}, calls = 0, sends = 0, fail = false, unblock;
+  let saved = {}, calls = 0, sends = 0, fail = false, dmFail = false, empty = false, unblock;
   app.addHook('onRequest', async (req) => { if (req.headers['test-agent']) req.duenoAuth = { authenticated: true, principal: { type: 'agent', kind: 'codex', sessionId: 'owner' } }; });
   app.get('/api/agent-bus/participants', async () => ({ sessions: { codex: [session] } }));
   app.get('/api/agent-bus/threads', async () => ({ threads: [] }));
   app.get('/api/command-center/work-queue', async () => ({ items: [] }));
-  app.get('/api/codex/sessions/owner/transcript', async () => ({ messages: [{ role: 'assistant', text: 'Implementing the overview' }] }));
+  app.get('/api/codex/sessions/owner/transcript', async () => ({ messages: empty ? [] : [{ role: 'assistant', text: 'Implementing the overview' }] }));
+  app.post('/api/agent-bus/dm', async (req, reply) => { sends++; assert.deepEqual(req.body.from, { kind: 'user', sessionId: 'dashboard' }); assert.deepEqual(req.body.target, { kind: 'codex', sessionId: 'owner' }); assert.match(req.body.body, /set_brief/); return dmFail ? reply.code(409).send({ error: 'Room is ending' }) : { deliveries: [{ status: 'injected' }] }; });
   await app.register(coordinatorsPlugin, { backingStore: { load: async () => saved, save: async (value) => { saved = structuredClone(value); } },
-    model: async (prompt) => { calls++; assert.match(prompt, /Implementing the overview/); if (fail) throw new Error('Model unavailable'); await new Promise((resolve) => { unblock = resolve; }); return 'Overview in progress'; },
-    send: async (kind, id, input) => { sends++; assert.equal(kind, 'codex'); assert.equal(id, 'owner'); assert.equal(input.operation, 'message'); assert.match(input.text, /set_brief/); } });
+    model: async (prompt) => { calls++; assert.match(prompt, /Implementing the overview/); if (fail) throw new Error('Model unavailable'); await new Promise((resolve) => { unblock = resolve; }); return 'Overview in progress'; } });
   const get = () => app.inject('/api/coordinators');
   assert.equal((await get()).json().coordinators.length, 1);
   assert.equal(calls, 0);
@@ -46,10 +46,17 @@ test('overview routes call model only on request, coalesce concurrent requests a
   assert.equal((await get()).json().coordinators[0].summary.text, 'Overview in progress');
   assert.ok(saved['codex:owner'].summary.updatedAt);
   fail = true;
-  assert.equal((await app.inject({ method: 'POST', url: '/api/coordinators/codex/owner/summarize' })).statusCode, 500);
+  const failure = await app.inject({ method: 'POST', url: '/api/coordinators/codex/owner/summarize' });
+  assert.equal(failure.statusCode, 500); assert.equal(failure.json().error, 'Model unavailable');
+  empty = true;
+  const noTranscript = await app.inject({ method: 'POST', url: '/api/coordinators/codex/owner/summarize' });
+  assert.equal(noTranscript.statusCode, 422); assert.equal(noTranscript.json().error, 'No transcript text available to summarize');
   assert.equal((await get()).json().coordinators[0].summary.text, 'Overview in progress');
   assert.equal((await app.inject({ method: 'POST', url: '/api/coordinators/codex/owner/ask-update' })).statusCode, 200);
   assert.equal(sends, 1);
+  dmFail = true;
+  const dmError = await app.inject({ method: 'POST', url: '/api/coordinators/codex/owner/ask-update' });
+  assert.equal(dmError.statusCode, 409); assert.equal(dmError.json().error, 'Room is ending');
   const postBrief = (payload, headers = {}) => app.inject({ method: 'POST', url: '/api/coordinators/brief', payload, headers });
   assert.equal((await postBrief({ text: 'forged' })).statusCode, 403);
   assert.equal((await postBrief({ text: 'Working on UI', sessionId: 'other' }, { 'test-agent': '1' })).statusCode, 200);
@@ -64,4 +71,18 @@ test('tool-less summary boundary uses stdin and reports clean failures', async (
     return { code: 0, stdout: JSON.stringify({ result: 'summary' }) };
   }), 'summary');
   for (const result of [{ code: 1, stdout: 'secret diagnostics' }, { code: 0, stdout: '{"is_error":true}' }]) await assert.rejects(summarizeTranscript('x', async () => result), /Unable to generate summary/);
+});
+
+
+test('DeepSeek text transcript summarizes and update requests use the provider-independent DM path', async (t) => {
+  const app = Fastify(); t.after(() => app.close()); let calls = 0, sends = 0;
+  app.get('/api/agent-bus/participants', async () => ({ sessions: { deepseek: [{ id: 'ds', promptProfile: 'coordinator' }] } }));
+  app.get('/api/agent-bus/threads', async () => ({ threads: [] }));
+  app.get('/api/command-center/work-queue', async () => ({ items: [] }));
+  app.get('/api/deepseek/sessions/ds/transcript', async () => ({ text: 'DeepSeek work in flight', entries: [] }));
+  app.post('/api/agent-bus/dm', async (req) => { sends++; assert.deepEqual(req.body.target, { kind: 'deepseek', sessionId: 'ds' }); return { deliveries: [{ status: 'injected' }] }; });
+  await app.register(coordinatorsPlugin, { backingStore: { load: async () => ({}), save: async () => {} }, model: async (prompt) => { calls++; assert.match(prompt, /DeepSeek work in flight/); return 'DeepSeek brief'; } });
+  const response = await app.inject({ method: 'POST', url: '/api/coordinators/deepseek/ds/summarize' });
+  assert.equal(response.statusCode, 200); assert.equal(response.json().summary.text, 'DeepSeek brief'); assert.equal(calls, 1);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/coordinators/deepseek/ds/ask-update' })).statusCode, 200); assert.equal(sends, 1);
 });

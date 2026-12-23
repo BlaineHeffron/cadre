@@ -19,7 +19,7 @@ function ActivitySection({ title, items = [] }) {
     ${items.length ? html`<ul style="list-style:none;padding:0;display:grid;gap:8px">
       ${items.map((item) => html`<li key=${`${item.type}:${item.id}`} style="overflow-wrap:anywhere">
         <a href=${item.href}>${item.title || item.id}</a>
-        <div class="fleet-meta">${item.type} · ${typeof item.state === 'object' ? item.state?.status : item.state}${item.updatedAt ? ` · ${age(item.updatedAt)}` : ''}</div>
+        <div class="fleet-meta">${item.type} · ${item.state}${item.updatedAt ? ` · ${age(item.updatedAt)}` : ''}</div>
       </li>`)}
     </ul>` : html`<p class="fleet-meta">None</p>`}
   </section>`;
@@ -48,11 +48,11 @@ function CoordinatorCard({ coordinator, refresh }) {
       setBusy('');
     }
   }
-  const title = coordinator.title || sessionTitle(coordinator, coordinator.kind);
+  const title = sessionTitle(coordinator, coordinator.kind);
   return html`<article class="card" style="min-width:0;overflow-wrap:anywhere">
     <header class="card-header">
-      <div style="min-width:0"><h2 class="card-title"><a href=${`/${coordinator.kind}/${encodeURIComponent(coordinator.id)}`}>${title}</a></h2>
-        <div class="fleet-meta">${coordinator.project || coordinator.workDir || 'No project directory'}</div>
+      <div style="min-width:0"><h2 class="card-title"><a href=${coordinator.href}>${title}</a></h2>
+        <div class="fleet-meta">${coordinator.workDir || 'No project directory'}</div>
         <div class="fleet-meta">${coordinator.provider || coordinator.kind}${coordinator.model ? ` / ${coordinator.model}` : ''} · started ${age(coordinator.createdAt || (coordinator.created > 1e12 ? coordinator.created : coordinator.created * 1000))}</div>
       </div>
       <${StatusBadge} status=${coordinator.state?.status} />

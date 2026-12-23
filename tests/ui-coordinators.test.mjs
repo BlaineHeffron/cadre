@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { chromium } from 'playwright-core';
+import { coordinatorsPlugin } from '../modules/agent/coordinators.mjs';
 
 test('coordinator cards render activity and run actions only on click, retaining summaries on failure', {
   skip: !process.env.CHROMIUM_BIN, timeout: 30000,
@@ -21,28 +22,44 @@ test('coordinator cards render activity and run actions only on click, retaining
     import { CoordinatorsPage } from '/pages/coordinators.mjs';
     render(h(CoordinatorsPage), document.getElementById('app'));
   </script>`)));
+  app.addHook('onRequest', async (req) => {
+    if (req.headers['test-agent']) req.duenoAuth = { authenticated: true, principal: { type: 'agent', kind: 'codex', sessionId: 'c1' } };
+  });
   const coordinator = {
-    id: 'c1', kind: 'codex', displayName: 'Cadre project', provider: 'codex', model: 'gpt-test',
+    id: 'c1', kind: 'codex', promptProfile: 'coordinator', displayName: 'Cadre project', provider: 'codex', model: 'gpt-test',
     workDir: '/home/operator/projects/very-long-project-name-that-should-wrap-without-overflow', created: Date.now() / 1000 - 7200,
     state: { status: 'working' },
-    now: [{ type: 'session', id: 'child1', title: 'Implement overview', state: 'working', href: '/claude/child1' }],
-    waiting: [{ type: 'queue', id: 'q1', title: 'Approve deployment', state: 'open', href: '/queue?item=q1' }],
-    done: [{ type: 'room', id: 'r1', title: 'Review finished', state: 'closed', href: '/collab/r1' }],
-    summary: null, brief: null,
   };
   let modelCalls = 0;
   let sends = 0;
-  app.get('/api/coordinators', () => ({ coordinators: [coordinator] }));
-  app.post('/api/coordinators/codex/c1/summarize', async (_req, reply) => {
-    modelCalls++;
-    if (modelCalls > 1) return reply.code(503).send({ error: 'Model unavailable' });
-    coordinator.summary = { text: 'Building a coordinator overview with one review in flight.', updatedAt: Date.now() };
-    return { summary: coordinator.summary };
-  });
-  app.post('/api/coordinators/codex/c1/ask-update', () => {
+  let failDm = false;
+  app.get('/api/agent-bus/participants', () => ({ sessions: { codex: [coordinator], claude: [{
+    id: 'child1', displayName: 'Implement overview', spawner: { kind: 'codex', sessionId: 'c1' }, state: { status: 'working' },
+  }] } }));
+  app.get('/api/agent-bus/threads', () => ({ threads: [{
+    id: 'r1', title: 'Review finished', createdBy: { kind: 'codex', sessionId: 'c1' }, status: 'closed', updatedAt: Date.now(),
+  }] }));
+  app.get('/api/command-center/work-queue', () => ({ items: [{
+    id: 'q1', sessionKind: 'codex', sessionId: 'c1', title: 'Approve deployment', status: 'open',
+  }] }));
+  app.get('/api/codex/sessions/c1/transcript', () => ({ messages: [{ role: 'assistant', text: 'Building the overview.' }] }));
+  app.post('/api/agent-bus/dm', async (req, reply) => {
     sends++;
-    coordinator.brief = { text: 'Tests pass; waiting for review.', updatedAt: Date.now() };
-    return { ok: true };
+    if (failDm) return reply.code(503).send({ error: 'Delivery unavailable' });
+    assert.equal(req.body.target.sessionId, 'c1');
+    assert.match(req.body.body, /set_brief/);
+    const brief = await app.inject({ method: 'POST', url: '/api/coordinators/brief', headers: { 'test-agent': '1' }, payload: { text: 'Tests pass; waiting for review.' } });
+    assert.equal(brief.statusCode, 200);
+    return { message: { id: 'm1' } };
+  });
+  await app.register(coordinatorsPlugin, {
+    backingStore: { load: async () => ({}), save: async () => {} },
+    model: async (prompt) => {
+      modelCalls++;
+      assert.match(prompt, /Building the overview/);
+      if (modelCalls > 1) throw new Error('Model unavailable');
+      return 'Building a coordinator overview with one review in flight.';
+    },
   });
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN, headless: true, args: ['--no-sandbox'] });
@@ -65,12 +82,17 @@ test('coordinator cards render activity and run actions only on click, retaining
   await page.getByText('Building a coordinator overview with one review in flight.', { exact: true }).waitFor();
   assert.equal(modelCalls, 1);
   await page.getByRole('button', { name: 'Summarize', exact: true }).click();
-  await page.getByRole('alert').getByText('Model unavailable').waitFor();
+  await page.getByRole('alert').getByText(/Model unavailable|Unable to generate summary/).waitFor();
   assert.equal(await page.getByText('Building a coordinator overview with one review in flight.', { exact: true }).count(), 1);
   await page.getByRole('button', { name: 'Ask coordinator for an update', exact: true }).evaluate((button) => { button.click(); button.click(); });
   await page.getByText('Tests pass; waiting for review.', { exact: true }).waitFor();
   assert.equal(sends, 1);
   await page.getByRole('status').getByText(/Update requested/).waitFor();
+  failDm = true;
+  await page.getByRole('button', { name: 'Ask coordinator for an update', exact: true }).click();
+  await page.getByRole('alert').getByText('Delivery unavailable').waitFor();
+  assert.equal(sends, 2);
+  assert.equal(await page.getByText('Tests pass; waiting for review.', { exact: true }).count(), 1);
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `no overflow at ${width}px`);
