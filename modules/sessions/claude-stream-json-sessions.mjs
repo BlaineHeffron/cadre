@@ -66,7 +66,7 @@ function conversationMessages(session) {
   const textOf = (entry) => (entry.blocks || []).filter((block) => block.type === 'text').map((block) => block.text).join('\n').trim();
   return session.transcript
     .filter((entry) => ['user.message', 'message.committed'].includes(entry.type) && textOf(entry))
-    .map((entry) => ({ role: entry.type === 'user.message' ? 'user' : 'assistant', text: textOf(entry) }));
+    .map((entry) => ({ role: entry.type === 'user.message' ? 'user' : 'assistant', text: textOf(entry), timestamp: entry.observedAt }));
 }
 
 function content(session) {
@@ -93,6 +93,8 @@ export function projectClaudeStreamJsonSession(session, kind = 'claude') {
     displayName: session.displayName, provider: kind, runtime: kind, model: session.model,
     ...TRANSCRIPT[kind], transcriptGrade: 'committed_text',
     workDir: session.workDir, created: session.createdAt, content: content(session),
+    endedAt: session.endedAt || null, resumedAt: session.resumedAt || null,
+    promptProfile: session.metadata?.promptProfile || '',
     diagnostics: session.diagnostics.map((entry) => entry.message || '').join('\n'),
     state, canonicalState: session.canonicalState,
     pendingResponse: state.execution === 'working' ? { sentAt: session.updatedAt } : null,
@@ -298,6 +300,7 @@ export async function claudeStreamJsonSessionsPlugin(app, {
       const metadata = {
         ...(hub ? stripReservedCoordinatorMetadata(req.body?.metadata)
           : { ...req.body?.metadata, ...spawnerMetadata(req.duenoAuth?.principal, req.body?.metadata) }),
+        promptProfile: text(req.body?.promptProfile),
         mcpToolScope: launchMcpToolScope({ auth: req.duenoAuth, promptProfile: req.body?.promptProfile,
           mcpProfile: req.body?.mcpProfile, coordinatorPolicy: req.duenoAuth?.coordinatorPolicy }),
       };

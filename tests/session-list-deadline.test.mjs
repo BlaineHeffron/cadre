@@ -28,6 +28,8 @@ test('session list answers from the last list when tmux capture stalls', async (
   await execFileAsync('/usr/bin/tmux', ['-L', socket, 'new-session', '-d', '-s', sessionName, "printf '› '; exec cat"]);
   await writeFile(join(stateDir, 'codex_sessions.json'), JSON.stringify([{
     id: sessionId, tmuxSession: sessionName, source: 'dashboard', workDir: dir, created: Date.now(),
+    promptProfile: { profileId: 'coordinator' }, metadata: { spawner: { kind: 'claude', sessionId: 'parent' } },
+    endedAt: 100, resumedAt: 200,
   }]));
   // A stalled tmux server: capture-pane blocks while the stall file exists.
   await writeFile(join(binDir, 'tmux'), `#!/bin/sh
@@ -69,6 +71,10 @@ exec /usr/bin/tmux -L '${socket}' "$@"
 
     const fresh = await list();
     assert.equal(fresh.stale, undefined);
+    assert.equal(fresh.sessions[0].promptProfile, 'coordinator');
+    assert.deepEqual(fresh.sessions[0].spawner, { kind: 'claude', sessionId: 'parent' });
+    assert.equal(fresh.sessions[0].endedAt, 100);
+    assert.equal(fresh.sessions[0].resumedAt, 200);
     assert.deepEqual(fresh.sessions.map((s) => s.id), ['${sessionId}']);
 
     await writeFile(${JSON.stringify(stall)}, '');

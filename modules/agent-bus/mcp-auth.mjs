@@ -38,6 +38,7 @@ export const AGENT_BUS_AGENT_TOOL_SCOPES = Object.freeze([
   'github_agent_status',
   'agent_dm',
   'agent_directory',
+  'set_brief',
   'task_spawn', 'task_send', 'task_wait', 'task_status', 'task_cancel', 'task_resume',
   ...AGENT_SPAWN_TOOL_SCOPES,
 ]);

@@ -245,8 +245,8 @@ async function runPiScenario({ action, piMode = 'ready', promptProfile = '', cgr
     TMUX_TEST_ARGS: tmuxArgsFile,
     TMUX_SESSION_MARKER: sessionMarker,
   };
-  if (piMode !== 'missing') env.PI_BIN = piBin;
-  else delete env.PI_BIN;
+  // Pin the absent fixture too: the Node bin directory may also contain a real Pi.
+  env.PI_BIN = piBin;
   if (piMode === 'extension-crash') env.TMUX_RUN_LAUNCH_COMMAND = '1';
 
   const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '--eval', wrapped], {

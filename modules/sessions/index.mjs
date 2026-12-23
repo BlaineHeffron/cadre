@@ -1910,6 +1910,8 @@ function sessionLaunchSelection(meta = {}) {
     handoffTo: meta.metadata?.handoffTo || null,
     spawner: meta.metadata?.spawner || meta.metadata?.spawnedBy || null,
     ladder: meta.metadata?.ladder || null,
+    endedAt: meta.endedAt || null,
+    resumedAt: meta.resumedAt || null,
   };
 }
 
@@ -1962,6 +1964,7 @@ function buildEndedSessionListEntry(id, meta = {}) {
     canonicalState,
     attention: null,
     controlProvenance: sessionControlProvenance(meta),
+    ...sessionLaunchSelection(meta),
   };
 }
 
@@ -2033,6 +2036,8 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
           cliSessionId: normalizeText(meta.cliSessionId || meta.sessionId || meta.metadata?.cliSessionId),
           source: meta.source || 'dashboard',
           controlProvenance: sessionControlProvenance(meta),
+          model: meta.model || '',
+          ...sessionLaunchSelection(meta),
         });
         continue;
       }
@@ -2107,6 +2112,8 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
           externalOwner: meta.externalOwner || null,
           interactive: meta.interactive ?? true,
           controlProvenance: sessionControlProvenance(meta),
+          model: meta.model || '',
+          ...sessionLaunchSelection(meta),
         });
       }
     }

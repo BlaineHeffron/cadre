@@ -4,7 +4,7 @@ export const HANDOFF_PROMPT_MAX_CHARS = 12_000;
 export const HANDOFF_CLOSING = 'Continue this work from here. The previous session is paused; verify the working tree before acting.';
 const GIT_SECTION_MAX_CHARS = 2_000;
 // Provider-injected context (Codex <environment_context>, <user_instructions>, ...) is not conversation.
-const INJECTED_CONTEXT = /^<[a-z_-]+>/i;
+const INJECTED_CONTEXT = /^(?:<[a-z_-]+>|# AGENTS\.md instructions\b)/i;
 
 function clip(value, max, keep = 'head') {
   const text = String(value || '').trimEnd();

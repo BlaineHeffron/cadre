@@ -108,6 +108,19 @@ async function waitFor(check, timeoutMs = 3000) {
 }
 
 describe('SessionService', () => {
+  it('retains actual end and resume times while replaying lifecycle events', () => {
+    const event = (type, data, recordedAt) => ({ type, data, recordedAt, sessionId: 'lifecycle-times', eventId: String(recordedAt) });
+    let session = reduceSessionEvent(null, event('session.created', { provider: 'claude' }, 10));
+    session = reduceSessionEvent(session, event('session.lifecycle', { lifecycle: 'ended' }, 20));
+    assert.equal(session.endedAt, 20);
+    session = reduceSessionEvent(session, event('session.lifecycle', { lifecycle: 'starting' }, 30));
+    assert.equal(session.resumedAt, 30);
+    session = reduceSessionEvent(session, event('session.interrupted', { reason: 'restart' }, 40));
+    assert.equal(session.endedAt, 40);
+    assert.equal(session.resumedAt, 30);
+    session = reduceSessionEvent(session, event('diagnostic.appended', { entry: { message: 'later' } }, 50));
+    assert.equal(session.endedAt, 40, 'later events must not move the end time');
+  });
   it('reduces durable and transport-only interruption projections', () => {
     let sequence = 0;
     const event = (type, data = {}, sessionId = 'projection-session') => ({

@@ -202,6 +202,13 @@ describe('Claude stream-json sessions', () => {
     await waitFor(async () => (await app.inject({
       method: 'GET', url: `/api/claude/sessions/${session.id}`,
     })).json().state.status === 'ready');
+    const transcript = (await app.inject({ method: 'GET', url: `/api/claude/sessions/${session.id}/transcript` })).json();
+    assert.deepEqual(transcript.messages.map((message) => [message.role, message.text]), [['user', 'hello'], ['assistant', 'Structured reply']]);
+    for (const message of transcript.messages) {
+      const entry = transcript.entries.find((entry) => entry.type === (message.role === 'user' ? 'user.message' : 'message.committed'));
+      assert.equal(message.timestamp, entry.observedAt);
+      assert.ok(message.timestamp > 0);
+    }
     const duplicate = await app.inject({ method: 'POST', url: '/api/claude/sessions',
       payload: { workDir, sessionId: session.id, initialPrompt: 'duplicate' } });
     assert.equal(duplicate.statusCode, 400);
@@ -592,6 +599,8 @@ describe('Claude stream-json sessions', () => {
     for (const payload of [{ promptProfile: 'coordinator' }, { promptProfile: 'coordinator', permissionMode: 'workspace-write' }, {}]) {
       const res = await app.inject({ method: 'POST', url: '/api/claude/sessions', payload: { workDir, ...payload } });
       assert.equal(res.statusCode, 200, res.body);
+      const listed = (await app.inject({ method: 'GET', url: '/api/claude/sessions' })).json().sessions;
+      assert.equal(listed.find((session) => session.id === res.json().id).promptProfile, payload.promptProfile || '');
     }
     assert.deepEqual(clients.map((client) => client.startSpec.permissionMode), ['danger-full-access', 'workspace-write', 'workspace-write']);
   });

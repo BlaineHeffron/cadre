@@ -255,3 +255,14 @@ test('lost injection acknowledgement survives store reload and replay recognizes
   assert.equal(acceptedInputs, 1);
   assert.equal(h.store.getThread(thread.id).messages.length, 1);
 });
+
+test('compact rooms expose a bounded last message with sender/time and omit startup prompts', async (t) => {
+  const { h, thread, request } = await setup(t);
+  const list = async () => (await request('threads?compact=true', {}, 'GET')).json().threads.find((room) => room.id === thread.id);
+  await h.store.createMessage({ threadId: thread.id, from: refs[0], type: 'startup_prompt', body: 'Room instructions' });
+  assert.equal((await list()).latestActivity, null);
+  const { message } = await h.store.createMessage({ threadId: thread.id, from: refs[1], body: 'Review  \n complete ' + 'x'.repeat(250) });
+  const activity = (await list()).latestActivity;
+  assert.equal(activity.text.length, 200); assert.ok(!activity.text.includes('\n'));
+  assert.deepEqual(activity.from, refs[1]); assert.equal(activity.updatedAt, message.createdAt);
+});

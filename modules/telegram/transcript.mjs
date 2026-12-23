@@ -5,9 +5,9 @@ import { AGY_CONNECT_INPUT } from '../agent/hook-events.mjs';
 function agyMessage(record) {
   if (record?.type === 'USER_INPUT' && record.source === 'USER_EXPLICIT') {
     const text = String(record.content || '').match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/)?.[1] ?? '';
-    return text.trim() === AGY_CONNECT_INPUT ? null : { role: 'user', content: text };
+    return text.trim() === AGY_CONNECT_INPUT ? null : { role: 'user', content: text, timestamp: record.created_at };
   }
-  if (record?.type === 'PLANNER_RESPONSE') return { role: 'assistant', content: String(record.content || '') };
+  if (record?.type === 'PLANNER_RESPONSE') return { role: 'assistant', content: String(record.content || ''), timestamp: record.created_at };
   return record?.step_index === undefined ? record : null;
 }
 
@@ -115,7 +115,8 @@ export function extractClaudeConversationMessages(content = '') {
     if (role !== 'user' && role !== 'assistant') continue;
     const body = message?.content ?? record?.content;
     const text = textFromClaudeContent(body).trim();
-    if (text) messages.push({ role, text });
+    const timestamp = record.timestamp ?? message.timestamp;
+    if (text) messages.push({ role, text, ...(timestamp != null ? { timestamp } : {}) });
   }
   return messages;
 }
@@ -173,7 +174,7 @@ export function extractCodexConversationMessages(content = '') {
     if (record?.type !== 'response_item' || payload.type !== 'message') continue;
     if (payload.role !== 'user' && payload.role !== 'assistant') continue;
     const text = textFromCodexContent(payload.content).trim();
-    if (text) messages.push({ role: payload.role, text });
+    if (text) messages.push({ role: payload.role, text, ...(record.timestamp != null ? { timestamp: record.timestamp } : {}) });
   }
   return messages;
 }

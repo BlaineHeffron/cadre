@@ -39,6 +39,7 @@ import { ToastContainer } from '../components/toast.mjs';
 
 // Pages
 import { DashboardPage } from '../pages/dashboard.mjs';
+import { CoordinatorsPage } from '../pages/coordinators.mjs';
 import { CommandQueuePage } from '../pages/command-queue.mjs';
 import { FleetPage } from '../pages/fleet.mjs';
 import { GitHubAgentsPage } from '../pages/github-agents.mjs';
@@ -103,6 +104,7 @@ function App({ onRouteChange }) {
       <${Router} onChange=${onRouteChange}>
         <${DashboardPage} path="/" />
         <${CommandQueuePage} path="/queue" />
+        <${CoordinatorsPage} path="/coordinators" />
         <${FleetPage} path="/fleet" />
         <${GitHubAgentsPage} path="/github-agents" />
         <${TmuxPanePage} path="/tmux/pane/:target" />

@@ -466,6 +466,12 @@ export function buildAgentBusMcpServer({
 
   const tools = [
     ...TASK_TOOLS,
+    {
+      name: 'set_brief',
+      description: 'Set your short activity brief on the Coordinators page.',
+      inputSchema: { type: 'object', properties: { text: { type: 'string', minLength: 1, maxLength: 2000 } },
+        required: ['text'], additionalProperties: false },
+    },
     ...['watch_pr', 'unwatch_pr'].map((name) => ({ name,
       description: name === 'watch_pr' ? 'Watch a configured repo PR for reviews, conflicts, CI result on each head (failed checks or success), merge or close; notifies only. Cadre never merges. Returns repo, number and status.' : 'Remove a PR watch. Returns repo, number and status.',
       inputSchema: { type: 'object', properties: { repo: { type: 'string' }, number: { type: 'integer', minimum: 1 },
@@ -575,6 +581,14 @@ export function buildAgentBusMcpServer({
       return textResult(JSON.stringify(result), result);
     }
     switch (name) {
+      case 'set_brief': {
+        if (!authenticatedContext(authContext) || authContext.principal?.type !== 'agent') {
+          throw authorizationError('Activity briefs require an authenticated agent credential', 'principal_missing');
+        }
+        principalAgentRef(authContext);
+        const payload = await request('/api/coordinators/brief', { method: 'POST', body: { text: args.text } });
+        return textResult(JSON.stringify(payload), payload);
+      }
       case 'watch_pr':
       case 'unwatch_pr': {
         if (!authenticatedContext(authContext)) throw authorizationError('PR watches require an authenticated agent credential', 'principal_missing');

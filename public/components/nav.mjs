@@ -30,6 +30,7 @@ const PRIMARY_NAV = [
 
 const MORE_GROUPS = [
   { label: 'Automation', items: [
+    { label: 'Coordinators', path: '/coordinators' },
     { label: 'Schedules', path: '/scheduled-agents' },
     { label: 'Loop Sessions', path: '/loop-sessions' },
     { label: 'GitHub', path: '/github-agents' },

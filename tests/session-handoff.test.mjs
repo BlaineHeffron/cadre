@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
-import { buildHandoffPrompt, HANDOFF_CLOSING, readGitSummary } from '../modules/sessions/handoff.mjs';
+import { buildHandoffPrompt, HANDOFF_CLOSING, readGitSummary, visibleMessages } from '../modules/sessions/handoff.mjs';
 import { extractClaudeConversationMessages, readConversationPage } from '../modules/telegram/transcript.mjs';
 import { agentInterfacePlugin } from '../modules/agent/interface.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
@@ -243,5 +243,13 @@ describe('handoff_session MCP tool', () => {
     assert.equal(calls.at(-1).path, '/api/agents/sessions/src1/handoff');
     assert.deepEqual(calls.at(-1).opts.body, { provider: 'codex', model: 'gpt-6.1-sol', thinkingLevel: undefined, structured: true });
     assert.equal(result.structuredContent.session_id, 'new1');
+  });
+});
+
+
+describe('Codex first-task selection', () => {
+  it('ignores AGENTS.md injection before the real prompt', () => {
+    const messages = [{ role: 'user', text: '# AGENTS.md instructions for /projects/repo\n<environment_context>repo</environment_context>' }, { role: 'user', text: 'Implement coordinator activity rows' }];
+    assert.equal(visibleMessages(messages).find((message) => message.role === 'user').text, 'Implement coordinator activity rows');
   });
 });
