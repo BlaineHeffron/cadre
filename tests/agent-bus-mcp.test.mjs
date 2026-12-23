@@ -7,6 +7,46 @@ import { AGENT_BUS_AGENT_TOOL_SCOPES } from '../modules/agent-bus/mcp-auth.mjs';
 const context = { authenticated: true, principal: { type: 'agent', kind: 'codex', sessionId: 'c1' },
   toolScopes: [...AGENT_BUS_AGENT_TOOL_SCOPES], threadAllowlist: ['@member'] };
 
+test('set_brief publishes once using the calling session credential and rejects spoofed or missing identities', async () => {
+  const calls = [];
+  const brief = { text: 'Cadre: reviewing UI; waiting on tests.', updatedAt: 123 };
+  const server = buildAgentBusMcpServer({ requestImpl: async (path, options) => {
+    calls.push({ path, options });
+    return { brief };
+  } });
+  const listed = await server.handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { authContext: context });
+  assert.ok(listed.result.tools.some((tool) => tool.name === 'set_brief'));
+  const result = await server.callTool('set_brief', { text: brief.text }, context);
+  assert.deepEqual(result.structuredContent, { brief });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/api/coordinators/brief');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.deepEqual(calls[0].options.body, { text: brief.text });
+  assert.deepEqual(calls[0].options.authContext.principal, context.principal);
+  await assert.rejects(server.callTool('set_brief', { text: 'spoof', sessionId: 'other' }, context), /unknown argument/);
+  await assert.rejects(server.callTool('set_brief', { text: '' }, context), /must NOT have fewer/);
+  await assert.rejects(server.callTool('set_brief', { text: 'x'.repeat(2001) }, context), /must NOT have more/);
+  await assert.rejects(server.callTool('set_brief', { text: 'hello' }), /authenticated agent/);
+  await assert.rejects(server.callTool('set_brief', { text: 'hello' }, { ...context, principal: { type: 'ui', kind: 'user', sessionId: 'dashboard' } }), /authenticated agent/);
+  assert.equal(calls.length, 1);
+});
+
+test('existing full coordinator credentials discover and call set_brief without a new named scope', async () => {
+  const oldCoordinator = { ...context, toolScopes: ['*', 'mcp:discover', 'room_send'] };
+  let calls = 0;
+  const brief = { text: 'Cadre: reviewing the current change.', updatedAt: 123 };
+  const server = buildAgentBusMcpServer({ requestImpl: async (path, options) => {
+    assert.equal(path, '/api/coordinators/brief');
+    assert.deepEqual(options.authContext.principal, oldCoordinator.principal);
+    calls += 1;
+    return { brief };
+  } });
+  const listed = await server.handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { authContext: oldCoordinator });
+  assert.ok(listed.result.tools.some((tool) => tool.name === 'set_brief'));
+  assert.deepEqual((await server.callTool('set_brief', { text: brief.text }, oldCoordinator)).structuredContent, { brief });
+  assert.equal(calls, 1);
+});
+
 test('MCP exposes the clean room/DM/directory surface and no old bus or manager-loop aliases', async () => {
   const server = buildAgentBusMcpServer({ requestImpl: async () => ({ sessions: [] }) });
   const listed = await server.handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { authContext: context });

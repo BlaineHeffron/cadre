@@ -21,6 +21,7 @@ import { createCodexAppServerSessionProvider } from './modules/sessions/codex-ap
 import { getPiProviderHealth, piSessionsPlugin } from './modules/sessions/pi-sessions.mjs';
 import { agySessionsPlugin } from './modules/sessions/agy-sessions.mjs';
 import { deepseekSessionsPlugin, getDeepSeekProviderHealth } from './modules/sessions/deepseek-sessions.mjs';
+import { coordinatorsPlugin } from './modules/agent/coordinators.mjs';
 import { agentInterfacePlugin } from './modules/agent/interface.mjs';
 import { onAgentSessionDeleted } from './modules/agent/session-delete-events.mjs';
 import { agentBusPlugin } from './modules/agent-bus/index.mjs';
@@ -201,6 +202,7 @@ await app.register(opsObservabilityPlugin);
 
 // Command center AI (persistent overseer session)
 await app.register(commandCenterAIPlugin, { wsManager });
+await app.register(coordinatorsPlugin);
 
 // BusinessOS fleet monitoring
 await app.register(fleetPlugin, { wsManager });

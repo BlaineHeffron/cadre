@@ -592,6 +592,8 @@ describe('Claude stream-json sessions', () => {
     for (const payload of [{ promptProfile: 'coordinator' }, { promptProfile: 'coordinator', permissionMode: 'workspace-write' }, {}]) {
       const res = await app.inject({ method: 'POST', url: '/api/claude/sessions', payload: { workDir, ...payload } });
       assert.equal(res.statusCode, 200, res.body);
+      const listed = (await app.inject({ method: 'GET', url: '/api/claude/sessions' })).json().sessions;
+      assert.equal(listed.find((session) => session.id === res.json().id).promptProfile, payload.promptProfile || '');
     }
     assert.deepEqual(clients.map((client) => client.startSpec.permissionMode), ['danger-full-access', 'workspace-write', 'workspace-write']);
   });

@@ -107,6 +107,7 @@ function applyInterruptedProjection(session, event, {
   turnMessage = 'Transport ended with an uncertain in-flight turn',
 } = {}) {
   session.lifecycle = 'interrupted';
+  session.endedAt = event.recordedAt;
   session.detail = detail;
   session.nonResumable = true;
   session.endedWithHistory = true;
@@ -153,9 +154,11 @@ function reduceSessionEvent(session, event) {
   session.revision += 1;
   if (event.type === 'session.lifecycle') {
     session.lifecycle = data.lifecycle;
+    if (data.lifecycle === 'ended') session.endedAt = event.recordedAt;
     session.detail = data.detail || data.lifecycle;
     // Starting again after an interruption: the dead attempt's prompts can no longer be answered.
     if (data.lifecycle === 'starting') {
+      if (session.endedAt) session.resumedAt = event.recordedAt;
       session.nonResumable = false;
       session.endedWithHistory = false;
       for (const interaction of session.interactions) if (UNSETTLED_INTERACTIONS.has(interaction.status)) interaction.status = 'cancelled';
