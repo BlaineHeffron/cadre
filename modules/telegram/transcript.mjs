@@ -5,9 +5,9 @@ import { AGY_CONNECT_INPUT } from '../agent/hook-events.mjs';
 function agyMessage(record) {
   if (record?.type === 'USER_INPUT' && record.source === 'USER_EXPLICIT') {
     const text = String(record.content || '').match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/)?.[1] ?? '';
-    return text.trim() === AGY_CONNECT_INPUT ? null : { ...record, role: 'user', content: text };
+    return text.trim() === AGY_CONNECT_INPUT ? null : { role: 'user', content: text, timestamp: record.created_at };
   }
-  if (record?.type === 'PLANNER_RESPONSE') return { ...record, role: 'assistant', content: String(record.content || '') };
+  if (record?.type === 'PLANNER_RESPONSE') return { role: 'assistant', content: String(record.content || ''), timestamp: record.created_at };
   return record?.step_index === undefined ? record : null;
 }
 

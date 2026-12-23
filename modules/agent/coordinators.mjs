@@ -26,7 +26,7 @@ export function aggregateCoordinators({ sessions = [], threads = [], items = [],
         task: ownedRooms.find((room) => room.status === 'closed' && room.participants?.some((ref) => key(ref) === key(child)))?.title || activities[key(child)]?.task || '',
         latestActivity: activities[key(child)]?.latestActivity || null, title: child.displayName || child.name || child.id,
         state: child.state?.status || 'unknown', href: sessionHref(child), updatedAt: child.endedAt });
-      const roomRow = (room) => ({ type: 'room', id: room.id, title: room.title || room.id, state: room.status, latestActivity: room.latestActivity?.type === 'startup_prompt' ? null : room.latestActivity || null,
+      const roomRow = (room) => ({ type: 'room', id: room.id, title: room.title || room.id, state: room.status, latestActivity: room.latestActivity || null,
         participants: (room.participants || []).map((ref) => { const child = sessions.find((entry) => key(entry) === key(ref)); return { kind: ref.kind, id: ref.sessionId, name: child?.displayName || ref.display_name || ref.session_name || ref.sessionId, provider: child?.provider || ref.kind, model: child?.model || '', state: child?.state?.status || 'unknown' }; }),
         updatedAt: room.updatedAt, href: `/collab/${encodeURIComponent(room.id)}` });
       const queueRow = (item) => ({ type: 'queue', id: item.id, title: item.title || item.question, state: item.status, updatedAt: item.answer?.answeredAt || item.updatedAt, href: `/queue?item=${encodeURIComponent(item.id)}` });
@@ -88,16 +88,16 @@ export async function coordinatorsPlugin(app, { model, backingStore } = {}) {
       finished.delete(id);
       const path = `/api/${row.kind}/sessions/${encodeURIComponent(row.id)}/transcript`;
       const [tail, first] = await Promise.all([
-        request(`${path}?limit=10`).catch(() => ({})),
-        row.task || tasks.has(id) ? {} : request(`${path}?limit=5000&before=262144`).catch(() => ({})),
+        request(`${path}?limit=10`).catch(() => null),
+        row.task || tasks.has(id) ? {} : request(`${path}?limit=5000&before=262144`).catch(() => null),
       ]);
-      const messages = transcriptMessages(tail);
+      const messages = transcriptMessages(tail || {});
       const latest = messages.findLast((message) => message.role === 'assistant' && message.text?.trim());
-      const task = tasks.get(id) || taskLine(visibleMessages(transcriptMessages(first)).find((message) => message.role === 'user')?.text);
+      const task = tasks.get(id) || taskLine(visibleMessages(transcriptMessages(first || {})).find((message) => message.role === 'user')?.text);
       if (task) tasks.set(id, task);
       const activity = { task, latestActivity: latest ? { text: excerpt(latest.text), updatedAt: latest.timestamp || null } : null };
       activities[id] = activity;
-      if (ended(child)) finished.set(id, { endedAt: child.endedAt, activity });
+      if (ended(child) && tail && first) finished.set(id, { endedAt: child.endedAt, activity });
     }));
     return aggregateCoordinators({ ...input, activities });
   }

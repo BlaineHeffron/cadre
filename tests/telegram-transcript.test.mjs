@@ -35,8 +35,8 @@ describe('telegram transcript extraction', () => {
     const claude = jsonl([
       { type: 'assistant', timestamp: iso, message: { role: 'assistant', content: 'Claude reply' } },
       { type: 'message', timestamp: iso, message: { role: 'assistant', timestamp: millis, content: 'Pi reply' } },
-      { step_index: 1, type: 'PLANNER_RESPONSE', timestamp: iso, content: 'agy reply' },
-      { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', timestamp: iso, content: '<USER_REQUEST>Task</USER_REQUEST>' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', created_at: iso, content: 'agy reply' },
+      { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: iso, content: '<USER_REQUEST>Task</USER_REQUEST>' },
       { message: { role: 'assistant', content: 'Unknown age' } },
     ]);
     assert.deepEqual(extractClaudeConversationMessages(claude), [
@@ -46,6 +46,7 @@ describe('telegram transcript extraction', () => {
       { role: 'user', text: 'Task', timestamp: iso },
       { role: 'assistant', text: 'Unknown age' },
     ]);
+    assert.equal(extractClaudeAssistantText(jsonl([{ step_index: 1, type: 'PLANNER_RESPONSE', created_at: iso, content: 'agy reply' }])), 'agy reply');
     const codex = jsonl([{ type: 'response_item', timestamp: iso,
       payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Codex reply' }] } }]);
     assert.deepEqual(extractCodexConversationMessages(codex), [{ role: 'assistant', text: 'Codex reply', timestamp: iso }]);
