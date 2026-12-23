@@ -468,7 +468,7 @@ export function buildAgentBusMcpServer({
     ...TASK_TOOLS,
     {
       name: 'set_brief',
-      description: 'Publish a short activity brief for your own session on the Coordinators page. Include the project, ongoing work and what is in flight.',
+      description: 'Set your short activity brief on the Coordinators page.',
       inputSchema: { type: 'object', properties: { text: { type: 'string', minLength: 1, maxLength: 2000 } },
         required: ['text'], additionalProperties: false },
     },
