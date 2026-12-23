@@ -51,6 +51,7 @@ workspace-global `.mcp.json`, `.codex/config.toml`, or `.claude/settings.local.j
 | `meshy` | stdio | `MESHY_API_KEY` (forwarded) | `@meshy-ai/meshy-mcp-server` (official; pinned npm dependency) |
 | `rea` | stdio | none | [`rea-agents`](https://github.com/morluto/rea) (MIT; pinned npm dependency, runs `rea mcp`); decompiled output is untrusted |
 | `bevy_brp` | stdio | none | [`bevy_brp_mcp`](https://github.com/natepiano/bevy_brp) 0.22.x for Bevy 0.19; operator runs `cargo install bevy_brp_mcp` |
+| `sculta` | stdio | none | [`sculta-mcp`](https://github.com/wrong-nebula/sculta) (GPL-3.0-or-later) through an operator wrapper `sculta-mcp-capped` on `PATH` |
 | `pixellab` | http | `DM_MCP_PIXELLAB_API_KEY` / `PIXELLAB_API_KEY` | PixelLab's official `https://api.pixellab.ai/mcp` |
 | `image-gen` | stdio | ChatGPT login (Codex), SuperGrok login (Grok Build), Google login (Antigravity CLI) | Cadre-owned `scripts/image-gen-mcp.mjs` |
 | `filesystem`, `git`, `fetch`, `memory`, `sequential-thinking`, `time` | stdio | none | maintained MCP reference servers |
@@ -136,7 +137,7 @@ only. No send scope is requested anywhere.
   dir's `generated-images/` without a work dir). Relative `output_path` values
   resolve there and must stay inside it. Symlink escapes and overwriting existing
   output files are rejected.
-- `rea` and `bevy_brp` require explicit selection and are in no profile.
+- `rea`, `bevy_brp` and `sculta` require explicit selection and are in no profile.
   REA reads JS/Electron trees and ASARs, .NET assemblies, and loopback
   browser/Electron targets with only Node. Native analysis needs Ghidra or
   Hopper, which the fleet host does not install, so those tools report
@@ -146,6 +147,11 @@ only. No send scope is requested anywhere.
   `rea setup`, `rea update`, or `npx rea-agents setup`, which rewrite the
   agent configs on the host. `bevy_brp` resolves `bevy_brp_mcp` from `PATH`,
   then `~/.cargo/bin`, and reports `binary_missing` until it is installed.
+- `sculta` resolves `sculta-mcp-capped` the same way. The operator's wrapper
+  runs `sculta-mcp --root <scratch dir>` (file reads and exports stay in that
+  folder), disables its Blender bridge with `BLENDER_BIN=/bin/false`, and caps it
+  with `systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=4G`. Sculta's
+  HTTP server crate is not installed.
 - No Telegram server is offered. The fleet already owns the bot token and the
   bus, so that integration belongs in-tree rather than in a third-party server.
 - `seodata` runs from a local clone of

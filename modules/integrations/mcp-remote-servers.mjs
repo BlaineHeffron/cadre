@@ -289,6 +289,8 @@ const DEFINITIONS = Object.freeze({
   }),
   // Installed by the operator with `cargo install bevy_brp_mcp`; resolved from PATH, then ~/.cargo/bin.
   bevy_brp: remote({ transport: 'stdio', binary: 'bevy_brp_mcp' }),
+  // Operator-installed wrapper that runs sculta-mcp with --root <scratch> and a CPU/memory cap.
+  sculta: remote({ transport: 'stdio', binary: 'sculta-mcp-capped' }),
   'image-gen': remote({
     transport: 'stdio',
     command: process.execPath,
