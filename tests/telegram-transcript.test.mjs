@@ -6,9 +6,11 @@ import { tmpdir } from 'node:os';
 import {
   extractClaudeAssistantText,
   extractClaudeConversationText,
+  extractClaudeConversationMessages,
   extractClaudeOperatorQuestion,
   extractCodexAssistantText,
   extractCodexConversationText,
+  extractCodexConversationMessages,
   readConversationPage,
   readTranscriptDelta,
 } from '../modules/telegram/transcript.mjs';
@@ -27,6 +29,28 @@ function jsonl(records) {
 }
 
 describe('telegram transcript extraction', () => {
+  it('preserves real message timestamps from Claude, Pi, agy, and Codex records', () => {
+    const iso = '2026-12-23T10:00:00.000Z';
+    const millis = 1798020000000;
+    const claude = jsonl([
+      { type: 'assistant', timestamp: iso, message: { role: 'assistant', content: 'Claude reply' } },
+      { type: 'message', timestamp: iso, message: { role: 'assistant', timestamp: millis, content: 'Pi reply' } },
+      { step_index: 1, type: 'PLANNER_RESPONSE', timestamp: iso, content: 'agy reply' },
+      { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', timestamp: iso, content: '<USER_REQUEST>Task</USER_REQUEST>' },
+      { message: { role: 'assistant', content: 'Unknown age' } },
+    ]);
+    assert.deepEqual(extractClaudeConversationMessages(claude), [
+      { role: 'assistant', text: 'Claude reply', timestamp: iso },
+      { role: 'assistant', text: 'Pi reply', timestamp: iso },
+      { role: 'assistant', text: 'agy reply', timestamp: iso },
+      { role: 'user', text: 'Task', timestamp: iso },
+      { role: 'assistant', text: 'Unknown age' },
+    ]);
+    const codex = jsonl([{ type: 'response_item', timestamp: iso,
+      payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Codex reply' }] } }]);
+    assert.deepEqual(extractCodexConversationMessages(codex), [{ role: 'assistant', text: 'Codex reply', timestamp: iso }]);
+  });
+
   it('extracts all Claude assistant text blocks from the delta', () => {
     const content = jsonl([
       { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'first' }] } },

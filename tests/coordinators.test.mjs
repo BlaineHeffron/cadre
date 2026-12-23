@@ -86,3 +86,54 @@ test('DeepSeek text transcript summarizes and update requests use the provider-i
   assert.equal(response.statusCode, 200); assert.equal(response.json().summary.text, 'DeepSeek brief'); assert.equal(calls, 1);
   assert.equal((await app.inject({ method: 'POST', url: '/api/coordinators/deepseek/ds/ask-update' })).statusCode, 200); assert.equal(sends, 1);
 });
+
+test('child work and closed-room tasks, participant state and room activity use stored evidence', () => {
+  const active = child('active', { displayName: 'Implementer', provider: 'xai', model: 'grok' });
+  const closedChild = child('closed-child', { endedAt: now - 100 });
+  const activity = { text: 'Finished the route', updatedAt: now - 1000 };
+  const cards = aggregateCoordinators({ now, sessions: [session, active, closedChild],
+    threads: [room('live', { participants: [{ kind: 'pi', sessionId: 'active' }], latestActivity: { text: 'Review in progress', from: { kind: 'pi', sessionId: 'active' }, updatedAt: now - 2000 } }), room('closed', { status: 'closed', updatedAt: now - 500, title: 'Closed room task', participants: [{ kind: 'pi', sessionId: 'closed-child' }] }), room('startup', { latestActivity: { type: 'startup_prompt', text: 'boilerplate' } })],
+    activities: { 'pi:closed-child': { task: 'You are participating in a collaboration room', latestActivity: activity } } });
+  assert.equal(cards[0].now.some((row) => row.id === 'active'), false);
+  const live = cards[0].now.find((row) => row.id === 'live');
+  assert.deepEqual(live.participants[0], { kind: 'pi', id: 'active', name: 'Implementer', provider: 'xai', model: 'grok', state: 'idle' });
+  assert.equal(live.latestActivity.text, 'Review in progress');
+  assert.equal(cards[0].now.find((row) => row.id === 'startup').latestActivity, null);
+  const done = cards[0].done.find((row) => row.id === 'closed-child');
+  assert.equal(done.task, 'Closed room task'); assert.deepEqual(done.latestActivity, activity);
+  assert.equal(done.href, '/pi/closed-child');
+});
+
+test('GET enriches only visible children, caches tasks and ended activity, tolerates missing transcripts', async (t) => {
+  const app = Fastify(); t.after(() => app.close());
+  const children = [child('visible'), child('missing'), child('finished', { endedAt: now - 50 }), child('room-child')];
+  const calls = []; let modelCalls = 0;
+  app.get('/api/agent-bus/participants', () => ({ sessions: { codex: [session], pi: children } }));
+  app.get('/api/agent-bus/threads', () => ({ threads: [room('open', { participants: [{ kind: 'pi', sessionId: 'room-child' }] })] }));
+  app.get('/api/command-center/work-queue', () => ({ items: [] }));
+  app.post('/api/agent-bus/dm', () => ({ deliveries: [] }));
+  app.get('/api/codex/sessions/owner/transcript', () => ({ messages: [{ role: 'assistant', text: 'Summary input' }] }));
+  app.get('/api/pi/sessions/:id/transcript', (req, reply) => {
+    calls.push(`${req.params.id}:${req.query.limit}`);
+    if (req.params.id === 'missing') return reply.code(404).send({ error: 'No log' });
+    if (req.query.before) return { messages: [{ role: 'user', text: '\n## Build the overview\nMore task details' }] };
+    return { entries: [{ type: 'message.committed', blocks: [{ type: 'text', text: 'Latest  \n activity ' + 'x'.repeat(250) }], observedAt: now - 5000 }] };
+  });
+  await app.register(coordinatorsPlugin, { backingStore: { load: async () => ({}), save: async () => {} }, model: async () => { modelCalls++; return 'Summary'; } });
+  const get = async () => (await app.inject('/api/coordinators')).json().coordinators[0];
+  const card = await get();
+  assert.equal(modelCalls, 0); assert.equal(calls.some((path) => path.startsWith('room-child:')), false);
+  const visible = card.now.find((row) => row.id === 'visible');
+  assert.equal(visible.task, 'Build the overview'); assert.equal(visible.latestActivity.text.length, 200); assert.ok(!visible.latestActivity.text.includes('\n')); assert.equal(visible.latestActivity.updatedAt, now - 5000);
+  assert.equal(card.now.find((row) => row.id === 'missing').latestActivity, null);
+  const before = calls.length;
+  await app.inject({ method: 'POST', url: '/api/coordinators/codex/owner/ask-update' });
+  await app.inject({ method: 'POST', url: '/api/coordinators/codex/owner/summarize' });
+  assert.equal(calls.length, before); // Summary reads only the coordinator's own transcript.
+  await get();
+  assert.equal(calls.filter((path) => path === 'visible:5000').length, 1);
+  assert.equal(calls.filter((path) => path.startsWith('finished:')).length, 2);
+  children[2].resumedAt = now;
+  await get();
+  assert.equal(calls.filter((path) => path === 'finished:10').length, 2);
+});

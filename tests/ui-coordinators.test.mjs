@@ -34,15 +34,25 @@ test('coordinator cards render activity and run actions only on click, retaining
   let sends = 0;
   let failDm = false;
   app.get('/api/agent-bus/participants', () => ({ sessions: { codex: [coordinator], claude: [{
-    id: 'child1', displayName: 'Implement overview', spawner: { kind: 'codex', sessionId: 'c1' }, state: { status: 'working' },
-  }] } }));
+    id: 'child1', displayName: 'Implement overview', provider: 'claude', model: 'sonnet-test', spawner: { kind: 'codex', sessionId: 'c1' }, state: { status: 'working' },
+  }, {
+    id: 'child2', displayName: 'No transcript child', provider: 'claude', model: 'haiku-test',
+    spawner: { kind: 'codex', sessionId: 'c1' }, state: { status: 'ended' }, endedAt: Date.now(),
+  }, { id: 'reviewer1', displayName: 'Reviewer', provider: 'claude', model: 'haiku-test', state: { status: 'ready' } }] } }));
   app.get('/api/agent-bus/threads', () => ({ threads: [{
     id: 'r1', title: 'Review finished', createdBy: { kind: 'codex', sessionId: 'c1' }, status: 'closed', updatedAt: Date.now(),
+    participants: [{ kind: 'claude', sessionId: 'reviewer1', display_name: 'Reviewer' }],
+    latestActivity: { text: 'Overview review approved. ThisLongUnbrokenActivityExcerptMustWrapWithinTheCoordinatorCardAtTheSmallestSupportedPhoneWidth', updatedAt: Date.now() - 180000, from: { kind: 'claude', sessionId: 'reviewer1' } },
   }] }));
   app.get('/api/command-center/work-queue', () => ({ items: [{
     id: 'q1', sessionKind: 'codex', sessionId: 'c1', title: 'Approve deployment', status: 'open',
   }] }));
   app.get('/api/codex/sessions/c1/transcript', () => ({ messages: [{ role: 'assistant', text: 'Building the overview.' }] }));
+  app.get('/api/claude/sessions/child1/transcript', () => ({ messages: [
+    { role: 'user', text: 'Implement coordinator cards with real activity records', timestamp: new Date(Date.now() - 3600000).toISOString() },
+    { role: 'assistant', text: 'Finished the activity rows; checking phone layout.', timestamp: new Date(Date.now() - 120000).toISOString() },
+  ] }));
+  app.get('/api/claude/sessions/child2/transcript', () => ({ messages: [] }));
   app.post('/api/agent-bus/dm', async (req, reply) => {
     sends++;
     if (failDm) return reply.code(503).send({ error: 'Delivery unavailable' });
@@ -74,6 +84,14 @@ test('coordinator cards render activity and run actions only on click, retaining
   }
   assert.equal(await page.getByRole('link', { name: 'Approve deployment' }).getAttribute('href'), '/queue?item=q1');
   assert.equal(await page.getByText('Working', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('claude / sonnet-test', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('Task: Implement coordinator cards with real activity records', { exact: true }).count(), 1);
+  const latestChild = page.getByText(/Finished the activity rows; checking phone layout/);
+  assert.match(await latestChild.innerText(), /2m ago/);
+  assert.equal(await page.getByText(/Overview review approved/).count(), 1);
+  assert.equal(await page.getByText('No recent activity', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('Reviewer · claude / haiku-test / ready', { exact: true }).count(), 1);
+  assert.match(await page.getByText(/Overview review approved/).innerText(), /claude:reviewer1/);
   assert.equal(modelCalls, 0);
   assert.equal(sends, 0);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();

@@ -66,7 +66,7 @@ function conversationMessages(session) {
   const textOf = (entry) => (entry.blocks || []).filter((block) => block.type === 'text').map((block) => block.text).join('\n').trim();
   return session.transcript
     .filter((entry) => ['user.message', 'message.committed'].includes(entry.type) && textOf(entry))
-    .map((entry) => ({ role: entry.type === 'user.message' ? 'user' : 'assistant', text: textOf(entry) }));
+    .map((entry) => ({ role: entry.type === 'user.message' ? 'user' : 'assistant', text: textOf(entry), timestamp: entry.observedAt }));
 }
 
 function content(session) {

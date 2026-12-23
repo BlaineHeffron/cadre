@@ -20,6 +20,12 @@ function ActivitySection({ title, items = [] }) {
       ${items.map((item) => html`<li key=${`${item.type}:${item.id}`} style="overflow-wrap:anywhere">
         <a href=${item.href}>${item.title || item.id}</a>
         <div class="fleet-meta">${item.type} · ${item.state}${item.updatedAt ? ` · ${age(item.updatedAt)}` : ''}</div>
+        ${item.provider || item.model ? html`<div class="fleet-meta">${[item.provider, item.model].filter(Boolean).join(' / ')}</div>` : null}
+        ${item.type === 'room' && item.participants?.length ? html`<ul style="list-style:none;padding:0;margin-top:4px">
+          ${item.participants.map((participant) => html`<li key=${`${participant.kind}:${participant.id || participant.sessionId}`} class="fleet-meta">${participant.title || participant.name || participant.id || participant.sessionId} · ${[participant.provider || participant.kind, participant.model, participant.state].filter(Boolean).join(' / ')}</li>`)}
+        </ul>` : null}
+        ${item.task ? html`<p style="margin-top:4px;white-space:pre-wrap">Task: ${item.task}</p>` : null}
+        ${item.type === 'session' || item.type === 'room' ? html`<p class="note" style="margin-top:4px;white-space:pre-wrap">${item.latestActivity?.text || 'No recent activity'}${item.latestActivity?.text && item.latestActivity.from ? html`<span class="fleet-meta"> · ${item.latestActivity.from.kind}:${item.latestActivity.from.sessionId}</span>` : null}${item.latestActivity?.text && item.latestActivity.updatedAt ? html`<span class="fleet-meta"> · ${age(item.latestActivity.updatedAt)}</span>` : null}</p>` : null}
       </li>`)}
     </ul>` : html`<p class="fleet-meta">None</p>`}
   </section>`;

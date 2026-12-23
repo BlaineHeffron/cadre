@@ -157,7 +157,9 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
           : thread;
         if (!threadMatchesStatusFilter(enriched, req.query?.status)) continue;
         if (needle && !threadMatchesQuery(store.getThread(thread.id), needle)) continue;
-        found.push(normalizeThreadSummary(enriched));
+        const last = req.query?.compact ? store.getThread(thread.id, { messageLimit: 1, includeDeliveries: false })?.messages?.at(-1) : null;
+        found.push({ ...normalizeThreadSummary(enriched), ...(req.query?.compact ? { latestActivity: last && last.type !== 'startup_prompt'
+          ? { text: String(last.body || '').replace(/\s+/g, ' ').trim().slice(0, 200), from: last.from, updatedAt: last.createdAt } : null } : {}) });
       }
       return { threads: found };
     });
