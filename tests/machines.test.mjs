@@ -320,7 +320,7 @@ describe('multi-machine slice 1', () => {
     }).listen(0, '127.0.0.1');
     await once(peer, 'listening');
     t.after(() => { peer.close(); hubStore.update((state) => { delete state.machines.rkbpeer; }); });
-    hubStore.update((state) => { state.machines.rkbpeer = { id: 'rkbpeer', url: `http://127.0.0.1:${peer.address().port}`, envId: 'rkb-id', credential: 'rkb-peer-credential' }; });
+    hubStore.update((state) => { (state.machines ||= {}).rkbpeer = { id: 'rkbpeer', url: `http://127.0.0.1:${peer.address().port}`, envId: 'rkb-id', credential: 'rkb-peer-credential' }; });
     const spawn = (selection) => hub.app.inject({ method: 'POST', url: '/api/claude/sessions', headers: hub.authHeaders,
       payload: { machine: 'rkbpeer', workDir: '/srv/repo', ...selection } });
     for (const selection of [{ mcpServers: { add: ['rkb'] } }, { mcpProfile: 'papers-rkb' }, { mcpProfile: 'custom-rkb' },
