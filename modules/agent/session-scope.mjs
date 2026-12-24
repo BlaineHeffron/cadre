@@ -1,15 +1,10 @@
-import { exec as defaultExec } from '../../lib/exec.mjs';
+import { exec as defaultExec, userScopesEnabled } from '../../lib/exec.mjs';
 import { shellQuote } from '../platform/shell-quote.mjs';
 import { readEnv } from '../platform/cadre-env.mjs';
 
 const UNIT_RE = /^dueno-agent-(?:codex|claude|pi|agy)-[a-z0-9][a-z0-9-]{0,63}\.scope$/u;
 const MEMORY_LIMIT_RE = /^\d+(?:[KMGTPE])?$/iu;
 const TASK_LIMIT_RE = /^\d+$/u;
-
-function enabled(value, platform) {
-  if (platform !== 'linux') return false;
-  return !['0', 'false', 'off', 'disabled'].includes(String(value ?? '1').trim().toLowerCase());
-}
 
 function boundedSetting(value, fallback, pattern) {
   const normalized = String(value || fallback).trim();
@@ -34,9 +29,7 @@ export function buildAgentScopeLaunch(command, {
   platform = process.platform,
 } = {}) {
   const unit = agentScopeUnitName(kind, sessionId);
-  // systemd-run --user needs the user bus; without it (an `env -i` start) the pane, and a cold tmux server, exit at once.
-  if (!unit || !enabled(readEnv('DUENO_AGENT_CGROUP_ISOLATION', env), platform)
-    || !(env.XDG_RUNTIME_DIR || env.DBUS_SESSION_BUS_ADDRESS)) {
+  if (!unit || !userScopesEnabled(env, platform)) {
     return { command, prefix: [], enabled: false, unit: '', slice: '' };
   }
 

@@ -110,7 +110,8 @@ Native Windows is not a Cadre host. Run the worker inside a WSL2 distro (for exa
    `wsl.exe -d <distro> --exec /bin/true`, so systemd starts Tailscale and the worker, and raise
    `vmIdleTimeout` in `%UserProfile%\.wslconfig` if the VM stops while idle.
 6. Install the provider CLIs and log in inside WSL, under the WSL `$HOME`. To watch a session from
-   Windows: `wsl.exe -d <distro> tmux attach -t claude-<session-id>`.
+   Windows: `wsl.exe -d <distro> tmux attach -t claude-<session-id>`
+   (`tmux -S <path> attach ...` if the worker sets `CADRE_TMUX_SOCKET`).
 
 ## Pair a worker
 

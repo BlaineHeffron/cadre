@@ -11,7 +11,7 @@
 Tests must be hermetic: use temporary directories and explicit environment/configuration fixtures, never personal setup or real services.
 Never call the real GitHub API from tests. Run browsers headless.
 
-`npm test` runs `scripts/run-tests.mjs`, which passes tests only an allowlist of OS/node vars (`PATH`, `TMPDIR`, locale, `TERM`, `SHELL`, `USER`, `TZ`, `NODE_*`, `CI`) plus a temp `HOME` and `CADRE_AGENT_CGROUP_ISOLATION=0`; a test that needs any other var sets it itself.
+`npm test` runs `scripts/run-tests.mjs`, which passes tests only an allowlist of OS/node vars (`PATH`, `TMPDIR`, locale, `TERM`, `SHELL`, `USER`, `TZ`, `NODE_*`, `CI`) plus a temp `HOME` and `TMUX_TMPDIR`, and `CADRE_AGENT_CGROUP_ISOLATION=0`; a test that needs any other var sets it itself.
 
 ## Smoke server
 
@@ -23,7 +23,7 @@ To smoke the structured runtime or real agent launches:
 - Set your own `AUTH_TOKEN`, `INTERNAL_BYPASS_TOKEN` and `BROWSER_SESSION_SECRET` (all different) and your own `DM_STATE_DIR`.
 - MCP HTTP needs `CADRE_ALLOW_SIDE_EFFECTS=1` on an alternate port, so also set every loop flag off: `CADRE_GITHUB_AGENT_POLLER_ENABLED=0 CADRE_GITHUB_AGENTS_ENABLED=0 CADRE_SCHEDULED_AGENT_PUMP_ENABLED=0 TELEGRAM_BRIDGE=0`.
 - Point `RESEARCH_WORKBENCH_FLEET_TOKEN_FILE` at a scratch path.
-- Use a short `TMUX_TMPDIR` such as `/tmp/<name>-tmux`; tmux socket paths over 108 bytes fail with `File name too long`.
+- Set `CADRE_TMUX_SOCKET` to a short path of your own such as `/tmp/<name>.sock`; tmux socket paths over 107 bytes fail with `File name too long`. Clean up with `tmux -S <that path> kill-server`, never a bare `tmux kill-server`.
 - Set `CLAUDE_STREAM_JSON_ENABLED=1` (every Claude session is structured) or `CADRE_STRUCTURED_AUTOMATED_SPAWNS=claude` (automated spawns only).
 
 ## Pull requests

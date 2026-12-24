@@ -30,7 +30,7 @@ for (let index = 0; index < forwardedArgs.length; index += 1) {
 }
 
 // Tests get only what node, git and the OS need plus a temp HOME, so host Cadre config,
-// agent session vars and home-dir state never leak in. A test needing a var sets it itself.
+// agent session vars, home-dir state and the user's default tmux server never leak in. A test needing a var sets it itself.
 const testHome = mkdtempSync(join(tmpdir(), 'cadre-test-home-'));
 process.on('exit', () => rmSync(testHome, { recursive: true, force: true }));
 const allowedVar = /^(PATH|TMPDIR|TEMP|TMP|LANG|LC_\w+|TERM|SHELL|USER|LOGNAME|TZ|NODE_\w+|CI|GITHUB_ACTIONS|CHROMIUM_BIN)$/;
@@ -51,6 +51,7 @@ function runNodeTests(targets, extraFlags = []) {
     env: {
       ...testEnv,
       HOME: testHome,
+      TMUX_TMPDIR: testHome,
       CADRE_AGENT_CGROUP_ISOLATION: '0',
     },
   });

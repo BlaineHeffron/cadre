@@ -1121,14 +1121,15 @@ async function verifyLaunchedSession(sessionName, launchLogPath, graceMs) {
 async function launchTmuxSession({ sessionName, workDir = '', sessionBinary = '', allArgs = [], paneCommand = '', launchLogPath = '', sessionId = '', provider = '', mcpLaunch = {}, sandboxed = false } = {}) {
   const tmuxArgs = ['new-session', '-d', '-s', sessionName];
   if (workDir) tmuxArgs.push('-c', workDir);
-  tmuxArgs.push('bash', '-lc', paneCommand || config.shellCommand({
+  // tmux sets $TMUX in every pane, and it beats TMUX_TMPDIR: an agent's own tmux commands would reach Cadre's server.
+  tmuxArgs.push('bash', '-lc', `unset TMUX TMUX_PANE; ${paneCommand || config.shellCommand({
     sessionBinary,
     allArgs,
     launchLogPath,
     sessionId,
     provider,
     mcpLaunch,
-  }));
+  })}`);
 
   const { code, stderr } = await exec('tmux', tmuxArgs);
   if (code !== 0) {

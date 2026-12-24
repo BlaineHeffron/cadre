@@ -208,6 +208,36 @@ accounts, and only limits hit by its `returnResults` children reach the hub.
 - Per-session defaults are `TasksMax=1024`, `MemoryHigh=4G`, and `MemoryMax=8G`; override them with `CADRE_AGENT_SCOPE_TASKS_MAX`, `CADRE_AGENT_SCOPE_MEMORY_HIGH`, and `CADRE_AGENT_SCOPE_MEMORY_MAX` in the Fleet service environment.
 - A successful Kill requires the session scope and any stamped legacy processes to be gone before session metadata is removed.
 
+## Tmux server
+
+Cadre runs tmux sessions on the server at `CADRE_TMUX_SOCKET` (an absolute path, at most 107 bytes). Unset, it uses
+tmux's default server, which any plain `tmux kill-server` on the machine reaches. When Cadre has to start the server,
+it does so in its own `run-*.scope`, outside `dueno-fleet.service`'s cgroup and memory limits.
+
+Setting the variable alone makes Cadre lose sight of the sessions on the old server. To switch without ending any,
+give the running server's socket a second name first. Run this outside any agent session:
+
+```bash
+unset TMUX TMUX_PANE
+old=$(tmux display-message -p '#{socket_path}'); new=$HOME/.dueno-fleet/tmux.sock
+ln "$old" "$new" && tmux -S "$new" list-sessions   # same server, same sessions; ln needs both paths on one filesystem
+echo "CADRE_TMUX_SOCKET=$new" >> <live checkout>/.env
+bash scripts/server.sh restart                     # deploys origin/main and restarts Cadre; tmux keeps running
+# Once the dashboard lists the sessions and their attach commands name $new:
+rm "$old"                                          # plain tmux commands, also in agents already running, no longer reach it
+```
+
+To undo it, run `ln "$new" "$old"` if `$old` was removed, drop the variable and restart. If `ln` fails, end or stop the
+sessions first, set the variable, restart, and resume them.
+
+A server that was started inside the service's cgroup can be moved to its own scope while it runs:
+
+```bash
+pid=$(tmux -S "$new" display-message -p '#{pid}'); cat /proc/$pid/cgroup
+busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+  StartTransientUnit 'ssa(sv)a(sa(sv))' cadre-tmux.scope fail 1 PIDs au 1 "$pid" 0
+```
+
 ## Auth secrets
 
 If `AUTH_TOKEN`, `INTERNAL_BYPASS_TOKEN`, and `BROWSER_SESSION_SECRET` are all

@@ -52,7 +52,7 @@ describe('Tmux module', () => {
         `tmux -S ${owning} attach -t 'claude-attach-probe'`,
       );
 
-      await tmux('kill-server');
+      await tmux('-S', owning, 'kill-server');
       assert.equal(await resolveTmuxSocketPath(), owning);
       t.mock.timers.tick(1001);
       assert.equal(await resolveTmuxSocketPath(), '');
@@ -63,8 +63,8 @@ describe('Tmux module', () => {
     } finally {
       if (saved.TMUX === undefined) delete process.env.TMUX; else process.env.TMUX = saved.TMUX;
       if (saved.TMUX_TMPDIR === undefined) delete process.env.TMUX_TMPDIR; else process.env.TMUX_TMPDIR = saved.TMUX_TMPDIR;
-      await tmux('kill-server').catch(() => {});
-      await tmux('-L', 'dm-agent', 'kill-server').catch(() => {});
+      const sockets = join(dir, `tmux-${process.getuid()}`);
+      for (const name of ['default', 'dm-agent']) await tmux('-S', join(sockets, name), 'kill-server').catch(() => {});
       await rm(dir, { recursive: true, force: true });
     }
   });
