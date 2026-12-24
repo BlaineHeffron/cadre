@@ -1,119 +1,143 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import Fastify from 'fastify';
-import fastifyStatic from '@fastify/static';
 import { chromium } from 'playwright-core';
-import { coordinatorsPlugin } from '../modules/agent/coordinators.mjs';
+import { startCoordinatorsFixture } from './helpers/coordinators-fixture.mjs';
 
-test('coordinator cards render activity and run actions only on click, retaining summaries on failure', {
-  skip: !process.env.CHROMIUM_BIN, timeout: 30000,
+const LONG = /^Payments migration to the versioned ledger/;
+
+test('coordinators overview scans on one screen and drills into one coordinator', {
+  skip: !process.env.CHROMIUM_BIN, timeout: 60000,
 }, async (t) => {
-  const root = fileURLToPath(new URL('../', import.meta.url));
-  const app = Fastify();
-  let browser;
-  t.after(async () => { await browser?.close(); await app.close(); });
-  await app.register(fastifyStatic, { root: `${root}public`, prefix: '/' });
-  await app.register(fastifyStatic, { root: `${root}node_modules`, prefix: '/vendor/npm/', decorateReply: false });
-  const index = await readFile(`${root}public/index.html`, 'utf8');
-  app.get('/fixture', (_req, reply) => reply.type('text/html').send(index.replace('<script type="module" src="/app/app.mjs"></script>', `<script type="module">
-    import { h, render } from 'preact';
-    import { CoordinatorsPage } from '/pages/coordinators.mjs';
-    render(h(CoordinatorsPage), document.getElementById('app'));
-  </script>`)));
-  app.addHook('onRequest', async (req) => {
-    if (req.headers['test-agent']) req.duenoAuth = { authenticated: true, principal: { type: 'agent', kind: 'codex', sessionId: 'c1' } };
-  });
-  const coordinator = {
-    id: 'c1', kind: 'codex', promptProfile: 'coordinator', displayName: 'Cadre project', provider: 'codex', model: 'gpt-test',
-    workDir: '/home/operator/projects/very-long-project-name-that-should-wrap-without-overflow', created: Date.now() / 1000 - 7200,
-    state: { status: 'working' },
-  };
   let modelCalls = 0;
   let sends = 0;
   let failDm = false;
-  app.get('/api/agent-bus/participants', () => ({ sessions: { codex: [coordinator], claude: [{
-    id: 'child1', displayName: 'Implement overview', provider: 'claude', model: 'sonnet-test', spawner: { kind: 'codex', sessionId: 'c1' }, state: { status: 'working' },
-  }, {
-    id: 'child2', displayName: 'No transcript child', provider: 'claude', model: 'haiku-test',
-    spawner: { kind: 'codex', sessionId: 'c1' }, state: { status: 'ended' }, endedAt: Date.now(),
-  }, { id: 'reviewer1', displayName: 'Reviewer', provider: 'claude', model: 'haiku-test', state: { status: 'ready' } }] } }));
-  app.get('/api/agent-bus/threads', () => ({ threads: [{
-    id: 'r1', title: 'Review finished', createdBy: { kind: 'codex', sessionId: 'c1' }, status: 'closed', updatedAt: Date.now(),
-    participants: [{ kind: 'claude', sessionId: 'reviewer1', display_name: 'Reviewer' }],
-    latestActivity: { text: 'Overview review approved. ThisLongUnbrokenActivityExcerptMustWrapWithinTheCoordinatorCardAtTheSmallestSupportedPhoneWidth', updatedAt: Date.now() - 180000, from: { kind: 'claude', sessionId: 'reviewer1' } },
-  }] }));
-  app.get('/api/command-center/work-queue', () => ({ items: [{
-    id: 'q1', sessionKind: 'codex', sessionId: 'c1', title: 'Approve deployment', status: 'open',
-  }] }));
-  app.get('/api/codex/sessions/c1/transcript', () => ({ messages: [{ role: 'assistant', text: 'Building the overview.' }] }));
-  app.get('/api/claude/sessions/child1/transcript', () => ({ messages: [
-    { role: 'user', text: 'Implement coordinator cards with real activity records', timestamp: new Date(Date.now() - 3600000).toISOString() },
-    { role: 'assistant', text: 'Finished the activity rows; checking phone layout.', timestamp: new Date(Date.now() - 120000).toISOString() },
-  ] }));
-  app.get('/api/claude/sessions/child2/transcript', () => ({ messages: [] }));
-  app.post('/api/agent-bus/dm', async (req, reply) => {
-    sends++;
-    if (failDm) return reply.code(503).send({ error: 'Delivery unavailable' });
-    assert.equal(req.body.target.sessionId, 'c1');
-    assert.match(req.body.body, /set_brief/);
-    const brief = await app.inject({ method: 'POST', url: '/api/coordinators/brief', headers: { 'test-agent': '1' }, payload: { text: 'Tests pass; waiting for review.' } });
-    assert.equal(brief.statusCode, 200);
-    return { message: { id: 'm1' } };
-  });
-  await app.register(coordinatorsPlugin, {
-    backingStore: { load: async () => ({}), save: async () => {} },
+  const { app, items, origin } = await startCoordinatorsFixture({
     model: async (prompt) => {
       modelCalls++;
-      assert.match(prompt, /Building the overview/);
+      assert.match(prompt, /Coordinating Payments migration/);
       if (modelCalls > 1) throw new Error('Model unavailable');
-      return 'Building a coordinator overview with one review in flight.';
+      return 'Dual writes are live; one review in flight.';
+    },
+    onDm: async (req, reply, server) => {
+      sends++;
+      if (failDm) return reply.code(503).send({ error: 'Delivery unavailable' });
+      assert.match(req.body.body, /set_brief/);
+      const brief = await server.inject({ method: 'POST', url: '/api/coordinators/brief', headers: { 'test-agent': JSON.stringify(req.body.target) }, payload: { text: 'Tests pass; waiting for review.' } });
+      assert.equal(brief.statusCode, 200);
+      return { message: { id: 'm1' } };
     },
   });
-  const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+  let browser;
+  t.after(async () => { await browser?.close(); await app.close(); });
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN, headless: true, args: ['--no-sandbox'] });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(`${origin}/fixture`, { waitUntil: 'networkidle' });
-  await page.getByRole('heading', { name: 'Cadre project' }).waitFor();
-  for (const title of ['Now', 'Waiting on you', 'Done (last 48h)']) {
-    assert.equal(await page.getByRole('heading', { name: new RegExp(title.replace(/[()]/g, '\\$&')) }).count(), 1);
-  }
-  assert.equal(await page.getByRole('link', { name: 'Approve deployment' }).getAttribute('href'), '/queue?item=q1');
-  assert.equal(await page.getByText('Working', { exact: true }).count(), 1);
-  assert.equal(await page.getByText('claude / sonnet-test', { exact: true }).count(), 1);
-  assert.equal(await page.getByText('Task: Implement coordinator cards with real activity records', { exact: true }).count(), 1);
-  const latestChild = page.getByText(/Finished the activity rows; checking phone layout/);
-  assert.match(await latestChild.innerText(), /2m ago/);
-  assert.equal(await page.getByText(/Overview review approved/).count(), 1);
-  assert.equal(await page.getByText('No recent activity', { exact: true }).count(), 1);
-  assert.equal(await page.getByText('Reviewer · claude / haiku-test / ready', { exact: true }).count(), 1);
-  assert.match(await page.getByText(/Overview review approved/).innerText(), /claude:reviewer1/);
-  assert.equal(modelCalls, 0);
-  assert.equal(sends, 0);
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  assert.equal(modelCalls, 0);
-  await page.getByRole('button', { name: 'Summarize', exact: true }).evaluate((button) => { button.click(); button.click(); });
-  await page.getByText('Building a coordinator overview with one review in flight.', { exact: true }).waitFor();
-  assert.equal(modelCalls, 1);
-  await page.getByRole('button', { name: 'Summarize', exact: true }).click();
-  await page.getByRole('alert').getByText(/Model unavailable|Unable to generate summary/).waitFor();
-  assert.equal(await page.getByText('Building a coordinator overview with one review in flight.', { exact: true }).count(), 1);
-  await page.getByRole('button', { name: 'Ask coordinator for an update', exact: true }).evaluate((button) => { button.click(); button.click(); });
-  await page.getByText('Tests pass; waiting for review.', { exact: true }).waitFor();
-  assert.equal(sends, 1);
-  await page.getByRole('status').getByText(/Update requested/).waitFor();
-  failDm = true;
-  await page.getByRole('button', { name: 'Ask coordinator for an update', exact: true }).click();
-  await page.getByRole('alert').getByText('Delivery unavailable').waitFor();
-  assert.equal(sends, 2);
-  assert.equal(await page.getByText('Tests pass; waiting for review.', { exact: true }).count(), 1);
-  for (const width of [320, 390, 1280]) {
-    await page.setViewportSize({ width, height: 900 });
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `no overflow at ${width}px`);
-  }
+  const row = (name) => page.getByRole('link', { name });
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const heading = (name) => page.getByRole('heading', { name });
+  const back = page.getByRole('link', { name: '← All coordinators' });
+  const pageHeight = () => page.evaluate(() => document.documentElement.scrollHeight);
+  const noOverflow = async (label) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `no overflow: ${label}`);
+
+  await t.test('groups by urgency, with ended coordinators folded away', async () => {
+    await page.goto(`${origin}/coordinators`);
+    await heading('Needs you · 4').waitFor();
+    const headings = await page.getByRole('heading', { level: 2 }).allInnerTexts();
+    assert.deepEqual(headings.map((text) => text.split(' · ')[0]), ['Needs you', 'Active', 'Idle']);
+    const urgent = page.locator('section', { has: heading('Needs you · 4') });
+    assert.match(await urgent.getByRole('link', { name: LONG }).innerText(), /Approve the production migration window[\s\S]*3 waiting/);
+    assert.match(await urgent.getByRole('link', { name: /^Incident follow-ups/ }).innerText(), /Allow Bash\(terraform plan\)\?/);
+    assert.equal(await row(/^Autumn campaign site/).isVisible(), false);
+    await page.getByText('Ended · 2').click();
+    assert.equal(await row(/^Autumn campaign site/).isVisible(), true);
+    await page.getByText('Ended · 2').click();
+    assert.ok(await pageHeight() <= 800, 'desktop overview fits one screen');
+    assert.equal(modelCalls + sends, 0);
+  });
+
+  await t.test('opens beside the list, keeping scroll position, and caps long sections', async () => {
+    await page.setViewportSize({ width: 1280, height: 500 });
+    await row(/^Benchmark sweep/).scrollIntoViewIfNeeded();
+    const before = await row(/^Benchmark sweep/).boundingBox();
+    await row(/^Benchmark sweep/).click();
+    await heading('Benchmark sweep').waitFor();
+    assert.equal(await page.getByText('No activity in the last 48h.').count(), 1);
+    const box = await row(/^Benchmark sweep/).boundingBox();
+    assert.ok(Math.abs(box.y - before.y) < 24, `row stays put: ${before.y} -> ${box.y}`);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await row(/^Notes API/).click();
+    const detail = page.getByRole('article');
+    await detail.getByRole('heading', { name: 'Notes API' }).waitFor();
+    await detail.getByText(/both in review/).waitFor();
+    const done = detail.locator('section', { has: heading(/^Done/) });
+    assert.equal(await done.getByRole('link').filter({ visible: true }).count(), 4);
+    await done.getByText(/^Show \d+ more$/).click();
+    assert.ok(await done.getByRole('link').filter({ visible: true }).count() > 4);
+    const now = detail.locator('section', { has: heading(/^Now/) });
+    assert.match(await now.innerText(), /Implementer \(\w+ \/ [\w.-]+ \/ \w+\)/);
+    assert.match(await now.innerText(), /\d+m ago/);
+    assert.match(await now.getByRole('link').first().getAttribute('href'), /^\/collab\//);
+  });
+
+  await t.test('phone opens the detail alone and returns to the same row', async () => {
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(`${origin}/coordinators`);
+      await heading('Needs you · 4').waitFor();
+      assert.ok(await pageHeight() <= 844 * 2, `overview within two screens at ${width}px`);
+      await noOverflow(`overview ${width}`);
+      await row(/^Dependency updates/).click();
+      await heading('Dependency updates').waitFor();
+      assert.equal(await row(/^Notes API/).isVisible(), false);
+      await page.waitForFunction(() => scrollY === 0 && document.activeElement.id === 'coordinator-detail');
+      await back.click();
+      await page.waitForFunction(() => /^Dependency updates/.test(document.activeElement.innerText));
+      const box = await row(/^Dependency updates/).boundingBox();
+      assert.ok(box.y >= 48 && box.y + box.height <= 844, 'the row it came from is in view');
+
+      await row(LONG).click();
+      await heading(LONG).waitFor();
+      for (const summary of await page.getByText(/^Show \d+ more$/).all()) await summary.click();
+      await noOverflow(`detail ${width}`);
+      const small = await page.locator('main').locator('a, button, summary').filter({ visible: true })
+        .evaluateAll((nodes) => nodes.filter((node) => node.getBoundingClientRect().height < 40).map((node) => node.textContent));
+      assert.deepEqual(small, [], `tap targets at ${width}px`);
+      await page.goBack();
+      await row(/^Notes API/).waitFor();
+    }
+  });
+
+  await t.test('actions run once per click and keep the last summary and brief on failure', async () => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${origin}/coordinators?open=codex%3Ac5`);
+    await heading(LONG).waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Rotate the sandbox key?' }).getAttribute('href'), '/queue?item=q5-1');
+    assert.equal(modelCalls + sends, 0);
+    await button('Summarize').evaluate((node) => { node.click(); node.click(); });
+    await page.getByText('Dual writes are live; one review in flight.', { exact: true }).waitFor();
+    assert.equal(modelCalls, 1);
+    await button('Summarize').click();
+    await page.getByRole('alert').getByText('Model unavailable').waitFor();
+    assert.equal(await page.getByText('Dual writes are live; one review in flight.', { exact: true }).count(), 1);
+    await button('Ask for update').evaluate((node) => { node.click(); node.click(); });
+    await page.getByText('Tests pass; waiting for review.', { exact: true }).waitFor();
+    await page.getByRole('status').getByText(/Update requested/).waitFor();
+    assert.equal(sends, 1);
+    failDm = true;
+    await button('Ask for update').click();
+    await page.getByRole('alert').getByText('Delivery unavailable').waitFor();
+    assert.equal(await page.getByText('Tests pass; waiting for review.', { exact: true }).count(), 1);
+  });
+
+  await t.test('refresh regroups a coordinator once its questions are answered', async () => {
+    const answered = items.filter((item) => item.sessionId === 'c5');
+    for (const item of answered) Object.assign(item, { status: 'answered', answer: { answeredAt: new Date().toISOString() } });
+    await button('Refresh').click();
+    await heading('Needs you · 3').waitFor();
+    await page.locator('section', { has: heading(/^Active/) }).getByRole('link', { name: LONG }).waitFor();
+    assert.equal(await page.getByRole('heading', { name: 'Waiting on you' }).count(), 0);
+  });
   assert.deepEqual(errors, []);
 });

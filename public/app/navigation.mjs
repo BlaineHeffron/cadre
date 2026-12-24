@@ -30,6 +30,8 @@ export function installSpaLinkNavigation() {
     if (!isInternalRouteUrl(url)) return;
 
     event.preventDefault();
+    // preact-router's own window listener would push the same entry again, so Back would need two presses.
+    event.stopPropagation();
     navigate(`${url.pathname}${url.search}${url.hash}`);
   }
 

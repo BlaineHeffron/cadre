@@ -4922,3 +4922,159 @@ p.new-agent-hint {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* Coordinators: one row each, with the opened one beside the list (phones show it alone). */
+.coordinators-overview {
+  container-type: inline-size;
+}
+
+.coordinators-overview .card-header {
+  margin-bottom: 4px;
+}
+
+.coordinators-overview :is(h2, summary) {
+  padding: 6px 12px 4px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.coordinators-urgent h2,
+.coordinator-counts strong {
+  color: var(--danger-text);
+}
+
+.coordinator-row {
+  display: grid;
+  grid-template: 'name status headline counts' 'project status headline counts' / minmax(0, 5fr) 150px minmax(0, 7fr) 190px;
+  align-items: center;
+  column-gap: 12px;
+  padding: 3px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text-primary);
+  text-decoration: none;
+  scroll-margin-top: 56px;
+}
+
+.coordinators-urgent .coordinator-row {
+  box-shadow: inset 3px 0 var(--danger);
+}
+
+.coordinator-row:is(:hover, [aria-current]) {
+  background: var(--bg-hover);
+}
+
+.coordinator-row > .status-badge {
+  grid-area: status;
+  justify-self: start;
+}
+
+/* Idle is the quiet state here; the row's group says whether it needs you. */
+.coordinator-row > .badge-medium {
+  --tone: var(--text-muted);
+}
+
+.coordinator-row > :not(.status-badge) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coordinator-name { grid-area: name; font-weight: 600; }
+.coordinator-project { grid-area: project; }
+.coordinator-headline { grid-area: headline; color: var(--text-secondary); }
+.coordinator-counts { grid-area: counts; display: flex; gap: 10px; justify-content: flex-end; }
+
+@container (max-width: 700px) {
+  .coordinator-row {
+    grid-template: 'name status' 'headline headline' 'project counts' / minmax(0, 1fr) auto;
+    padding-block: 8px;
+  }
+
+  .coordinator-row > .status-badge {
+    justify-self: end;
+  }
+}
+
+.coordinator-detail {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+
+.coordinator-detail h3 {
+  font-size: var(--fs-base);
+}
+
+.coordinator-detail summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.coordinator-items {
+  list-style: none;
+}
+
+.coordinator-items > li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.coordinator-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.coordinator-item-head > a {
+  color: var(--accent);
+}
+
+.coordinator-item-head > span {
+  flex: none;
+}
+
+@media (min-width: 769px) {
+  .coordinators-split {
+    display: grid;
+    grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr);
+    align-items: start;
+    gap: 16px;
+  }
+
+  /* Two lines, like the full-width row, so opening one does not shift the list. */
+  .coordinators-split .coordinator-row {
+    grid-template: 'name status' 'headline counts' / minmax(0, 1fr) auto;
+    padding-block: 2px;
+  }
+
+  .coordinators-split .coordinator-project {
+    display: none;
+  }
+
+  .coordinators-split .coordinator-row > .status-badge {
+    padding-block: 0;
+  }
+
+  .coordinators-split > .coordinator-detail {
+    position: sticky;
+    top: 64px;
+    max-height: calc(100dvh - 80px);
+    margin: 0;
+    overflow: auto;
+  }
+}
+
+@media (max-width: 768px) {
+  .coordinators-split > .coordinators-overview {
+    display: none;
+  }
+
+  .coordinator-item-head > a {
+    display: flex;
+    align-items: center;
+    min-height: var(--control-h);
+  }
+}
