@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { config } from '../../config.mjs';
 import { hashJson, stableStringify } from '../ops/state-utils.mjs';
+import { isTrustedPath } from './rkb-scope.mjs';
 import { canonicalMcpServerId, remoteMcpAvailability, remoteMcpServer } from './mcp-remote-servers.mjs';
 import { configuredOauthProvidersSync, connectedOauthProvidersSync } from './mcp-oauth.mjs';
 
@@ -51,6 +52,18 @@ const SERVER_DEFINITIONS = Object.freeze([
     transport: 'stdio',
     required: false,
     permissions: 'Reads scholarly indexes and local research data.',
+  }),
+  server({
+    id: 'rkb',
+    label: 'RKB (project-scoped)',
+    description: 'Read-only research knowledge base for the one project the operator mapped to this repository.',
+    category: 'research',
+    providers: NATIVE_MCP_PROVIDERS,
+    runtimes: NATIVE_MCP_RUNTIMES,
+    transport: 'stdio',
+    required: false,
+    requiresExplicitSelection: true,
+    permissions: 'Reads one RKB project. Limits RKB tools only, not the session\'s access to host files.',
   }),
   server({
     id: 'zotero',
@@ -535,6 +548,12 @@ const BUILTIN_PROFILES = Object.freeze({
     description: 'Zotero, Nodus, and federated paper search.',
     serverIds: ['nodus', 'zotero', 'paper-search'],
   }),
+  'papers-rkb': profile({
+    id: 'papers-rkb',
+    label: 'Papers + RKB',
+    description: 'Federated paper search and this repository\'s RKB project, without Zotero or Nodus.',
+    serverIds: ['paper-search', 'rkb'],
+  }),
 });
 
 function deepFreeze(value) {
@@ -597,6 +616,10 @@ function configuredServer(id, sourceConfig, availabilityById) {
   if (id === 'dueno') return true;
   if (id === 'businessos') return configuredBusinessOs(sourceConfig);
   if (['paper-search', 'zotero', 'nodus'].includes(id)) return configuredResearchServer(id, sourceConfig);
+  if (id === 'rkb') {
+    const { mcpPath, home, projectMapFile } = sourceConfig?.rkb || {};
+    return [mcpPath, home, projectMapFile].every((path) => isTrustedPath(path) && existsSync(path));
+  }
   return remoteMcpAvailability(id, oauthAvailabilityOptions(sourceConfig))?.configured === true;
 }
 

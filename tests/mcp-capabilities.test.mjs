@@ -46,7 +46,7 @@ describe('MCP capability catalog', () => {
     });
     assert.equal(value.catalogVersion, 1);
     assert.deepEqual(value.servers.map((entry) => entry.id), [
-      'dueno', 'businessos', 'paper-search', 'zotero', 'nodus', 'seodata', 'google-ads',
+      'dueno', 'businessos', 'paper-search', 'rkb', 'zotero', 'nodus', 'seodata', 'google-ads',
       'gmail', 'google-drive', 'slack', 'espocrm',
       'google-docs', 'google-sheets', 'google-slides', 'google-calendar', 'google-chat', 'google-contacts',
       'github', 'sentry', 'linear', 'vercel', 'supabase', 'cloudflare-observability',

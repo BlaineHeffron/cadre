@@ -12,6 +12,7 @@ import { buildInternalBypassHeaders, HUB_OPERATOR_HEADER, permissionAuthorityFor
 import { queueSessionInteraction } from '../platform/push.mjs';
 import { resolveBinding } from '../telegram/binding.mjs';
 import { cleanupAgentBusCredentialLaunch, launchMcpToolScope, mcpToolScopesFor, prepareAgentBusCredentialLaunch } from '../integrations/mcp-launch-preflight.mjs';
+import { buildMcpCapabilityCatalog } from '../integrations/mcp-server-catalog.mjs';
 import { cleanupManagedWorktree, createManagedWorktree, managedWorktreeBase } from '../agent-bus/managed-worktrees.mjs';
 import { createAgentSessionWorktree } from '../fleet/git-worktree.mjs';
 import { expandHomePath } from '../sessions/workdir.mjs';
@@ -565,9 +566,15 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
   }
 
   async function createRemote(kind, req, reply) {
-    const { machine, busCredential: _ignored, sessionId: requested, mcpServers: _servers, ...body } = req.body;
+    const { machine, busCredential: _ignored, sessionId: requested, mcpServers, ...body } = req.body;
     const row = store.read().machines?.[machine];
     if (!row) return reply.code(400).send({ error: `Unknown machine: ${machine}`, code: 'machine_unknown' });
+    // A worker session gets the dueno server alone; a request for RKB fails instead of losing it unnoticed.
+    const picks = (list) => Array.isArray(list) && list.includes('rkb');
+    const profile = buildMcpCapabilityCatalog().profiles.find((entry) => entry.id === body.mcpProfile);
+    if (picks(mcpServers?.add) || (picks(profile?.serverIds) && !picks(mcpServers?.remove))) {
+      return reply.code(400).send({ error: `RKB runs only on the hub, not on machine ${machine}`, code: 'mcp_machine_unsupported' });
+    }
     if (!KINDS.includes(kind)) return reply.code(400).send({ error: `${kind} sessions run only on the hub, not on machine ${machine}`, code: 'machine_kind_unsupported' });
     // Never queued: a machine that is down, or on another protocol (426), fails the spawn now.
     const peer = await reach(machine, row);

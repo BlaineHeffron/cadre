@@ -195,6 +195,13 @@ export const config = {
     streamTimeoutMs: envInt('RESEARCH_WORKBENCH_STREAM_TIMEOUT_MS', 900000, { min: 10000, max: 3600000 }),
   },
 
+  // Project-scoped RKB; paths come only from the operator's environment (docs/mcp-servers.md#project-scoped-rkb).
+  rkb: {
+    mcpPath: env('CADRE_RKB_MCP_PATH', ''),
+    home: env('CADRE_RKB_HOME', ''),
+    projectMapFile: env('CADRE_RKB_PROJECT_MAP_FILE', ''),
+  },
+
   mcpSeed: {
     enabled: envFlag('MCP_SEED_ENABLED', true),
   },

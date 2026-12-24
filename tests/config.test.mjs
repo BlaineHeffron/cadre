@@ -67,6 +67,9 @@ async function importConfigWithEnv(overrides) {
     'CADRE_JOB_OPPORTUNITIES_SCRAPER_PATH',
     'CADRE_FLEET_DEPLOYMENT_NOTIFY_BUSINESSOS_REPO_PATH',
     'CADRE_MCP_SEODATA_PATH',
+    'CADRE_RKB_MCP_PATH',
+    'CADRE_RKB_HOME',
+    'CADRE_RKB_PROJECT_MAP_FILE',
     'CADRE_MCP_GOOGLE_LOCAL_URL',
     'CADRE_MCP_SLACK_LOCAL_URL',
     'RESEARCH_WORKBENCH_DEFAULT_WORKDIR',
@@ -116,6 +119,7 @@ describe('optional private integration defaults', () => {
     assert.equal(config.researchWorkbench.pluginDir, '');
     assert.equal(config.researchWorkbench.zoteroMcpPath, '');
     assert.equal(config.mcpCredentials.seodataPath, '');
+    assert.deepEqual(config.rkb, { mcpPath: '', home: '', projectMapFile: '' });
     assert.equal(config.mcpCredentials.googleLocalUrl, '');
     assert.equal(config.mcpCredentials.slackLocalUrl, '');
     assert.equal(config.fleet.deploymentNotifyBusinessOsRepoPath, '');
@@ -132,6 +136,9 @@ describe('optional private integration defaults', () => {
       RESEARCH_WORKBENCH_PAPER_SEARCH_PATH: '/private/paper-search',
       RESEARCH_WORKBENCH_NODUS_TOKEN_FILE: '/private/nodus-token.json',
       CADRE_MCP_SEODATA_PATH: '/private/seodata.js',
+      CADRE_RKB_MCP_PATH: '/private/rkb-mcp',
+      CADRE_RKB_HOME: '/private/rkb',
+      CADRE_RKB_PROJECT_MAP_FILE: '/private/rkb-projects.json',
       CADRE_MCP_GOOGLE_LOCAL_URL: 'http://127.0.0.1:8000/mcp',
       CADRE_MCP_SLACK_LOCAL_URL: 'http://127.0.0.1:13080/mcp',
       CADRE_FLEET_DEPLOYMENT_NOTIFY_BUSINESSOS_REPO_PATH: '/private/businessos',
@@ -146,6 +153,7 @@ describe('optional private integration defaults', () => {
     assert.equal(config.researchWorkbench.paperSearchPath, paths.RESEARCH_WORKBENCH_PAPER_SEARCH_PATH);
     assert.equal(config.researchWorkbench.nodusTokenFile, paths.RESEARCH_WORKBENCH_NODUS_TOKEN_FILE);
     assert.equal(config.mcpCredentials.seodataPath, paths.CADRE_MCP_SEODATA_PATH);
+    assert.deepEqual(config.rkb, { mcpPath: '/private/rkb-mcp', home: '/private/rkb', projectMapFile: '/private/rkb-projects.json' });
     assert.equal(config.mcpCredentials.googleLocalUrl, paths.CADRE_MCP_GOOGLE_LOCAL_URL);
     assert.equal(config.mcpCredentials.slackLocalUrl, paths.CADRE_MCP_SLACK_LOCAL_URL);
     assert.equal(config.fleet.deploymentNotifyBusinessOsRepoPath, paths.CADRE_FLEET_DEPLOYMENT_NOTIFY_BUSINESSOS_REPO_PATH);

@@ -31,6 +31,7 @@ import {
   RESEARCH_PLUGIN_REF,
   researchProfilePaths,
 } from './research-profile.mjs';
+import { rkbServerForWorkDir } from './rkb-scope.mjs';
 import { remoteMcpServer, remoteMcpStdioEnv } from './mcp-remote-servers.mjs';
 import {
   clearRemoteMcpServersForSession,
@@ -557,6 +558,23 @@ export async function prepareMcpCapabilityLaunch({
         continue;
       }
 
+      if (id === 'rkb') {
+        const { command, args, env } = await rkbServerForWorkDir(sourceConfig.rkb, workDir);
+        if (backendType === 'codex') {
+          codexArgs.push(...codexStdioServerArgs(id, command, args, env, Object.keys(env)),
+            '-c', 'mcp_servers.rkb.default_tools_approval_mode="writes"');
+          Object.assign(codexEnv, env);
+        }
+        if (backendType === 'claude') claudeServers[id] = { command, args, env };
+        if (backendType === 'pi') piServers[id] = { command, args, env };
+        const ready = await stdioServerReady(command, args, env);
+        if (ready.state !== 'ready') {
+          throw mcpLaunchError('The RKB adapter did not confirm access scoped to this project', 'rkb_scope_unverified');
+        }
+        preflight[id] = { state: 'ready', toolCount: ready.toolCount };
+        continue;
+      }
+
       if (RESEARCH_IDS.has(id)) {
         const required = id === 'nodus' ? ['nodus', 'nodusTokenFile'] : [id === 'paper-search' ? 'paperSearch' : id];
         const missing = required.find((key) => !paths[key]);
@@ -639,7 +657,9 @@ export async function prepareMcpCapabilityLaunch({
       throw error;
     }
 
-    if (backendType === 'codex' && serverIds.some((id) => RESEARCH_IDS.has(id))) {
+    // The plugin bundles Zotero and Nodus, so paper-search runs without it beside RKB or in the papers-rkb profile.
+    const papersOnly = resolved?.profileId === 'papers-rkb' || serverIds.includes('rkb');
+    if (backendType === 'codex' && serverIds.some((id) => RESEARCH_IDS.has(id) && !(papersOnly && id === 'paper-search'))) {
       const pluginRef = text(sourceConfig.researchWorkbench?.pluginRef || RESEARCH_PLUGIN_REF);
       codexArgs.unshift('-c', `plugins.${toml(pluginRef)}.enabled=true`);
     }
