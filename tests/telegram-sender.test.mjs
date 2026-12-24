@@ -749,6 +749,7 @@ describe('telegram sender links', () => {
           '[the docs](https://a.example/docs?q=1#top) and [https://a.example/x](https://a.example/x)',
           'See https://a.example/end. Or https://a.example/b, (https://a.example/c)',
           'Wiki https://en.wikipedia.org/wiki/Foo_(bar) and (https://en.wikipedia.org/wiki/Foo_(bar)).',
+          'Elided https://… and https://localhost:4310/x stay plain.',
           'plain *bold* text',
         ].join('\n'),
       });
