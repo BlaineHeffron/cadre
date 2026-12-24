@@ -1396,6 +1396,8 @@ async function runCreateCommandScenario({
     'exit 0',
     '',
   ].join('\n'));
+  // Runs the wrapped tmux without a user bus; tmux-isolation.test.mjs covers the real scope.
+  await writeFile(join(binDir, 'systemd-run'), '#!/bin/sh\nwhile [ "$1" != tmux ]; do shift; done\nexec "$@"\n', { mode: 0o755 });
   await chmod(join(binDir, 'codex'), 0o755);
   await chmod(join(binDir, 'tmux'), 0o755);
 
