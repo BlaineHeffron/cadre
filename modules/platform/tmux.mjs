@@ -1,4 +1,4 @@
-import { exec } from '../../lib/exec.mjs';
+import { exec, tmuxSocket } from '../../lib/exec.mjs';
 import { spawn } from 'node:child_process';
 import { sendTmuxText } from './tmux-input.mjs';
 import { isRustManagedTmuxTarget } from '../agent/tmux-classifier.mjs';
@@ -93,13 +93,15 @@ function shellArg(value) {
 }
 
 // lib/exec.mjs strips this process's $TMUX before running tmux, so discovery,
-// capture, and key delivery all talk to whatever server tmux resolves without
-// it. Attach commands must name that server, not the inherited socket, which
-// can exist (e.g. a keepalive on dm-agent) without owning any Fleet session.
+// capture, and key delivery all talk to CADRE_TMUX_SOCKET or, when that is
+// unset, to whatever server tmux resolves without $TMUX. Attach commands must
+// name that server, not the inherited socket, which can exist (e.g. a keepalive
+// on dm-agent) without owning any Fleet session.
 let socketCache = null;
 let socketDiscovery = null;
 
 export async function resolveTmuxSocketPath() {
+  if (tmuxSocket()) return tmuxSocket();
   if (socketCache?.expiresAt > Date.now()) {
     return socketCache.path;
   }
@@ -118,7 +120,7 @@ export async function resolveTmuxSocketPath() {
   }
 }
 
-export function buildAttachCommand(session, { socketPath = '' } = {}) {
+export function buildAttachCommand(session, { socketPath = tmuxSocket() } = {}) {
   const socketFlag = socketPath ? ` -S ${shellArg(socketPath)}` : '';
   return `tmux${socketFlag} attach -t ${shellQuote(session)}`;
 }
@@ -319,7 +321,7 @@ export async function tmuxPlugin(app, { wsManager }) {
       if (!/^[a-zA-Z0-9_.-]+$/.test(sessionName)) {
         return reply.code(400).send({ error: 'Invalid session name (alphanumeric, _, -, . only)' });
       }
-      const { code, stderr } = await exec('tmux', ['new-session', '-d', '-s', sessionName]);
+      const { code, stderr } = await exec('tmux', ['new-session', '-d', '-s', sessionName, 'exec env -u TMUX -u TMUX_PANE "$SHELL" -l']);
       if (code !== 0) return reply.code(400).send({ error: stderr || 'Failed to create session' });
       return { ok: true, name: sessionName };
     } catch (err) {

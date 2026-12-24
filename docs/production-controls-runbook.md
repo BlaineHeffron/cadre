@@ -208,6 +208,64 @@ accounts, and only limits hit by its `returnResults` children reach the hub.
 - Per-session defaults are `TasksMax=1024`, `MemoryHigh=4G`, and `MemoryMax=8G`; override them with `CADRE_AGENT_SCOPE_TASKS_MAX`, `CADRE_AGENT_SCOPE_MEMORY_HIGH`, and `CADRE_AGENT_SCOPE_MEMORY_MAX` in the Fleet service environment.
 - A successful Kill requires the session scope and any stamped legacy processes to be gone before session metadata is removed.
 
+## Tmux server
+
+Cadre runs tmux sessions on the server at `CADRE_TMUX_SOCKET` (an absolute path, at most 107 bytes). Unset, it uses
+tmux's default server, which any plain `tmux kill-server` on the machine reaches. When Cadre has to start the server,
+it does so in its own `run-*.scope`, outside `dueno-fleet.service`'s cgroup and memory limits.
+
+Set it only for the service, in a systemd drop-in. The live `.env` is a symlink to the dev clone's, so a smoke server
+started there would pick up production's socket.
+
+Setting the variable alone makes Cadre lose sight of the sessions on the old server. To switch without ending any, give
+the running server's socket a second name first. Run the steps one at a time, in one shell outside any agent session.
+
+1. Link the socket. Continue only if this lists the running Cadre sessions:
+
+   ```bash
+   unset TMUX TMUX_PANE
+   old=/tmp/tmux-$(id -u)/default; new=$HOME/.dueno-fleet/tmux.sock
+   ln "$old" "$new" && [[ "$old" -ef "$new" ]] && tmux -S "$new" list-sessions
+   ```
+
+   If `ln` fails, stop: the sessions keep running and nothing has changed. Choose a `new` on the same filesystem as
+   `$old`, or switch once no Cadre session is left on the old server.
+
+2. Point the service at it and restart. This deploys `origin/main`; tmux keeps running:
+
+   ```bash
+   dropin=$HOME/.config/systemd/user/dueno-fleet.service.d/tmux.conf
+   [[ "$old" -ef "$new" ]] && mkdir -p "$(dirname "$dropin")" \
+     && printf '[Service]\nEnvironment=CADRE_TMUX_SOCKET=%s\n' "$new" > "$dropin" \
+     && systemctl --user daemon-reload && bash scripts/server.sh restart
+   ```
+
+3. Check that the dashboard shows the same sessions as live and that their attach commands name `$new`. If not, roll
+   back. Then remove the old name, only while both still name the same server:
+
+   ```bash
+   [[ "$old" -ef "$new" ]] && unlink "$old"
+   ```
+
+   Plain tmux commands, also in agents that were already running, no longer reach Cadre's server.
+
+To roll back, set `old`, `new` and `dropin` as above, then:
+
+```bash
+{ [[ "$old" -ef "$new" ]] || ln "$new" "$old"; } && rm "$dropin" \
+  && systemctl --user daemon-reload && bash scripts/server.sh restart
+```
+
+If that `ln` fails, another tmux server has taken the default path; leave the drop-in in place until it is gone.
+
+A server that was started inside the service's cgroup can be moved to its own scope while it runs:
+
+```bash
+pid=$(tmux -S "$new" display-message -p '#{pid}'); cat /proc/$pid/cgroup
+busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+  StartTransientUnit 'ssa(sv)a(sa(sv))' cadre-tmux.scope fail 1 PIDs au 1 "$pid" 0
+```
+
 ## Auth secrets
 
 If `AUTH_TOKEN`, `INTERNAL_BYPASS_TOKEN`, and `BROWSER_SESSION_SECRET` are all
