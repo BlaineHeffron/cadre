@@ -101,6 +101,20 @@ test('coordinators overview scans on one screen and drills into one coordinator'
     assert.match(await delivered.getByRole('link', { name: 'Open' }).getAttribute('href'), /^\/collab\/room-/);
   });
 
+  await t.test('the feed asks for a short pane capture, a session page for the full one', async () => {
+    const session = await browser.newPage();
+    const lines = [];
+    session.on('request', (request) => { const url = new URL(request.url()); if (url.pathname === '/api/claude/sessions/c1') lines.push(url.searchParams.get('lines')); });
+    for (const [path, expected] of [['/coordinators?open=claude%3Ac1', '200'], ['/claude/c1', '2000']]) {
+      lines.length = 0;
+      await session.goto(`${origin}${path}`);
+      await session.getByLabel('Session prompt').waitFor();
+      await until(() => lines.length > 0, `${path} loads its pane`);
+      assert.equal(lines[0], expected, path);
+    }
+    await session.close();
+  });
+
   await t.test('the feed follows new messages live', async () => {
     await page.locator('.rendered-transcript-wrap').evaluate((node) => { node.scrollTop = node.scrollHeight; });
     say('claude', 'c1', 'assistant', 'Merged pagination behind the flag.');
