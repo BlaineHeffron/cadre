@@ -1423,13 +1423,10 @@ a.room-participant:hover .room-participant-name {
     flex-basis: calc(100% - 64px);
   }
 
-  /* Two message controls to a row, each wide enough to read and tap. */
-  .collab-composer-row {
-    flex-wrap: wrap;
-  }
-
-  .collab-composer-row > .input {
-    flex-basis: 120px;
+  /* Message controls share equal columns, two to a row on a phone whatever the font's width. */
+  .collab-composer-row:first-child {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   }
 }
 
