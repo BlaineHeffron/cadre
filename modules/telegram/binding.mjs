@@ -380,6 +380,8 @@ async function resolveOriginator(session, deps) {
   return null;
 }
 
+export const resolveCodexRollout = (session, codexSessionsDir) => resolveOriginator({ ...session, runtime: 'codex' }, normalizeDeps({ codexSessionsDir }));
+
 async function resolveHook(session, deps) {
   const metadata = await deps.readHookSessionMetadata({
     workDir: session.workDir,

@@ -3,6 +3,7 @@ import { exec } from '../../lib/exec.mjs';
 import { config as appConfig } from '../../config.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { stripCodexIndent } from '../session-state/providers/patterns.mjs';
 import { normalizeProviderPane } from '../session-state/providers/pane-view.mjs';
@@ -38,7 +39,7 @@ import {
   readConversationPage,
   readTranscriptDelta,
 } from '../telegram/transcript.mjs';
-import { resolveBinding } from '../telegram/binding.mjs';
+import { resolveBinding, resolveCodexRollout } from '../telegram/binding.mjs';
 import { createTmuxCommandExecutor, sessionCommandGate } from '../session-state/command-gate.mjs';
 import { shouldSuppressSideEffectLoops } from '../platform/side-effect-loops.mjs';
 import {
@@ -559,6 +560,8 @@ export function createAgentSessionsProvider(providerId) {
   const captureInFlight = new Map();
   const paneCache = new Map();
   const pollingGeneration = new Map();
+  // Sessions being resumed, or cleaned up after their process ended: the two must not overlap.
+  const attemptChanges = new Map();
   let agentBusCredentialStore = null;
 
   function credentialStoreOptions(busCredential = null) {
@@ -1338,7 +1341,9 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
   return { id, sessionName, mcpCapabilities: meta.mcpCapabilities, ...(codeMode ? { codeMode } : {}), ...(initialPromptError ? { initialPromptError } : {}) };
 }
 
-async function refreshSessionCliMetadata(id, meta = {}, targetSessions = sessions) {
+// Codex's rollout names its conversation before the first turn ends, and a subagent's names its parent's; its notify comes
+// only at turn ends and names the subagent. Finding the rollout reads the first line of each recent one.
+async function refreshSessionCliMetadata(id, meta = {}, targetSessions = null, scanRollouts = !meta.cliSessionId) {
   if (!id || !meta?.workDir) return false;
   if (config.readNativeHookState === false) return false;
   const hookMeta = await readHookSessionMetadata({
@@ -1346,14 +1351,20 @@ async function refreshSessionCliMetadata(id, meta = {}, targetSessions = session
     provider: config.id,
     sessionId: id,
   }).catch(() => null);
-  if (!hookMeta?.cliSessionId) return false;
-  const current = targetSessions.get(id) || meta;
+  const rollout = config.id === 'codex' && scanRollouts ? await resolveCodexRollout({ ...meta, id }, join(meta.sandbox === 'nono'
+    ? join(nonoStatePaths('codex', id).stateDir, 'codex') : process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions')) : null;
+  const cliSessionId = rollout?.cliSessionId || hookMeta?.cliSessionId;
+  if (!cliSessionId) return false;
+  // A listing may have replaced the live map during the reads above.
+  targetSessions ||= sessions;
+  const current = targetSessions.get(id);
+  if (!current) return false;
   const next = {
     ...current,
-    cliSessionId: hookMeta.cliSessionId,
-    cliSessionUpdatedAt: hookMeta.updatedAt || new Date().toISOString(),
-    ...(hookMeta.transcriptPath ? { transcriptPath: hookMeta.transcriptPath } : {}),
-    ...(hookMeta.model && !current.model ? { model: hookMeta.model } : {}),
+    cliSessionId,
+    cliSessionUpdatedAt: hookMeta?.updatedAt || current.cliSessionUpdatedAt || new Date().toISOString(),
+    ...(hookMeta?.transcriptPath ? { transcriptPath: hookMeta.transcriptPath } : {}),
+    ...(hookMeta?.model && !current.model ? { model: hookMeta.model } : {}),
   };
   if (
     current.cliSessionId === next.cliSessionId
@@ -1382,7 +1393,7 @@ async function checkResumable(id, { onWorker = false } = {}) {
     throw err;
   }
 
-  await refreshSessionCliMetadata(id, meta);
+  await refreshSessionCliMetadata(id, meta, null, true);
   const refreshed = sessions.get(id) || meta;
   const cliSessionId = normalizeText(refreshed.cliSessionId || refreshed.sessionId || refreshed.metadata?.cliSessionId);
   if (!cliSessionId && !config.resumesWithoutCliSessionId) {
@@ -1436,7 +1447,18 @@ async function checkResumable(id, { onWorker = false } = {}) {
   return { refreshed, cliSessionId, sandboxMode, sessionBinary, normalizedWorkDir, sessionRuntime, storedMcp, resolvedMcp, resumedModel };
 }
 
-async function resumeSession(id, { loopRegistrationPolicy = null, busCredential = null, duenoUrl = '' } = {}) {
+async function changeAttempt(id, change) {
+  while (attemptChanges.has(id)) await attemptChanges.get(id).catch(() => {});
+  const pending = change().finally(() => attemptChanges.delete(id));
+  attemptChanges.set(id, pending);
+  return pending;
+}
+
+function resumeSession(id, options) {
+  return changeAttempt(id, () => resumeAttempt(id, options));
+}
+
+async function resumeAttempt(id, { loopRegistrationPolicy = null, busCredential = null, duenoUrl = '' } = {}) {
   const { refreshed, cliSessionId, sandboxMode, sessionBinary, normalizedWorkDir, sessionRuntime, storedMcp, resolvedMcp, resumedModel } = await checkResumable(id, { onWorker: busCredential !== null });
   const sessionName = refreshed.tmuxSession || `${config.tmuxPrefix}-${id}`;
   const existing = await exec('tmux', ['has-session', '-t', sessionName]);
@@ -1816,17 +1838,20 @@ async function pruneMissingTmuxSessions(liveSessionNames, targetSessions = sessi
     } catch {
       continue;
     }
-    if (!sessionName || liveSessionNames.has(sessionName)) continue;
-    const confirmation = await exec('tmux', ['has-session', '-t', sessionName]);
-    if (confirmation.code === 0) continue;
-    if (!isTmuxMissingNamedSessionError(confirmation.stderr)) continue;
-    await cleanupMcpCapabilityLaunch({
-      backendType: config.id,
-      sessionId: id,
-      credentialProfile: meta.mcpCredentialProfile || 'agent',
-      reason: 'attempt_process_ended',
-      ...credentialStoreOptions(),
+    if (!sessionName || liveSessionNames.has(sessionName) || attemptChanges.has(id)) continue;
+    const ended = await changeAttempt(id, async () => {
+      const confirmation = await exec('tmux', ['has-session', '-t', sessionName]);
+      if (confirmation.code === 0 || !isTmuxMissingNamedSessionError(confirmation.stderr)) return false;
+      await cleanupMcpCapabilityLaunch({
+        backendType: config.id,
+        sessionId: id,
+        credentialProfile: meta.mcpCredentialProfile || 'agent',
+        reason: 'attempt_process_ended',
+        ...credentialStoreOptions(),
+      });
+      return true;
     });
+    if (!ended) continue;
     targetSessions.set(id, {
       ...meta,
       tmuxSession: sessionName,
@@ -2003,6 +2028,7 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
 
       if (name.startsWith(`${config.tmuxPrefix}-`)) {
         const id = name.replace(`${config.tmuxPrefix}-`, '');
+        if (!nextSessions.get(id)?.cliSessionId && await refreshSessionCliMetadata(id, nextSessions.get(id), nextSessions)) sessionsChanged = true;
         const meta = nextSessions.get(id) || {};
         if (['bare-process', 'orphan-process'].includes(meta.source)) {
           meta.source = 'dashboard';
@@ -2132,7 +2158,7 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
       sessionsChanged = true;
       continue;
     }
-    if (await refreshSessionCliMetadata(id, meta, nextSessions)) {
+    if (await refreshSessionCliMetadata(id, meta, nextSessions, false)) {
       sessionsChanged = true;
     }
     discovered.push(buildEndedSessionListEntry(id, nextSessions.get(id) || meta));
