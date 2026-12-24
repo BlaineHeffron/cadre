@@ -4985,10 +4985,19 @@ p.new-agent-hint {
 .coordinator-headline { grid-area: headline; color: var(--text-secondary); }
 .coordinator-counts { grid-area: counts; display: flex; gap: 10px; justify-content: flex-end; }
 
+/* Urgent counts must fit, so the others give way: beside both on a wide row, beside either on a narrow one. */
+.coordinator-counts strong + strong ~ span {
+  display: none;
+}
+
 @container (max-width: 700px) {
   .coordinator-row {
-    grid-template: 'name status' 'headline headline' 'project counts' / minmax(0, 1fr) auto;
+    grid-template: 'name status' 'headline headline' 'project counts' / minmax(96px, 1fr) auto;
     padding-block: 8px;
+  }
+
+  .coordinator-counts strong ~ span {
+    display: none;
   }
 
   .coordinator-row > .status-badge {

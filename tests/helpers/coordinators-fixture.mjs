@@ -28,7 +28,7 @@ const ROOMS = [
 // blocked: the last live child, or else the last room's reviewer, waits on a dialog. silent: one more child has no transcript.
 const COORDINATORS = [
   ['codex', 'Docs refresh', 'handbook', 'gpt-6', 'ready', { done: 3 }],
-  ['claude', 'Notes API', 'acme-notes', 'claude-opus-5-6', 'working', { live: 5, rooms: 2, done: 9, blocked: true, brief: 'Pagination and bounded retries are both in review.\nNext: the settings migration, once staging is free.' }],
+  ['claude', 'Notes API', 'acme-notes', 'claude-opus-5-6', 'working', { live: 5, rooms: 2, done: 9, blocked: true, queue: ['Ship pagination behind a flag first?'], brief: 'Pagination and bounded retries are both in review.\nNext: the settings migration, once staging is free.' }],
   ['pi', 'Mobile sync', 'field-app', 'grok-5', 'ready', { live: 2, rooms: 1, done: 2, queue: ['Should offline edits win over server edits when both changed the same note since the last successful sync?'] }],
   ['claude', 'Billing cleanup', 'ledger', 'claude-sonnet-5-6', 'thinking', { live: 2, done: 1, silent: true }],
   ['deepseek', 'Benchmark sweep', 'inference-lab', 'deepseek-v4', 'ready', {}],

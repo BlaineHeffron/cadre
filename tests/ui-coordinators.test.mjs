@@ -44,6 +44,15 @@ test('coordinators overview scans on one screen and drills into one coordinator'
   const smallTargets = () => page.locator('main').locator('a, button, summary').filter({ visible: true }).evaluateAll((nodes) => nodes
     .map((node) => [node.textContent.trim(), node.getBoundingClientRect()]).filter(([, box]) => box.width < 40 || box.height < 40).map(([text]) => text));
 
+  // Names and urgent counts that a row clips; document overflow does not show these.
+  const clipped = () => page.locator('.coordinator-row').filter({ visible: true }).evaluateAll((rows) => rows.flatMap((node) => {
+    const counts = node.querySelector('.coordinator-counts');
+    const { left, right } = counts.getBoundingClientRect();
+    const urgent = [...counts.querySelectorAll('strong')].map((count) => [count.textContent, count.getBoundingClientRect()]);
+    const name = node.querySelector('.coordinator-name');
+    return [...urgent.filter(([, box]) => box.left < left - 1 || box.right > right + 1).map(([text]) => text), ...(name.clientWidth < 90 ? [name.textContent] : [])];
+  }));
+
   await t.test('groups by urgency, with ended coordinators folded away', async () => {
     await page.goto(`${origin}/coordinators`);
     await heading('Needs you · 6').waitFor();
@@ -52,14 +61,15 @@ test('coordinators overview scans on one screen and drills into one coordinator'
     const urgent = page.locator('section', { has: heading('Needs you · 6') });
     assert.match(await urgent.getByRole('link', { name: LONG }).innerText(), /Approve the production migration window[\s\S]*3 waiting/);
     assert.match(await urgent.getByRole('link', { name: /^Incident follow-ups/ }).innerText(), /Allow Bash\(terraform plan\)\?/);
-    assert.match(await urgent.getByRole('link', { name: /^Notes API/ }).innerText(), /Blocked: [\s\S]*1 blocked/);
-    assert.match(await urgent.getByRole('link', { name: /^Search relevance/ }).innerText(), /1 blocked/, 'a blocked room participant counts');
+    assert.match(await urgent.getByRole('link', { name: /^Notes API/ }).innerText(), /Ship pagination behind a flag first\?[\s\S]*1 waiting[\s\S]*1 blocked/);
+    assert.match(await urgent.getByRole('link', { name: /^Search relevance/ }).innerText(), /Blocked: [\s\S]*1 blocked/, 'a blocked room participant counts');
     assert.match(await row(/^Design tokens/).innerText(), /Working without child sessions or rooms/);
     assert.match(await row(/^Docs refresh/).innerText(), /Recently finished: /);
     assert.equal(await row(/^Autumn campaign site/).isVisible(), false);
     await page.getByText('Ended · 2').click();
     assert.equal(await row(/^Autumn campaign site/).isVisible(), true);
     await page.getByText('Ended · 2').click();
+    assert.deepEqual(await clipped(), []);
     assert.ok(await pageHeight() <= 800, 'desktop overview fits one screen');
     assert.equal(modelCalls + sends, 0);
   });
@@ -71,13 +81,14 @@ test('coordinators overview scans on one screen and drills into one coordinator'
     await row(/^Benchmark sweep/).click();
     await heading('Benchmark sweep').waitFor();
     assert.equal(await page.getByText('No activity in the last 48h.').count(), 1);
-    const box = await row(/^Benchmark sweep/).boundingBox();
-    assert.ok(Math.abs(box.y - before.y) < 24, `row stays put: ${before.y} -> ${box.y}`);
+    // Reduced motion still runs one-frame transitions, so wait for the settled position.
+    await page.waitForFunction((y) => Math.abs(document.querySelector('.coordinator-row[aria-current]').getBoundingClientRect().y - y) < 24, before.y);
     await page.setViewportSize({ width: 1280, height: 800 });
     await row(/^Notes API/).click();
     const detail = page.getByRole('article');
     await detail.getByRole('heading', { name: 'Notes API' }).waitFor();
     await detail.getByText(/both in review/).waitFor();
+    assert.deepEqual(await clipped(), [], 'beside the detail');
     const done = detail.locator('section', { has: heading(/^Done/) });
     assert.equal(await done.getByRole('link').filter({ visible: true }).count(), 4);
     await done.getByText(/^Show \d+ more$/).click();
@@ -102,6 +113,7 @@ test('coordinators overview scans on one screen and drills into one coordinator'
       await heading('Needs you · 6').waitFor();
       assert.ok(await pageHeight() <= 844 * 2, `overview within two screens at ${width}px`);
       await noOverflow(`overview ${width}`);
+      assert.deepEqual(await clipped(), [], `overview at ${width}px`);
       assert.deepEqual(await smallTargets(), [], `overview tap targets at ${width}px`);
       await row(/^Dependency updates/).click();
       await heading('Dependency updates').waitFor();
