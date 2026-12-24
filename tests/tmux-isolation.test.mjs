@@ -9,12 +9,12 @@ import Fastify from 'fastify';
 
 const run = promisify(execFile);
 
-// Runs as the agent: records its environment and which server a plain `tmux` command picks. The lookup selects the
-// same server `tmux kill-server` would kill, without killing anything.
+// Runs as the agent: records which tmux variables it has (names only, never the environment) and which server a plain
+// `tmux` command picks. The lookup selects the server `tmux kill-server` would kill, without killing anything.
 const FAKE_AGENT = `#!/bin/sh
 case "$1" in --version) echo '9.9.9 (Claude Code)'; exit 0 ;; esac
 out="$TEST_OUT/$(basename "$0")"
-env > "$out.env"
+echo "\${TMUX+TMUX }\${TMUX_PANE+TMUX_PANE }\${CADRE_TMUX_SOCKET+CADRE_TMUX_SOCKET}" > "$out.vars"
 tmux display-message -p '#{socket_path}' > "$out.server" 2>&1
 echo agent-ready
 exec cat
@@ -50,7 +50,7 @@ test('agents run on Cadre\'s own tmux server and cannot select it, while Cadre c
   });
 
   const runtimeDir = `/run/user/${process.getuid()}`;
-  const scopes = process.platform === 'linux' && await run('systemctl', ['--user', 'show-environment'],
+  const scopes = process.platform === 'linux' && await run('systemctl', ['--user', 'show', '--property=Version'],
     { env: { ...process.env, XDG_RUNTIME_DIR: runtimeDir } }).then(() => true, () => false);
   Object.assign(process.env, {
     HOME: dir, TMUX_TMPDIR: dir, TEST_OUT: dir, PATH: `${bin}:${process.env.PATH}`, CADRE_TMUX_SOCKET: socket,
@@ -80,7 +80,7 @@ test('agents run on Cadre\'s own tmux server and cannot select it, while Cadre c
       return text;
     });
     assert.equal(picked, defaultSocket);
-    assert.doesNotMatch(await readFile(join(dir, `${kind}.env`), 'utf8'), /^(TMUX|TMUX_PANE|CADRE_TMUX_SOCKET)=/m);
+    assert.equal((await readFile(join(dir, `${kind}.vars`), 'utf8')).trim(), '');
 
     const sent = await app.inject({ method: 'POST', url: `/api/tmux/pane/${name}/input`, payload: { text: `hello ${kind}`, enter: true } });
     assert.equal(sent.statusCode, 200, sent.body);
