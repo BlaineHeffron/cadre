@@ -5072,9 +5072,14 @@ p.new-agent-hint {
     display: none;
   }
 
+  .coordinators-overview summary {
+    padding-block: 10px;
+  }
+
   .coordinator-item-head > a {
     display: flex;
     align-items: center;
+    min-width: var(--control-h);
     min-height: var(--control-h);
   }
 }

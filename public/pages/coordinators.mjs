@@ -16,25 +16,32 @@ function age(value) {
 const keyOf = (coordinator) => `${coordinator.kind}:${coordinator.id}`;
 const GROUPS = ['Needs you', 'Active', 'Idle', 'Ended'];
 const BUSY = ['starting', 'thinking', 'working', 'awaiting_response'];
-// Open rooms and children can sit idle, so only a session at work counts as active.
-const isBusy = ({ state, participants = [] }) => [state, ...participants.map((ref) => ref.state)].some((status) => BUSY.includes(status));
+// A room is as blocked or busy as the sessions in it; an open room or child can also sit idle.
+const hasStatus = ({ state, participants = [] }, statuses) => [state, ...participants.map((ref) => ref.state)].some((status) => statuses.includes(status));
+const isBusy = (item) => hasStatus(item, BUSY);
+const isBlocked = (item) => hasStatus(item, ['blocked']);
 
 function groupOf({ state, waiting, now }) {
-  if (waiting.length || state?.status === 'blocked') return 'Needs you';
-  if ([{ state: state?.status }, ...now].some(isBusy)) return 'Active';
+  const work = [{ state: state?.status }, ...now];
+  if (waiting.length || work.some(isBlocked)) return 'Needs you';
+  if (work.some(isBusy)) return 'Active';
   return state?.status === 'ended' && !now.length ? 'Ended' : 'Idle';
 }
 
 // One line on what the coordinator needs or is doing, from the most to the least urgent record.
 function headline(coordinator) {
-  const { waiting, now, done, brief } = coordinator;
+  const { state, waiting, now, done, brief } = coordinator;
+  const blocked = now.find(isBlocked);
   const current = now.find(isBusy) || now[0];
-  return waiting[0]?.title || sessionDetail(coordinator) || current?.task || current?.title || brief?.text
-    || (done[0] ? `Last finished: ${done[0].task || done[0].title}` : 'Nothing in the last 48h');
+  return waiting[0]?.title || sessionDetail(coordinator) || (blocked && `Blocked: ${blocked.task || blocked.title}`)
+    || current?.task || current?.title || brief?.text
+    || (BUSY.includes(state?.status) ? 'Working without child sessions or rooms' : '')
+    || (done[0] ? `Recently finished: ${done[0].task || done[0].title}` : 'Nothing in the last 48h');
 }
 
 function CoordinatorRow({ coordinator, selected }) {
   const { waiting, now, done } = coordinator;
+  const blocked = now.filter(isBlocked).length;
   const key = keyOf(coordinator);
   return html`<a id=${key} class="coordinator-row" href=${`/coordinators?open=${encodeURIComponent(key)}#coordinator-detail`} aria-current=${selected ? 'true' : undefined}>
     <span class="coordinator-name">${sessionTitle(coordinator, coordinator.kind)}</span>
@@ -43,6 +50,7 @@ function CoordinatorRow({ coordinator, selected }) {
     <span class="coordinator-project fleet-meta">${projectLabel(coordinator.workDir) || 'No project'} · ${coordinator.model || coordinator.provider || coordinator.kind}</span>
     <span class="coordinator-counts fleet-meta">
       ${waiting.length ? html`<strong>${waiting.length} waiting</strong>` : null}
+      ${blocked ? html`<strong>${blocked} blocked</strong>` : null}
       ${now.length ? html`<span>${now.length} open</span>` : null}
       ${done.length ? html`<span>${done.length} done</span>` : null}
     </span>
@@ -50,17 +58,18 @@ function CoordinatorRow({ coordinator, selected }) {
 }
 
 function ActivityItem({ item }) {
-  const { latestActivity: latest } = item;
+  const { latestActivity: latest, participants = [] } = item;
+  const author = latest?.from && (participants.find((ref) => ref.kind === latest.from.kind && ref.id === latest.from.sessionId)?.name || `${latest.from.kind}:${latest.from.sessionId}`);
   return html`<li>
     <div class="coordinator-item-head">
       <a href=${item.href}>${item.title || item.id}</a>
-      ${item.type === 'session' ? html`<${StatusBadge} status=${item.state} />` : html`<span class="fleet-meta">${item.type} · ${item.state}</span>`}
+      ${item.type === 'session' || isBlocked(item) ? html`<${StatusBadge} status=${isBlocked(item) ? 'blocked' : item.state} />` : html`<span class="fleet-meta">${item.type} · ${item.state}</span>`}
     </div>
-    ${item.task ? html`<p>${item.task}</p>` : null}
-    ${latest?.text ? html`<p class="note">${latest.text}</p>` : null}
+    ${item.task ? html`<p><span class="fleet-meta">Task:</span> ${item.task}</p>` : null}
+    ${item.type === 'queue' ? null : html`<p class="note"><span class="fleet-meta">Latest${author ? ` from ${author}` : ''}:</span> ${latest?.text || 'No recent activity'}</p>`}
     <div class="fleet-meta">${[
       [item.provider, item.model].filter(Boolean).join(' / '),
-      ...(item.participants || []).map((ref) => `${ref.name} (${[ref.provider, ref.model, ref.state].filter(Boolean).join(' / ')})`),
+      ...participants.map((ref) => `${ref.name} (${[ref.provider, ref.model, ref.state].filter(Boolean).join(' / ')})`),
       latest?.updatedAt || item.updatedAt ? age(latest?.updatedAt || item.updatedAt) : '',
     ].filter(Boolean).join(' · ')}</div>
   </li>`;
@@ -116,12 +125,13 @@ function CoordinatorDetail({ coordinator, refresh }) {
       <button class="btn" disabled=${!!busy} onclick=${() => act('summarize')}>${busy === 'summarize' ? 'Summarizing…' : 'Summarize'}</button>
       <button class="btn" disabled=${!!busy || coordinator.state?.status === 'ended'} onclick=${() => act('ask-update')}>${busy === 'ask-update' ? 'Requesting…' : 'Ask for update'}</button>
     </div>
+    ${sessionDetail(coordinator) ? html`<p>${sessionDetail(coordinator)}</p>` : null}
     ${notice ? html`<p role="status" class="note">${notice}</p>` : null}
     ${error ? html`<p role="alert" style="color:var(--danger)">${error}</p>` : null}
     <${ActivitySection} title="Waiting on you" items=${waiting} />
     <${Note} title="Brief" note=${coordinator.brief} />
     <${Note} title="Summary" note=${coordinator.summary} />
-    <${ActivitySection} title="Now" items=${now} />
+    <${ActivitySection} title="Now" items=${now.toSorted((a, b) => isBlocked(b) - isBlocked(a))} />
     <${ActivitySection} title="Done (last 48h)" items=${done} />
     ${waiting.length + now.length + done.length ? null : html`<p class="note">No activity in the last 48h.</p>`}
   </article>`;
