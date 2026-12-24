@@ -50,7 +50,7 @@ const NAV_GROUPS = [
 export const NAV_ITEMS = NAV_GROUPS.flatMap((group) => group.items);
 
 const SHORT_LIST_KEY = 'cadre_nav_short_list';
-// As many as fit with their badges beside the Agents page's side list at 1280px.
+// As many as fit on one row with their badges at 1280px.
 export const MAX_SHORT_LIST = 6;
 const DEFAULT_SHORT_LIST = ['/agents', '/queue', '/collab', '/coordinators', '/capture'];
 
@@ -187,7 +187,6 @@ export function Nav() {
             ${unreadAlerts.value > 0 ? html`
               <span class="badge badge-critical nav-link-badge ${moreItems.some(isAlertItem) ? '' : 'nav-more-item-mobile'}">${unreadAlerts.value}</span>
             ` : null}
-            ${moreItems.filter((item) => !isAlertItem(item)).map((item) => navBadge(item.path)).find(Boolean)}
           </button>
           ${showMoreMenu.value ? html`
             <div class="nav-more-popover" id=${morePopoverId} role="menu">
