@@ -1,3 +1,4 @@
+import { rejectUnsupportedCapabilities } from '../modules/sessions/deepseek-sessions.mjs';
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -140,9 +141,15 @@ async function buildApp({ status = 'ready', refuse = null, sourceKind = 'claude'
       return { id: `${kind}-new`, sessionName: `${kind}-new` };
     });
   }
+  // The real DeepSeek capability check over a stub launch.
+  app.post('/api/deepseek/sessions', async (req) => {
+    created.push({ kind: 'deepseek', body: req.body });
+    rejectUnsupportedCapabilities(req.body);
+    return { id: 'deepseek-new', sessionName: 'deepseek-new' };
+  });
   await app.register(agentInterfacePlugin, {
     idempotencyStore: { async get() { return null; }, async set() {}, async close() {} },
-    getPreferences: async () => ({ claudeEnabled: true, codexEnabled: true, piEnabled: true, preferredSingleProvider: 'claude' }),
+    getPreferences: async () => ({ claudeEnabled: true, codexEnabled: true, piEnabled: true, deepseekEnabled: true, preferredSingleProvider: 'claude' }),
   });
   await app.ready();
   const handoff = (payload, id = 'src1') => app.inject({
@@ -165,7 +172,7 @@ describe('POST /api/agents/sessions/:id/handoff', () => {
       assert.equal(body.thinkingLevel, 'high');
       assert.equal(body.displayName, 'Login fix (handoff)');
       assert.equal(body.mcpProfile, 'dueno');
-      assert.deepEqual(body.mcpServers, { add: [], remove: [] });
+      assert.equal('mcpServers' in body, false);
       assert.deepEqual(body.metadata.handoffFrom, { sessionId: 'src1', kind: 'claude', provider: 'anthropic', model: 'claude-opus-5-5' });
       assert.match(body.initialPrompt, /^Handoff from Cadre session src1 \(provider anthropic, model claude-opus-5-5\)\./);
       assert.match(body.initialPrompt, /## Original task\n\nFix the flaky login test/);
@@ -236,6 +243,17 @@ describe('POST /api/agents/sessions/:id/handoff', () => {
       assert.equal((await handoff({ provider: 'codex' })).statusCode, 200);
       assert.deepEqual([created[0].body.mcpProfile, created[0].body.mcpServers], [undefined, undefined]);
     } finally { await app.close(); }
+  });
+
+  it('hands an unchanged selection to DeepSeek, and refuses a removal or RKB it cannot honour', async () => {
+    for (const [profileId, serverIds, status] of [['default', [], 200], ['dueno', ['dueno'], 200], ['dueno', [], 400], ['papers-rkb', ['paper-search', 'rkb'], 400]]) {
+      const { app, created, handoff } = await buildApp({ promptProfile: 'default', mcpCapabilities: { profileId, serverIds } });
+      const res = await handoff({ provider: 'deepseek' });
+      assert.deepEqual([res.statusCode, created.length], [status, 1], `${profileId}: ${serverIds}`);
+      if (status === 200) assert.equal('mcpServers' in created[0].body, false);
+      else assert.equal(res.json().code, 'unsupported_capability');
+      await app.close();
+    }
   });
 
   it('fails instead of continuing without RKB when the new session cannot have it', async () => {

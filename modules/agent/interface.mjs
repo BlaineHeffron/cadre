@@ -644,9 +644,11 @@ export function buildAgentInterface({
       _serverAuthContext: input._serverAuthContext,
     };
     const sourceServerIds = detail.mcpCapabilities?.serverIds;
+    const { mcpProfile, mcpServers } = Array.isArray(sourceServerIds) ? mcpRequestForResolvedSelection(detail.mcpCapabilities) : {};
     const selection = compactBody({
-      // Removals travel too, so a server taken out of the source's profile stays out.
-      ...(Array.isArray(sourceServerIds) ? mcpRequestForResolvedSelection(detail.mcpCapabilities) : {}),
+      mcpProfile,
+      // Removals travel too, so a server taken out of the source's profile stays out. DeepSeek refuses even an empty change.
+      mcpServers: mcpServers?.add.length || mcpServers?.remove.length ? mcpServers : undefined,
       promptProfile: detail.promptProfile,
       skills: detail.skills?.length ? detail.skills : undefined,
     });
