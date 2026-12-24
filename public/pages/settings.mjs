@@ -22,6 +22,7 @@ import {
 } from '../app/notification-prefs.mjs';
 import { encodeQr, qrSvgPath } from '../lib/qrcodegen.mjs';
 import { MachinesCard } from '../components/machines.mjs';
+import { MAX_SHORT_LIST, NAV_ITEMS, navShortList, saveNavShortList } from '../components/nav.mjs';
 
 function makeSaveToken(inputToken) {
   return async function saveToken() {
@@ -469,6 +470,23 @@ export function SettingsPage({ section }) {
           <span class="card-title">Appearance</span>
         </div>
         <${ThemeSelect} />
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Top Bar</span>
+          <button class="btn" onclick=${() => saveNavShortList()}>Reset to default</button>
+        </div>
+        <p class="note" style="margin-bottom:8px">
+          Up to ${MAX_SHORT_LIST} pages shown in the bar, in the order you turn them on; the rest are under More. Phones show only Agents, Queue and Capture in the bar. Saved in this browser.
+        </p>
+        <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); column-gap:24px">
+          ${NAV_ITEMS.map(({ label, path }) => html`
+            <${SettingSwitch} label=${label} checked=${navShortList.value.includes(path)}
+              disabled=${navShortList.value.length >= MAX_SHORT_LIST && !navShortList.value.includes(path)}
+              onChange=${(on) => saveNavShortList(on ? [...navShortList.value, path] : navShortList.value.filter((item) => item !== path))} />
+          `)}
+        </div>
       </div>
 
       <div class="card">

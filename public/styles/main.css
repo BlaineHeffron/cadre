@@ -182,6 +182,20 @@ html, body {
   display: flex;
   gap: 4px;
   align-items: center;
+  min-width: 0;
+}
+
+/* When the chosen pages do not fit, their links give up width; the brand, More and Settings never do. */
+.nav-link-primary {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.nav-brand,
+.nav-more-wrap,
+.nav-settings-link {
+  flex: none;
 }
 
 .nav-link {
@@ -228,6 +242,8 @@ html, body {
   top: calc(100% + 8px);
   right: 0;
   min-width: 180px;
+  max-height: calc(100dvh - 64px);
+  overflow: auto;
   padding: 6px;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -257,7 +273,7 @@ html, body {
   color: var(--accent);
 }
 
-.nav-more-item-mobile {
+.nav .nav-more-item-mobile {
   display: none;
 }
 
@@ -3882,11 +3898,6 @@ input[type="checkbox"]:not(.switch) {
     white-space: nowrap;
   }
 
-  .nav-more-wrap,
-  .nav-settings-link {
-    flex: none;
-  }
-
   .nav-connection-badge {
     width: 8px;
     height: 8px;
@@ -3906,8 +3917,6 @@ input[type="checkbox"]:not(.switch) {
 
   .nav-link-mobile-default {
     display: inline-flex;
-    min-width: 0;
-    overflow: hidden;
   }
 
   .nav-link-mobile-default .nav-link-badge {
@@ -3943,7 +3952,7 @@ input[type="checkbox"]:not(.switch) {
     display: inline-flex;
   }
 
-  .nav-more-item-mobile {
+  .nav .nav-more-item-mobile {
     display: block;
   }
 
