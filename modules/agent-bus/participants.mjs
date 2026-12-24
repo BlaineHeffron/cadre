@@ -12,6 +12,7 @@ import {
   mcpRequestForResolvedSelection,
   resolveMcpCapabilities,
 } from '../integrations/mcp-capability-resolver.mjs';
+import { promptProfileDefaultModels } from '../integrations/prompt-profile-catalog.mjs';
 const BOOTSTRAP_STARTUP_INJECTION_ATTEMPTS = 3;
 const BOOTSTRAP_STARTUP_RETRY_BASE_MS = 250;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -245,6 +246,7 @@ export function createAgentBusParticipants({
     const selection = resolveAgentProviderSelection({
       provider: requestedProvider,
       model: '',
+      defaultModels: promptProfileDefaultModels(participant.promptProfile ?? createDefaults.promptProfile),
       fallbackProvider,
     });
     const defaultModelProvider = explicitModel ? '' : await providerForModel(defaultModel);

@@ -7,7 +7,7 @@ import { codeModeWarnings } from './runtime-args.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { legacyRootStatePath, runtimeStatePath } from '../ops/runtime-state.mjs';
 import { getPublicMcpCapabilityCatalog } from '../integrations/mcp-server-catalog.mjs';
-import { getPublicPromptProfileCatalog } from '../integrations/prompt-profile-catalog.mjs';
+import { getPublicPromptProfileCatalog, promptProfileDefaultModels } from '../integrations/prompt-profile-catalog.mjs';
 import { publicLaunchSkills } from '../integrations/launch-skills.mjs';
 import { createAgentSessionWorktree } from '../fleet/git-worktree.mjs';
 import { expandHomePath } from '../sessions/workdir.mjs';
@@ -231,6 +231,7 @@ export function buildAgentInterface({
     const selection = resolveAgentProviderSelection({
       provider: input.provider,
       model: input.model,
+      defaultModels: promptProfileDefaultModels(input.promptProfile),
       fallbackProvider,
     });
     const catalog = buildAgentProviderCatalog(preferences);

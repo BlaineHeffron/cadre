@@ -115,6 +115,7 @@ export function normalizeScheduledAgent(input = {}, { nowMs = Date.now() } = {})
       workDir,
       provider: normalizeText(input.provider) || 'codex',
       model: normalizeText(input.model) || null,
+      ...(normalizeText(input.promptProfile) ? { promptProfile: normalizeText(input.promptProfile) } : {}),
       mcpProfile: normalizedMcp.profileProvided ? normalizedMcp.mcpProfile : null,
       mcpServers: {
         add: [...normalizedMcp.mcpServers.add],
@@ -475,6 +476,7 @@ export async function stepDue(nowMs = Date.now(), {
         workDir: task.workDir,
         provider: task.provider,
         model: task.model,
+        ...(task.promptProfile ? { promptProfile: task.promptProfile } : {}),
         displayName: `Scheduled ${task.id} #${nextIteration}`,
         parentThreadId: task.parentThreadId,
         taskId: task.id,

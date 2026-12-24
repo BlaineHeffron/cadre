@@ -61,6 +61,7 @@ function sessionInfoFrom(data, kind) {
     runtime: data.runtime || kind,
     workDir: data.workDir || '',
     model: data.model || '',
+    promptProfile: data.promptProfile || '',
     thinkingLevel: data.thinkingLevel || '',
     attachCommand: data.attachCommand || '',
     readOnly: data.readOnly === true,

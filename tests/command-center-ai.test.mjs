@@ -19,6 +19,7 @@ import {
   resolveCommandCenterTarget,
   serializeWorkQueue,
 } from '../modules/integrations/command-center-ai.mjs';
+import { config } from '../config.mjs';
 import { runtimeStatePath } from '../modules/ops/runtime-state.mjs';
 import { defaultModelForProvider } from '../modules/sessions/models.mjs';
 
@@ -162,6 +163,21 @@ describe('command center AI', () => {
       assert.deepEqual(byId.get('ccq_events').events, []);
     } finally {
       await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('launches on the default model an overlay gives its profile, unless the launch names one', async (t) => {
+    const { profiles } = config.promptProfiles;
+    config.promptProfiles.profiles = { 'fleet-supervisor': { template: 'x', defaultModels: { claude: 'claude-sonnet-5-6' } } };
+    t.after(() => { config.promptProfiles.profiles = profiles; resetCommandCenterRuntimeStateForTests(); });
+    for (const [model, expected] of [['', 'claude-sonnet-5-6'], ['claude-opus-5-5', 'claude-opus-5-5']]) {
+      resetCommandCenterRuntimeStateForTests();
+      const launched = [];
+      await launchFleetSupervisorAI({ model, provider: 'claude' }, {
+        createSession: async (_kind, options) => { launched.push(options.model); return { id: 's' }; },
+        scheduleStartup: () => {}, getPreferences: () => ({ claudeEnabled: true }),
+      });
+      assert.deepEqual(launched, [expected]);
     }
   });
 

@@ -700,7 +700,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         h('button', { class: 'btn', type: 'button', onClick: () => handoffDialog.current?.close() }, 'Cancel')),
       h('p', { class: 'new-agent-hint' }, `A new session starts in ${sessionInfo.workDir || 'the same workdir'} with a text-only brief of this one (first task, recent messages, git status). This session is left as it is.`),
       h('div', { class: 'new-agent-setup-grid' },
-        h(ProviderModelFields, { catalog: modelCatalog, value: handoff, onChange: (next) => dispatch({ type: 'handoff_changed', handoff: next }) })),
+        h(ProviderModelFields, { catalog: modelCatalog, promptProfile: sessionInfo.promptProfile, value: handoff, onChange: (next) => dispatch({ type: 'handoff_changed', handoff: next }) })),
       h('div', { class: 'new-agent-footer' },
         h('button', { class: 'btn btn-primary', type: 'submit', disabled: handingOff }, handingOff ? 'Handing off…' : 'Hand off'),
         modelCatalogLoading ? h('span', { class: 'new-agent-hint' }, 'Loading models...') : null))) : null,

@@ -745,6 +745,22 @@ describe('structured automated spawns', () => {
     }
   });
 
+  it('launches a direct tmux create on its prompt profile default unless it names a model', async () => {
+    delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
+    const { app, request } = await buildApp();
+    try {
+      for (const [payload, model] of [
+        [{ promptProfile: 'coordinator' }, 'claude-sonnet-5-6'],
+        [{ promptProfile: 'coordinator', model: 'claude-opus-5-5' }, 'claude-opus-5-5'],
+        [{}, undefined],
+      ]) {
+        const created = await request('POST', '/api/claude/sessions', { principal: 'ui', payload: { workDir, mcpProfile: 'default', ...payload } });
+        assert.equal(created.statusCode, 200, created.body);
+        assert.equal(readFileSync(join(root, 'launch-command'), 'utf8').match(/'--model' '([^']*)'/)?.[1], model);
+      }
+    } finally { await app.close(); }
+  });
+
   it('restarts a tmux Claude session on the model in the body, and refuses an unknown model before stopping it', async () => {
     delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
     const { app, request } = await buildApp();

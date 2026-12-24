@@ -33,13 +33,14 @@ test('Actions ▾ Hand off… picks a provider and model, starts the handoff and
     handoffTo: handoffs.length ? { sessionId: 'c0dex1', kind: 'codex', provider: 'codex', model: 'gpt-6.1-sol' } : null,
   }));
   app.get('/api/codex/sessions/:id', (req) => ({
-    id: req.params.id, content: 'Continuing.', state: { status: 'working' }, sessionName: `codex-${req.params.id}`, provider: 'codex',
+    id: req.params.id, content: 'Continuing.', state: { status: 'working' }, sessionName: `codex-${req.params.id}`, provider: 'codex', promptProfile: 'coordinator',
     handoffFrom: { sessionId: 'a1', kind: 'claude', provider: 'claude', model: 'claude-opus-5-5' },
   }));
   app.get('/api/agent-bus/model-catalog', () => ({
     providers: [{ id: 'claude', label: 'Claude', defaultModel: 'claude-opus-5-5' }, { id: 'codex', label: 'Codex', defaultModel: 'gpt-6.1-sol' }, { id: 'xai', label: 'xAI (pi)', defaultModel: 'grok-5' }],
     models: { claude: [{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }], codex: [{ id: 'gpt-6.1-sol', efforts: ['low', 'medium'], defaultEffort: 'low' }, { id: 'gpt-6-luna', efforts: ['medium', 'high'] }], xai: [{ id: 'grok-5' }] },
   }));
+  app.get('/api/agents/prompt-profiles', () => ({ profiles: [{ id: 'coordinator', defaultModels: { claude: 'claude-sonnet-5-5' } }] }));
   app.get('/api/agents/providers', () => ({ providers: [{ id: 'claude' }, { id: 'codex' }, { id: 'xai' }] }));
   app.post('/api/agents/sessions/:id/handoff', (req, reply) => {
     if (fake.status === 'working') return reply.code(409).send({ error: 'Session a1 is mid-turn (working)', code: 'handoff_source_busy' });
@@ -92,6 +93,12 @@ test('Actions ▾ Hand off… picks a provider and model, starts the handoff and
   assert.deepEqual(handoffs, [{ id: 'a1', body: { provider: 'codex', model: 'gpt-6-luna', thinkingLevel: 'high' } }]);
   assert.equal(new URL(page.url()).pathname, '/codex/c0dex1');
   assert.equal(await page.getByRole('link', { name: 'Continued from a1' }).getAttribute('href'), '/claude/a1');
+
+  // This session is a coordinator, so switching to Claude offers that profile's model.
+  dialog = await openDialog();
+  await dialog.locator('option[value="xai"]').waitFor({ state: 'attached' });
+  await dialog.getByLabel('Provider').selectOption('claude');
+  assert.equal(await dialog.getByLabel('Model').inputValue(), 'claude-sonnet-5-5');
 
   // The source now links forward.
   await page.goto(`${origin}/session`);

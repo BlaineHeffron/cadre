@@ -463,6 +463,12 @@ export function AgentsPage({ focus = '' } = {}) {
   // A coordinator starts with every Cadre tool; a profile the operator picked for other servers stays.
   function selectPromptProfile(profileId) {
     const wasCoordinator = newPromptProfile.value === 'coordinator';
+    // The model follows the profile's default until the operator picks another.
+    const [before, after] = [newPromptProfile.value, profileId].map((id) => defaultModelForProvider(newProvider.value, modelCatalogState.value, id));
+    if (before !== after && newModel.value === before) {
+      newModel.value = after;
+      newThinkingLevel.value = defaultThinkingLevelFor(newProvider.value, after, modelCatalogState.value);
+    }
     newPromptProfile.value = profileId;
     const { mcpProfile, mcpServers: { add, remove } } = newMcpSelection.value;
     // A dueno override belongs to the profile being left; overrides for other servers carry over.
@@ -853,6 +859,7 @@ export function AgentsPage({ focus = '' } = {}) {
           <div class="new-agent-setup-grid">
             <${ProviderModelFields}
               catalog=${modelCatalogState.value}
+              promptProfile=${newPromptProfile.value}
               value=${{ provider: newProvider.value, model: newModel.value, thinkingLevel: newThinkingLevel.value }}
               onChange=${(next) => {
                 if (next.provider !== normalizeProvider(newProvider.value)) newMachine.value = '';
@@ -935,6 +942,7 @@ export function AgentsPage({ focus = '' } = {}) {
                 <span>Coordinator<small class="new-agent-hint">Runs workers and sends your decisions to the Queue</small></span>
               </label>
               <${PromptProfileSelector}
+                profiles=${modelCatalogState.value.promptProfiles}
                 value=${newPromptProfile.value}
                 onChange=${selectPromptProfile} />
               <${McpCapabilitySelector}

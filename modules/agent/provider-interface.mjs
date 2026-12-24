@@ -185,6 +185,7 @@ export function listAgentProviderDefinitions() {
 export function resolveAgentProviderSelection({
   provider = '',
   model = '',
+  defaultModels = {},
   fallbackProvider = 'codex',
 } = {}) {
   const normalizedProvider = normalizeAgentProvider(provider);
@@ -203,7 +204,7 @@ export function resolveAgentProviderSelection({
     ...definition,
     providerId: definition.id,
     provider: definition.id,
-    model: normalizedModel || definition.defaultModel || '',
+    model: normalizedModel || defaultModels[modelCatalogKey(definition.id)] || definition.defaultModel || '',
   };
 }
 

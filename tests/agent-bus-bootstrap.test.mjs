@@ -6,6 +6,7 @@ import { mkdtemp, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exec } from '../lib/exec.mjs';
+import { defaultModelForProvider } from '../modules/sessions/models.mjs';
 import { waitForStartupPane } from '../modules/agent/startup-input.mjs';
 import { sendTmuxText } from '../modules/platform/tmux-input.mjs';
 
@@ -113,6 +114,20 @@ test('a participant with no provider and no ladder still starts Codex', async (t
   } });
   assert.equal(response.statusCode, 200, response.body);
   assert.deepEqual(response.json().participants.map((entry) => entry.kind), ['codex', 'claude']);
+});
+
+test('a participant prompt profile sets its default model, behind a participant or room model', async (t) => {
+  const h = await createAgentBusHarness(); t.after(() => h.cleanup());
+  const claude = { kind: 'claude', create: true };
+  const spawn = async (payload) => {
+    const response = await h.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: h.authHeaders, payload });
+    assert.equal(response.statusCode, 200, response.body);
+  };
+  await spawn({ promptProfile: 'coordinator', participants: [claude, { ...claude, model: 'claude-opus-5-5' }, { ...claude, promptProfile: 'research' }, { kind: 'codex', create: true }] });
+  await spawn({ promptProfile: 'coordinator', model: 'claude-haiku-5-5', participants: [claude, { kind: 'codex', create: true }] });
+  assert.deepEqual(h.createdSessions.claude.map((session) => session.model),
+    ['claude-sonnet-5-6', 'claude-opus-5-5', defaultModelForProvider('claude'), 'claude-haiku-5-5']);
+  assert.deepEqual(h.createdSessions.codex.map((session) => session.model), [defaultModelForProvider('codex'), defaultModelForProvider('codex')]);
 });
 
 test('a DeepSeek participant drops only the default MCP selection and thinking level', async (t) => {

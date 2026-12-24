@@ -88,6 +88,13 @@ describe('prompt profile catalog', () => {
     assert.equal(resolved.startupTask, 'Check the private deployment.');
   });
 
+  it('takes default models from an overlay profile and rejects a model the catalog does not list', () => {
+    const overlay = (defaultModels) => buildPromptProfileCatalog({ sourceConfig: { promptProfiles: { profiles: { 'my-coordinator': { template: 'x', defaultModels } } } } });
+    assert.deepEqual(overlay({ claude: 'claude-sonnet-5-6' }).profiles.at(-1).defaultModels, { claude: 'claude-sonnet-5-6' });
+    assert.throws(() => overlay({ claude: 'claude-sonnet-9' }), /Prompt profile my-coordinator: unknown claude model "claude-sonnet-9"/);
+    assert.throws(() => overlay({ anthropic: 'claude-sonnet-5-6' }), /unknown anthropic model/);
+  });
+
   it('exposes profile IDs as MCP options without dumping bodies', () => {
     const schema = buildPromptProfileFieldSchema();
     assert.ok(schema.enum.includes('caveman'));

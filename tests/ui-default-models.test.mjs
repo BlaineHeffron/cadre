@@ -11,6 +11,7 @@ import { chromium } from 'playwright-core';
 import { buildAgentModelCatalog } from '../modules/agent-bus/routes.mjs';
 import { buildAgentProviderCatalog } from '../modules/agent/provider-interface.mjs';
 import { agentProviderPreferencesPlugin } from '../modules/agent/provider-preferences.mjs';
+import { getPublicPromptProfileCatalog } from '../modules/integrations/prompt-profile-catalog.mjs';
 import { MODEL_CATALOG, catalogModels } from '../modules/sessions/models.mjs';
 
 test('a default saved in Settings is what the new-session form offers, even when the form opens before the catalog loads', { skip: !process.env.CHROMIUM_BIN, timeout: 30000 }, async (t) => {
@@ -37,6 +38,7 @@ test('a default saved in Settings is what the new-session form offers, even when
   const held = new Promise((resolve) => { release = resolve; });
   app.get('/api/agent-bus/model-catalog', async () => { await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}), listAgyModelsImpl: async () => catalogModels('agy') }); });
   app.get('/api/agents/providers', () => ({ providers: buildAgentProviderCatalog({}, { agyAvailable: true }) }));
+  app.get('/api/agents/prompt-profiles', () => getPublicPromptProfileCatalog());
   const posted = [];
   app.post('/api/*', (req) => { posted.push(req.body); return { id: 'x1' }; });
   app.get('/api/machines', () => ({ role: 'hub', canAdd: false, machines: [] }));
@@ -65,7 +67,20 @@ test('a default saved in Settings is what the new-session form offers, even when
   assert.deepEqual(await shown(), ['gpt-6.1-sol', 'low']);
   await form.getByLabel('Provider').selectOption('claude');
   assert.deepEqual(await shown(), [MODEL_CATALOG.claude.defaultModel, 'medium']);
+  // The coordinator profile preselects its own model, on Claude only, and leaves one the operator picked.
+  await form.locator('summary', { hasText: 'Advanced' }).click();
+  const style = form.getByRole('region', { name: 'Style prompt' }).getByRole('combobox');
+  await style.selectOption('coordinator');
+  assert.deepEqual(await shown(), ['claude-sonnet-5-6', 'medium']);
+  await form.getByLabel('Provider').selectOption('codex');
+  assert.deepEqual(await shown(), ['gpt-6.1-sol', 'low']);
+  await form.getByLabel('Provider').selectOption('claude');
+  assert.deepEqual(await shown(), ['claude-sonnet-5-6', 'medium']);
+  await style.selectOption('none');
+  assert.deepEqual(await shown(), [MODEL_CATALOG.claude.defaultModel, 'medium']);
   await form.getByLabel('Model').selectOption('claude-fable-5-2');
+  assert.deepEqual(await shown(), ['claude-fable-5-2', 'high']);
+  await style.selectOption('coordinator');
   assert.deepEqual(await shown(), ['claude-fable-5-2', 'high']);
 
   // The Alerts page names no model, so the server's default applies.

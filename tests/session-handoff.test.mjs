@@ -112,7 +112,7 @@ function writeAgyLog(path) {
   ].map((record) => JSON.stringify(record)).join('\n') + '\n');
 }
 
-async function buildApp({ status = 'ready', refuse = null, sourceKind = 'claude' } = {}) {
+async function buildApp({ status = 'ready', refuse = null, sourceKind = 'claude', promptProfile = 'none' } = {}) {
   const workDir = join(root, `work-${Math.random().toString(36).slice(2)}`);
   mkdirSync(workDir);
   const log = join(workDir, 'session.jsonl');
@@ -122,7 +122,7 @@ async function buildApp({ status = 'ready', refuse = null, sourceKind = 'claude'
   const puts = [];
   const source = {
     id: 'src1', provider: 'anthropic', model: 'claude-opus-5-5', workDir, displayName: 'Login fix',
-    state: { status }, mcpCapabilities: { profileId: 'dueno', serverIds: ['dueno'] }, promptProfile: 'none', skills: [],
+    state: { status }, mcpCapabilities: { profileId: 'dueno', serverIds: ['dueno'] }, promptProfile, skills: [],
   };
   for (const kind of ['claude', 'codex', 'pi', 'agy']) {
     app.get(`/api/${kind}/sessions`, async () => ({ sessions: kind === sourceKind ? [{ id: 'src1' }] : [] }));
@@ -131,7 +131,7 @@ async function buildApp({ status = 'ready', refuse = null, sourceKind = 'claude'
   // As the tmux transcript route does: the same paged reader over the bound session log.
   app.get(`/api/${sourceKind}/sessions/:id/transcript`, async (req) => readConversationPage(log, sourceKind, req.query));
   app.put(`/api/${sourceKind}/sessions/:id`, async (req) => { puts.push({ id: req.params.id, body: req.body }); return { ok: true }; });
-  for (const kind of ['codex', 'pi']) {
+  for (const kind of ['claude', 'codex', 'pi']) {
     app.post(`/api/${kind}/sessions`, async (req, reply) => {
       created.push({ kind, body: req.body });
       if (refuse && created.length === 1) return reply.code(400).send({ error: 'MCP server dueno is not selectable for this provider', code: refuse });
@@ -174,6 +174,15 @@ describe('POST /api/agents/sessions/:id/handoff', () => {
       assert.deepEqual(puts, [{ id: 'src1', body: { handoffTo } }]);
       assert.deepEqual(res.json().handoffTo, handoffTo);
       assert.deepEqual(res.json().dropped, []);
+    } finally { await app.close(); }
+  });
+
+  it('starts a coordinator on its profile default unless the handoff names a model', async () => {
+    const { app, created, handoff } = await buildApp({ sourceKind: 'codex', promptProfile: 'coordinator' });
+    try {
+      assert.equal((await handoff({ provider: 'claude' })).statusCode, 200);
+      assert.equal((await handoff({ provider: 'claude', model: 'claude-opus-5-5' })).statusCode, 200);
+      assert.deepEqual(created.map(({ body }) => [body.promptProfile, body.model]), [['coordinator', 'claude-sonnet-5-6'], ['coordinator', 'claude-opus-5-5']]);
     } finally { await app.close(); }
   });
 
