@@ -63,7 +63,7 @@ test('a desktop session fills the window: full-height rail, edge-to-edge pane, r
 
   // Beside the side list the bar turns compact, then wraps: every label and count stays whole and inside it.
   const wide = ['/agents', '/queue', '/collab', '/coordinators', '/loop-sessions', '/capture/notes'];
-  for (const [width, pages, maxHeight] of [[981, null, 48], [1024, null, 48], [1280, null, 48], [981, wide, 90], [1024, wide, 90], [1280, wide, 48]]) {
+  for (const [width, pages] of [981, 1024, 1280].flatMap((w) => [[w, null], [w, wide]])) {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate(async (paths) => {
       const [state, { saveNavShortList }] = await Promise.all([import('/app/state.mjs'), import('/components/nav.mjs')]);
@@ -84,7 +84,8 @@ test('a desktop session fills the window: full-height rail, edge-to-edge pane, r
     });
     const at = `${pages ? 'widest six' : 'default'} at ${width}px`;
     assert.deepEqual(cut, [], at);
-    assert.ok(height <= maxHeight, `${at}: bar is ${height}px tall`);
+    // How much fits on a row depends on the machine's fonts, so the narrow widths may take two.
+    assert.ok(height <= (width < 1280 ? 90 : 48), `${at}: bar is ${height}px tall`);
     assert.equal((await box('.agents-desktop-detail')).top, (await box('.nav')).bottom, at);
     if (process.env.NAV_SCREENSHOT) await page.screenshot({ path: process.env.NAV_SCREENSHOT.replace('.png', `-split-${pages ? 'six' : 'default'}-${width}.png`) });
   }
