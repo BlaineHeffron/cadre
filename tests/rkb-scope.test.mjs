@@ -132,10 +132,13 @@ describe('project-scoped RKB', () => {
     await symlink(one, alias);
     await mkdir(join(one, 'src'));
     await git(one, 'worktree', 'add', '-q', join(fixture.root, 'linked'));
+    await git(two, 'worktree', 'add', '-q', join(fixture.root, 'linked-two'));
     await fixture.map({ alpha: [alias, two, join(fixture.root, 'gone')], beta: [three] });
-    const slugFor = async (workDir) => (await rkbServerForWorkDir(fixture.rkb, workDir)).args.at(-1);
-    for (const dir of [one, two, alias, join(one, 'src'), join(fixture.root, 'linked')]) assert.equal(await slugFor(dir), 'alpha', dir);
-    assert.equal(await slugFor(three), 'beta');
+    const note = async (workDir) => (await show(await rkbServerForWorkDir(fixture.rkb, workDir))).note;
+    for (const dir of [one, two, alias, join(one, 'src'), join(fixture.root, 'linked'), join(fixture.root, 'linked-two')]) {
+      assert.equal(await note(dir), 'alpha-note', dir);
+    }
+    assert.equal(await note(three), 'beta-note');
 
     const sameName = await fixture.repo('elsewhere/one');
     const nested = await fixture.repo('one/vendored');
