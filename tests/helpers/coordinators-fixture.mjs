@@ -196,5 +196,5 @@ export async function startCoordinatorsFixture({ model, onDm } = {}) {
   });
   app.post('/api/agent-bus/dm', (req, reply) => onDm(req, reply, app));
   await app.register(coordinatorsPlugin, { backingStore: { load: async () => structuredClone(briefs), save: async () => {} }, model });
-  return { app, items, inputs, say, origin: await app.listen({ host: '127.0.0.1', port: 0 }) };
+  return { app, items, inputs, say, find, origin: await app.listen({ host: '127.0.0.1', port: 0 }) };
 }

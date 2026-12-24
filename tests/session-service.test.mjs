@@ -257,6 +257,8 @@ describe('SessionService', () => {
     await waitFor(() => first.service.get(created.id).turns[1]?.status === 'inflight');
     firstTransport.permission();
     await waitFor(() => first.service.get(created.id).lifecycle === 'blocked');
+    const queued = { blocks: [{ type: 'text', text: 'after this' }], idempotencyKey: 'queued', queue: true };
+    for (let retry = 0; retry < 2; retry += 1) assert.deepEqual(await first.service.prompt(created.id, queued), { queued: true });
     await first.journal.close(); // Abrupt Fleet loss.
 
     const restarted = new SessionService({
@@ -286,7 +288,9 @@ describe('SessionService', () => {
     const resumed = await resuming;
     assert.equal(await racing, 'session_not_ready');
     assert.deepEqual(resumed.turns.at(-1).blocks, [{ type: 'text', text: 'note' }]);
-    await waitFor(() => restarted.get(created.id).lifecycle === 'ready');
+    // The message queued before the restart follows the resume prompt, once.
+    await waitFor(() => restarted.get(created.id).turns.at(-1).idempotencyKey === 'queued' && restarted.get(created.id).lifecycle === 'ready');
+    assert.deepEqual(restarted.get(created.id).turns.map((turn) => turn.idempotencyKey), ['hello', 'approval', 'note', 'queued']);
     assert.equal(resumed.generation, 3);
     assert.equal(resumed.nonResumable, false);
     assert.deepEqual(attaches.map((spec) => [spec.protocolSessionId, spec.permissionMode, spec.model, spec.env.MARKER, spec.cwd]), [

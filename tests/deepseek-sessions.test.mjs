@@ -427,6 +427,35 @@ describe('DeepSeek Harness ACP sessions', () => {
     await harness.app.close();
   });
 
+  it('queues a message for a busy session and delivers it once, never as an answer', { timeout: 15000 }, async () => {
+    const harness = await buildHarness();
+    const url = '/api/deepseek/sessions';
+    const { id } = (await harness.app.inject({ method: 'POST', url, payload: { workDir: harness.workDir } })).json();
+    const [client] = harness.clients;
+    client.prompt = async ({ turnId, blocks }) => { client.prompts.push(blocks[0].text); client.turnId = turnId; return new Promise(() => {}); };
+    const settle = () => client.emit('turn.settled', { turnId: client.turnId, stopReason: 'end_turn', evidence: { accepted: true, settled: true, quiescent: true } });
+    const send = async (text) => (await harness.app.inject({ method: 'POST', url: `${url}/${id}/input`, payload: { text, enter: true, source: 'ui', queue: true } })).json();
+    const status = async (value) => waitFor(async () => (await harness.app.inject({ url: `${url}/${id}` })).json().state.status === value);
+
+    assert.deepEqual(await send('first'), { ok: true, state: 'sent' });
+    assert.deepEqual(await send('second'), { ok: true, state: 'queued' });
+    client.emitPermission({ requestId: 7, toolCall: { title: 'Write file' }, options: [{ optionId: 'allow_once', name: 'Allow once' }], turnId: client.turnId });
+    await status('blocked');
+    assert.deepEqual(await send('allow_once'), { ok: true, state: 'queued' });
+    assert.deepEqual([client.prompts, client.permissionAnswers, client.cancelCalls], [['first'], [], 0]);
+
+    await harness.app.inject({ method: 'POST', url: `${url}/${id}/interaction`, payload: { optionId: 'allow_once' } });
+    settle();
+    await waitFor(() => client.prompts.length === 2);
+    settle();
+    await waitFor(() => client.prompts.length === 3);
+    settle();
+    await status('ready');
+    assert.deepEqual(client.prompts, ['first', 'second', 'allow_once']);
+    assert.equal(client.permissionAnswers.length, 1);
+    await harness.app.close();
+  });
+
   it('returns 503 when DeepSeek health fails', { timeout: 15000 }, async () => {
     const harness = await buildHarness({ healthOk: false });
     const created = await harness.app.inject({

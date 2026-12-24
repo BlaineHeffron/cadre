@@ -20,6 +20,10 @@ const room = (id, title, count, metadata = {}) => ({
 const bootstrapStatus = Array.from({ length: 12 }, (_, i) => ({ participant: participants[i % 2], status: 'completed', created: true, completedAt: 1 }));
 const rooms = { r1: room('r1', 'Long room', 60), r2: room('r2', 'Other room', 80, { bootstrapStatus }) };
 rooms.r2.messages.at(-1).type = 'result';
+rooms.r3 = room('r3', 'Conference', 40);
+rooms.r3.thread.participants = Array.from({ length: 24 }, (_, i) => ({
+  kind: 'claude', sessionId: `p${i}`, displayName: `Participant number ${i}`, model: 'claude-opus-5-6', state: { status: 'working' },
+}));
 
 test('a long room fills the window with a self-scrolling feed that follows the newest message', { skip: !process.env.CHROMIUM_BIN, timeout: 30000 }, async (t) => {
   const root = fileURLToPath(new URL('../', import.meta.url));
@@ -85,6 +89,23 @@ test('a long room fills the window with a self-scrolling feed that follows the n
     assert.equal(await page.locator('.collab-rail').isVisible(), viewport.width > 980);
     assert.equal(await page.locator('.collab-room-back').isVisible(), viewport.width <= 980);
   }
+
+  // A large roster scrolls in its own box, so the feed and composer stay reachable; its links are full tap targets.
+  for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 700 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`${origin}/fixture?id=r3`);
+    await page.locator('.collab-message-card', { hasText: 'Conference message 39' }).waitFor();
+    assert.ok((await page.locator('.collab-feed').boundingBox()).height > 200, `feed height at ${viewport.width}px`);
+    assert.ok(await visible('.collab-composer .btn-primary'), `composer on screen at ${viewport.width}px`);
+    const links = page.locator('.room-participants a');
+    assert.ok((await links.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)))).every((height) => height >= 40));
+    await links.last().scrollIntoViewIfNeeded();
+    assert.ok(await links.last().isVisible());
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `no overflow at ${viewport.width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.goto(`${origin}/fixture?id=r1`);
+  await page.locator('.collab-message-card', { hasText: 'Long room message 59' }).waitFor();
 
   // A new message keeps the feed at the bottom; once the reader scrolls up it stops following.
   await send('fresh at bottom');

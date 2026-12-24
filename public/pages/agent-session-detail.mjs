@@ -122,7 +122,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     if (feed) showRenderedTranscript();
 
     markSessionSeenForKind(providerKind, id);
-    const initialLines = shouldReduceNetworkActivity() ? INITIAL_LINES : FULL_LINES;
+    const initialLines = feed || shouldReduceNetworkActivity() ? INITIAL_LINES : FULL_LINES;
     loadContent(id, initialLines, descriptor, () => !cancelled);
     const unsub = subscribe(`${providerKind}:session:${id}`, (type, data) => {
       if (cancelled) return;
@@ -172,7 +172,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
 
   useEffect(() => {
     loadCollabData();
-    loadTmuxCapabilities();
+    if (!feed) loadTmuxCapabilities();
     // Embedded panels step through their host's list, so the sibling fetch would
     // only burn requests and overwrite the host page's session signals with a
     // read-only-excluded list.
@@ -199,9 +199,9 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     }
   }
 
-  // The session log grows with the pane: a visible rendered view rereads it, at most once per interval.
+  // The session log grows with the pane: a feed rereads it, at most once per interval.
   function followTranscript() {
-    if (!state.value.renderedTranscript || transcriptTimer.current) return;
+    if (!feed || transcriptTimer.current) return;
     transcriptTimer.current = setTimeout(() => {
       transcriptTimer.current = null;
       loadRawTranscript(id);
@@ -315,7 +315,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     }
     dispatch({ type: 'message_submitted' });
     try {
-      const result = await api.post(`${descriptor.apiBase}/sessions/${id}/input`, { text, enter: true, source: 'ui' });
+      const result = await api.post(`${descriptor.apiBase}/sessions/${id}/input`, {
+        text, enter: true, source: 'ui',
+        // Written with no prompt on screen, so it must never answer one that opens meanwhile.
+        ...(feed || state.value.sessionState.status !== 'blocked' ? { queue: true } : {}),
+      });
       if (result?.state === 'queued') addToast('Message queued for delivery', 'success');
       // A socket waiting out a reconnect backoff would leave the reply unseen; its reopen refetches the view.
       connectWs();

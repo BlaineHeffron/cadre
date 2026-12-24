@@ -407,7 +407,10 @@ export async function deepseekSessionsPlugin(app, {
       const blocks = Array.isArray(req.body?.blocks) && req.body.blocks.length
         ? structuredClone(req.body.blocks)
         : null;
-      const interaction = openInteraction(session);
+      // `queue` marks a message, not an answer, even if a prompt opened since it was written.
+      const queue = req.body?.queue === true;
+      const interaction = queue ? null : openInteraction(session);
+      let sent;
       if (interaction) {
         const authority = await interactionAuthority(req, session, interaction);
         await service.answerInteraction(session.id, {
@@ -418,13 +421,14 @@ export async function deepseekSessionsPlugin(app, {
         });
       } else {
         service.assertExpectedState(session.id, req.body || {});
-        await service.prompt(session.id, {
+        sent = await service.prompt(session.id, {
+          queue,
           blocks: blocks || [{ type: 'text', text: value }],
           idempotencyKey: text(req.body?.idempotencyKey) || randomBytes(16).toString('hex'),
           source: text(req.body?.source) || 'api',
         });
       }
-      return { ok: true, state: 'sent' };
+      return { ok: true, state: sent?.queued ? 'queued' : 'sent' };
     } catch (error) { return errorReply(reply, error); }
   };
   app.post('/api/deepseek/sessions/:id/input', inputHandler);

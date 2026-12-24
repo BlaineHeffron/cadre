@@ -127,6 +127,9 @@ describe('agent session detail reducer', () => {
     assert.equal(loading.transcriptRaw.status, 'loading');
     assert.deepEqual(reduce(loading, { type: 'transcript_loaded', data: { text: 'hi', messages: [1], start: 4 } }).transcriptRaw,
       { status: 'ok', text: 'hi', error: '', messages: [1], start: 4 });
+    // Streamed deltas are already in the text when the finished reply joins the messages.
+    const streamed = reduce(loading, { type: 'transcript_loaded', data: { text: '> HelloWorld', messages: ['Hello'] } });
+    assert.deepEqual(reduce(streamed, { type: 'transcript_loaded', data: { text: '> HelloWorld', messages: ['Hello', 'World'] } }).transcriptRaw.messages, ['Hello', 'World']);
     assert.deepEqual(reduce(loading, { type: 'transcript_loaded', data: { text: '' } }).transcriptRaw,
       { status: 'error', text: '', error: 'session log held no conversation text' });
     assert.equal(reduce(loading, { type: 'transcript_failed', error: new Error('boom') }).transcriptRaw.error, 'boom');

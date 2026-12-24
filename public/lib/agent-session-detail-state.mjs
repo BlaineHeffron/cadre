@@ -147,8 +147,6 @@ export function reduce(state, action) {
       return { ...state, transcriptRaw: { status: 'loading', text: '', error: '' } };
     case 'transcript_loaded': {
       const text = String(action.data?.text || '');
-      // A live reread that found nothing new keeps the page, so nothing rerenders.
-      if (text && text === state.transcriptRaw.text) return state;
       return {
         ...state,
         transcriptRaw: text

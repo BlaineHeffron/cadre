@@ -483,6 +483,15 @@ describe('Claude stream-json sessions', () => {
       assert.equal(clients[2].prompts.length, 1);
       const detail = (await second.inject({ method: 'GET', url: `${base}/${id}` })).json();
       assert.match(detail.content, /remember PELICAN[\s\S]*what word\?/);
+      // Messages for a busy session wait for its turn to end, then go in order, once each.
+      const queued = (text) => second.inject({ method: 'POST', url: `${base}/${id}/input`, payload: { text, source: 'ui', queue: true } });
+      const states = [];
+      for (const text of ['wait', 'one', 'two']) states.push((await queued(text)).json().state);
+      assert.deepEqual(states, ['sent', 'queued', 'queued']);
+      assert.equal(clients[2].prompts.length, 2);
+      await second.inject({ method: 'POST', url: `${base}/${id}/escape` });
+      await waitFor(async () => clients[2].prompts.length === 4 && (await second.inject({ method: 'GET', url: `${base}/${id}` })).json().state.status === 'ready');
+      assert.deepEqual(clients[2].prompts.map(([block]) => block.text), ['what word?', 'wait', 'one', 'two']);
       const again = await second.inject({ method: 'POST', url: `${base}/${id}/resume` });
       assert.equal(again.statusCode, 409);
       assert.equal((await second.inject({ method: 'POST', url: `${base}/missing/resume` })).statusCode, 404);

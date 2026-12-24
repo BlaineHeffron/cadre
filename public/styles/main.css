@@ -935,6 +935,9 @@ body:has(.tmux-pane-page) {
   flex-wrap: wrap;
   gap: 4px 16px;
   min-width: 0;
+  /* A large roster scrolls, so it cannot push the feed and composer out of the room. */
+  max-height: 100px;
+  overflow-y: auto;
 }
 
 .room-participant {
@@ -5360,7 +5363,7 @@ p.new-agent-hint {
     text-overflow: ellipsis;
   }
 
-  .coordinator-detail :is(.coordinator-items a, .room-participant) {
+  :is(.coordinator-items a, a.room-participant) {
     display: flex;
     align-items: center;
     min-width: var(--control-h);

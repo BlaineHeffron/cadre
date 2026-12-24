@@ -404,7 +404,10 @@ export async function claudeStreamJsonSessionsPlugin(app, {
       }
       const blocks = Array.isArray(req.body?.blocks) && req.body.blocks.length
         ? structuredClone(req.body.blocks) : [{ type: 'text', text: text(req.body?.text || req.body?.keys) }];
-      const interaction = openInteraction(session);
+      // `queue` marks a message, not an answer, even if a prompt opened since it was written.
+      const queue = req.body?.queue === true;
+      const interaction = queue ? null : openInteraction(session);
+      let sent;
       if (interaction) {
         if (req.body?.enter === false) {
           const error = new Error('Keystrokes cannot answer an open interaction');
@@ -418,12 +421,12 @@ export async function claudeStreamJsonSessionsPlugin(app, {
         });
       } else {
         service.assertExpectedState(session.id, req.body || {});
-        await service.prompt(req.params.id, {
-          blocks, idempotencyKey: text(req.body?.idempotencyKey) || randomBytes(16).toString('hex'),
+        sent = await service.prompt(req.params.id, {
+          queue, blocks, idempotencyKey: text(req.body?.idempotencyKey) || randomBytes(16).toString('hex'),
           source: text(req.body?.source) || 'api',
         });
       }
-      return { ok: true, state: 'sent' };
+      return { ok: true, state: sent?.queued ? 'queued' : 'sent' };
     } catch (error) { return errorReply(reply, error); }
   };
   app.post(`/api/${kind}/sessions/:id/input`, input);

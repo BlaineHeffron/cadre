@@ -11,7 +11,7 @@ test('coordinators overview scans on one screen and drills into one coordinator'
   let modelCalls = 0;
   let sends = 0;
   let failDm = false;
-  const { app, items, inputs, say, origin } = await startCoordinatorsFixture({
+  const { app, items, inputs, say, find, origin } = await startCoordinatorsFixture({
     model: async (prompt) => {
       modelCalls++;
       assert.match(prompt, /Coordinating Payments migration/);
@@ -146,7 +146,7 @@ test('coordinators overview scans on one screen and drills into one coordinator'
     await until(async () => await draft() === 'Merge it.', 'the draft survives a reload');
     await button('Send').click();
     await feed.getByText('Merge it.').waitFor();
-    assert.deepEqual(inputs, [{ session: 'claude:c1', action: 'input', text: 'Merge it.', enter: true, source: 'ui' }]);
+    assert.deepEqual(inputs, [{ session: 'claude:c1', action: 'input', text: 'Merge it.', enter: true, source: 'ui', queue: true }]);
     assert.equal(await draft(), '');
   });
 
@@ -163,6 +163,14 @@ test('coordinators overview scans on one screen and drills into one coordinator'
     await button('Yes').click();
     await composer.waitFor();
     assert.deepEqual(inputs, [{ session: 'claude:c8', action: 'keys', keys: '1', expectedRevision: 7, expectedFingerprint: 'terraform-plan', expectedInteractionKind: 'permission' }]);
+    // A prompt read from an older CLI has no options, so the bar offers its fallback answers.
+    for (const [kind, label] of [['permission', 'Approve'], ['confirmation', 'Yes']]) {
+      find({ kind: 'claude', id: 'c8' }).state = { status: 'blocked', revision: 9, capabilities: { canQueueMessage: true, canAnswerInteraction: true }, interaction: { kind, detail: 'Allow this?', options: [], fingerprint: kind } };
+      say('claude', 'c8', 'assistant', 'One more question.');
+      await button(label).waitFor();
+      assert.equal(await composer.count(), 0, `${kind} without options replaces the composer`);
+    }
+    find({ kind: 'claude', id: 'c8' }).state = { status: 'working', revision: 10, capabilities: { canQueueMessage: true } };
   });
 
   await t.test('j, k and the arrow keys move between coordinators, but not while typing', async () => {
