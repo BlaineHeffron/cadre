@@ -289,7 +289,7 @@ describe('SessionService', () => {
     assert.equal(await racing, 'session_not_ready');
     assert.deepEqual(resumed.turns.at(-1).blocks, [{ type: 'text', text: 'note' }]);
     // The message queued before the restart follows the resume prompt, once.
-    await waitFor(() => restarted.get(created.id).turns.at(-1).idempotencyKey === 'queued' && restarted.get(created.id).lifecycle === 'ready');
+    await waitFor(() => restarted.get(created.id).turns.at(-1).idempotencyKey === 'queued' && restarted.get(created.id).turns.at(-1).status === 'settled');
     assert.deepEqual(restarted.get(created.id).turns.map((turn) => turn.idempotencyKey), ['hello', 'approval', 'note', 'queued']);
     assert.equal(resumed.generation, 3);
     assert.equal(resumed.nonResumable, false);
