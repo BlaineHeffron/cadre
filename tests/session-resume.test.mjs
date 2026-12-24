@@ -66,7 +66,9 @@ async function run(kind, body, { ended = [] } = {}) {
   }))));
   const script = `
     import { createServer } from 'node:http';
-    import { access, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+    import { execFileSync } from 'node:child_process';
+    import { constants } from 'node:fs';
+    import { access, mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
     import Fastify from ${moduleUrl('node_modules/fastify/fastify.js')};
     process.chdir(${JSON.stringify(root)});
     const until = async (check) => { for (let i = 0; i < 200; i += 1) { if (await check()) return; await new Promise((r) => setTimeout(r, 25)); } throw new Error('timed out'); };
@@ -152,6 +154,25 @@ it('a tmux answer from before the resume does not clean up the resumed attempt',
     await listed;
     result = await outcome(resumed);
   `, { ended: ['aaaaaaaa', 'bbbbbbbb'] }), RESUMED);
+});
+
+it('listing sessions while a resume looks up the Codex conversation does not lose the id it finds', async () => {
+  assert.deepEqual(await run('codex', `
+    await mkdir('.codex/sessions', { recursive: true });
+    await writeFile('.codex/sessions/rollout-conv-2.jsonl', JSON.stringify({ type: 'session_meta', payload: { id: 'conv-2', session_id: 'conv-2', cwd: process.cwd(), originator: 'dueno-aaaaaaaa' } }) + '\\n');
+    // The lookup reads this FIFO until the writer closes; only its own read is held, because the path is removed before the listing.
+    const hookState = '.agent_bus/hooks/state/codex-aaaaaaaa.json';
+    await mkdir('.agent_bus/hooks/state', { recursive: true });
+    execFileSync('mkfifo', [hookState]);
+    const resuming = call('POST', '/aaaaaaaa/resume');
+    let writer;
+    await until(async () => (writer = await open(hookState, constants.O_WRONLY | constants.O_NONBLOCK).catch(() => null)));
+    await rm(hookState);
+    await relist();
+    await writer.close();
+    const resumed = await resuming;
+    result = { status: resumed.status, resumed: resumed.body.cliSessionId, launched: (await readFile('tmux/args', 'utf8')).includes("'resume' 'conv-2'") };
+  `, { ended: ['aaaaaaaa', 'bbbbbbbb'] }), { status: 200, resumed: 'conv-2', launched: true });
 });
 
 it('a new Codex session records its conversation id before its first turn ends, and resumes with it', async () => {

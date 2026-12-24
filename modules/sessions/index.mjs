@@ -1342,7 +1342,7 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
 
 // Codex's rollout names its conversation before the first turn ends, and a subagent's names its parent's; its notify comes
 // only at turn ends and names the subagent. Finding the rollout reads the first line of each recent one.
-async function refreshSessionCliMetadata(id, meta = {}, targetSessions = sessions, scanRollouts = !meta.cliSessionId) {
+async function refreshSessionCliMetadata(id, meta = {}, targetSessions = null, scanRollouts = !meta.cliSessionId) {
   if (!id || !meta?.workDir) return false;
   if (config.readNativeHookState === false) return false;
   const hookMeta = await readHookSessionMetadata({
@@ -1354,7 +1354,10 @@ async function refreshSessionCliMetadata(id, meta = {}, targetSessions = session
     ? join(nonoStatePaths('codex', id).stateDir, 'codex') : process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions')) : null;
   const cliSessionId = rollout?.cliSessionId || hookMeta?.cliSessionId;
   if (!cliSessionId) return false;
-  const current = targetSessions.get(id) || meta;
+  // A listing may have replaced the live map during the reads above.
+  targetSessions ||= sessions;
+  const current = targetSessions.get(id);
+  if (!current) return false;
   const next = {
     ...current,
     cliSessionId,
@@ -1389,7 +1392,7 @@ async function checkResumable(id, { onWorker = false } = {}) {
     throw err;
   }
 
-  await refreshSessionCliMetadata(id, meta, sessions, true);
+  await refreshSessionCliMetadata(id, meta, null, true);
   const refreshed = sessions.get(id) || meta;
   const cliSessionId = normalizeText(refreshed.cliSessionId || refreshed.sessionId || refreshed.metadata?.cliSessionId);
   if (!cliSessionId && !config.resumesWithoutCliSessionId) {
