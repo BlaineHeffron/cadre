@@ -16,7 +16,7 @@ afterEach(async () => {
   }
 });
 
-async function runAuditFailureInputScenario(kind, { source = 'monitor_send_to_session', paneText = '' } = {}) {
+async function runAuditFailureInputScenario(kind, { source = 'monitor_send_to_session', paneText = '', queue, guarded = false } = {}) {
   const tempDir = await mkdtemp(join(tmpdir(), `dueno-${kind}-audit-input-`));
   tempDirs.push(tempDir);
   const binDir = join(tempDir, 'bin');
@@ -69,17 +69,21 @@ async function runAuditFailureInputScenario(kind, { source = 'monitor_send_to_se
     process.chdir(${JSON.stringify(tempDir)});
     const pluginRef = await import(${JSON.stringify(pluginModuleUrl)});
     const app = Fastify();
+    app.addHook('onRequest', async (request) => { request.duenoAuth = { authenticated: true, principal: { type: 'ui', kind: 'dashboard', sessionId: 'operator' } }; });
     await app.register(pluginRef[${JSON.stringify(pluginExport)}], {
       wsManager: { broadcast() {}, onChannel() {}, channels: new Map() },
       sessionDeliveryAuditStore: {
-        async record() { throw new Error('audit store down'); },
+        async record(entry) { if (${guarded}) return entry; throw new Error('audit store down'); },
       },
     });
     await app.ready();
+    const url = ${JSON.stringify(`/api/${kind}/sessions/${sessionId}`)};
+    const state = ${guarded} ? (await app.inject({ url })).json().state : null;
     const response = await app.inject({
       method: 'POST',
-      url: ${JSON.stringify(`/api/${kind}/sessions/${sessionId}/input`)},
-      payload: { text: 'Do one thing', enter: true, source: ${JSON.stringify(source)} },
+      url: url + '/input',
+      payload: { text: 'Do one thing', enter: true, source: ${JSON.stringify(source)}, queue: ${JSON.stringify(queue)},
+        ...(state ? { expectedRevision: state.revision, expectedFingerprint: state.interaction.fingerprint, expectedInteractionKind: state.interaction.kind, deadlineAt: Date.now() + 2000 } : {}) },
     });
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const buffered = await readFile(${JSON.stringify(bufferFile)}, 'utf8').catch(() => '');
@@ -161,19 +165,35 @@ async function runRestartRecoveryScenario(kind, { beyondPublicLimit = false } = 
 }
 
 describe('session input delivery audit route behavior', () => {
-  it('sends Claude UI input directly to the active harness', async () => {
-    const result = await runAuditFailureInputScenario('claude', {
-      source: 'ui',
-      paneText: '• Working (1m 2s • esc to interrupt)\n',
-    });
+  // The composer's payload, on a session's own page and on the Coordinators page: a busy harness gets the
+  // message once, in its own input queue, and its turn is not interrupted.
+  for (const kind of ['claude', 'codex', 'pi', 'agy']) {
+    it(`sends ${kind} UI input directly to the busy harness, once and without an interrupt`, async () => {
+      const result = await runAuditFailureInputScenario(kind, {
+        source: 'ui',
+        queue: true,
+        paneText: kind === 'pi' ? '⠋ Working... (escape to interrupt)\n' : '• Working (1m 2s • esc to interrupt)\n',
+      });
 
-    assert.equal(result.statusCode, 200, JSON.stringify(result));
-    assert.equal(result.body.ok, true);
-    assert.equal(result.body.state, undefined);
-    assert.match(result.mutationLog, /load-buffer/);
-    assert.match(result.mutationLog, /paste-buffer/);
-    assert.match(result.mutationLog, /send-keys/);
-  });
+      assert.equal(result.statusCode, 200, JSON.stringify(result));
+      assert.equal(result.body.ok, true);
+      assert.equal(result.body.state, undefined);
+      const sent = result.mutationLog.split('\n').filter((line) => /^(load-buffer|paste-buffer|send-keys)/.test(line));
+      assert.deepEqual(sent.map((line) => line.split(' ')[0]), ['load-buffer', 'paste-buffer', 'send-keys'], result.mutationLog);
+      assert.match(sent[2], /Enter$/);
+    });
+  }
+
+  for (const kind of ['claude', 'codex']) {
+    it(`never types a ${kind} message into a prompt that opened first, but still sends a guarded answer`, async () => {
+      const paneText = `${kind === 'claude' ? 'Claude' : 'Codex'} wants to run a command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n`;
+      const typed = ({ mutationLog }) => mutationLog.split('\n').filter((line) => /^(load-buffer|paste-buffer|send-keys)/.test(line)).map((line) => line.split(' ')[0]);
+      const message = await runAuditFailureInputScenario(kind, { source: 'ui', queue: true, paneText });
+      assert.deepEqual([message.statusCode, message.body.code, typed(message)], [409, 'interaction_changed', []], JSON.stringify(message));
+      const answer = await runAuditFailureInputScenario(kind, { source: 'ui', guarded: true, paneText });
+      assert.deepEqual(typed(answer), ['load-buffer', 'paste-buffer', 'send-keys'], JSON.stringify(answer));
+    });
+  }
 
   for (const kind of ['claude', 'codex', 'pi']) {
     it(`sends ${kind} Telegram input to the provider while the harness is active`, async () => {

@@ -1,7 +1,7 @@
 import { h } from 'preact';
 import { html } from 'htm/preact';
 import { signal } from '@preact/signals';
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
+import { useEffect, useMemo } from 'preact/hooks';
 import { useSignal } from '../app/use-signal.mjs';
 import { route } from 'preact-router';
 import { api } from '../app/api.mjs';
@@ -35,7 +35,7 @@ import {
   transcriptStageLabel,
   uniqueProviders,
 } from './agent-collab/format.mjs';
-import { MarkdownMath } from '../components/markdown-math.mjs';
+import { RoomView } from '../components/room-view.mjs';
 import { McpCapabilitySelector } from '../components/mcp-capability-selector.mjs';
 
 // Bootstrap answers 200 with warnings when a participant joined without a usable bus channel;
@@ -357,7 +357,6 @@ export function AgentCollabPage({ id }) {
   const messages = useSignal([]);
   const deliveries = useSignal([]);
   const endReport = useSignal('');
-  const rawMessageIds = useSignal(new Set());
   const providerSettings = useSignal({
     loading: true,
     claudeEnabled: true,
@@ -385,23 +384,12 @@ export function AgentCollabPage({ id }) {
     body: signal(''),
     threadParticipants: signal([]),
   }), []);
-  const detailRef = useRef(null);
-  // The feed follows new messages only while the reader is already at the bottom.
-  const feedStickRef = useRef(true);
-
   const createThread = useMemo(() => makeCreateThread(createForm, createLoading), []);
   const rawBootstrap = useMemo(
     () => makeBootstrap(createForm, createLoading, () => selectableProviderOptions),
     [providerSettings.value, modelCatalogState.value],
   );
   const sendMessage = useMemo(() => makeSendMessage(id, messages, deliveries, compose, sending), [id]);
-
-  function toggleRawMessage(messageId) {
-    const next = new Set(rawMessageIds.value);
-    if (next.has(messageId)) next.delete(messageId);
-    else next.add(messageId);
-    rawMessageIds.value = next;
-  }
 
   async function bootstrap() {
     const before = loadLastBootstrapThreadId();
@@ -578,15 +566,6 @@ export function AgentCollabPage({ id }) {
 
     return () => unsubscribeThread();
   }, [id]);
-
-  // Layout effects scroll before the scroll event or the next commit can measure taller content
-  // and wrongly drop following.
-  useLayoutEffect(() => { feedStickRef.current = true; }, [id]);
-
-  useLayoutEffect(() => {
-    const feed = detailRef.current;
-    if (feed && feedStickRef.current) feed.scrollTop = feed.scrollHeight;
-  }, [id, threadState.value, messages.value.length]);
 
   const sessionOptions = participantsState.value.sessions || {};
   const providerOptions = modelCatalogState.value.providers?.length
@@ -1020,14 +999,8 @@ export function AgentCollabPage({ id }) {
         </section>
       `;
     }
-    return html`
-      <section class="collab-detail" aria-label="Room feed">
-        <header class="collab-room-header">
-          <a href="/collab" class="btn collab-room-back" onclick=${(event) => { event.preventDefault(); route('/collab'); }} aria-label="All rooms">←</a>
-          <div class="collab-room-title">
-            <h2 class="card-title">${roomLabel(thread)}</h2>
-            <div class="collab-room-sub">${participantSummary(thread.participants)}</div>
-          </div>
+    const back = html`<a href="/collab" class="btn collab-room-back" onclick=${(event) => { event.preventDefault(); route('/collab'); }} aria-label="All rooms">←</a>`;
+    const controls = html`
           ${detailLoading.value ? html`<span class="collab-room-sub">Syncing...</span>` : null}
           <span class="badge ${threadStatusClass(thread.status)}">${thread.status}</span>
           <details class="collab-room-info" key=${thread.id}>
@@ -1126,7 +1099,8 @@ export function AgentCollabPage({ id }) {
               <button type="button" class="btn btn-danger" onclick=${endThread}>End room + sessions</button>
             ` : null}
           ` : null}
-        </header>
+`;
+    const notes = html`
         ${thread.metadata?.missingParticipants?.length > 0 ? html`
           <div class="collab-room-note" style="color:var(--danger)">
             Missing participants: ${thread.metadata.missingParticipants.map(agentLabel).join(', ')}
@@ -1136,44 +1110,11 @@ export function AgentCollabPage({ id }) {
           <div role="status" class="collab-room-note">${endReport.value}</div>
         ` : null}
 
-        <div class="collab-feed" ref=${detailRef} onScroll=${(event) => {
-          const el = event.currentTarget;
-          feedStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-        }}>
-              ${messages.value.length === 0 ? html`
-                <p style="color:var(--text-muted)">No messages in this thread yet.</p>
-              ` : messages.value.slice().sort((a, b) => a.createdAt - b.createdAt).map(message => {
-                const showRawMessage = rawMessageIds.value.has(message.id);
-                return html`
-                  <div class="collab-message-card" key=${message.id}>
-                    <div style="display:flex; justify-content:space-between; gap:8px; align-items:flex-start">
-                      <div style="display:flex; align-items:center; gap:8px">
-                        <span style="font-weight:600">${agentLabel(message.from)}</span>
-                        ${message.type && message.type !== 'message' ? html`
-                          <span style="font-size:var(--fs-xs); color:var(--text-muted)">${message.type}</span>
-                        ` : null}
-                      </div>
-                      <div style="display:flex; align-items:center; gap:8px">
-                        <span style="font-size:var(--fs-xs); color:var(--text-muted)">${fmtTime(message.createdAt)}</span>
-                        <button
-                          type="button"
-                          class="btn collab-message-view-toggle"
-                          aria-pressed=${showRawMessage}
-                          onclick=${() => toggleRawMessage(message.id)}
-                        >${showRawMessage ? 'Rendered' : 'Raw'}</button>
-                      </div>
-                    </div>
-                    ${showRawMessage
-                      ? html`<div class="collab-message-body collab-message-raw" aria-label="Raw source collaboration message">${message.body}</div>`
-                      : html`<${MarkdownMath} content=${message.body} className="collab-message-body" ariaLabel="Rendered source collaboration message" />`}
-                    ${message.replyTo ? html`
-                      <div style="margin-top:8px; font-size:var(--fs-xs); color:var(--text-muted)">reply to ${message.replyTo}</div>
-                    ` : null}
-                  </div>
-                `;
-              })}
-        </div>
-
+`;
+    const participants = threadParticipants.map((ref) => ({ ...sessionOptions[ref.kind]?.find((session) => session.id === ref.sessionId), ...ref }));
+    return html`
+      <${RoomView} id=${thread.id} title=${roomLabel(thread)} participants=${participants} back=${back} controls=${controls} notes=${notes}
+        messages=${messages.value.toSorted((a, b) => a.createdAt - b.createdAt)}>
         <div class="collab-composer">
           <div class="collab-composer-row">
             <select class="input" aria-label="From" value=${selectedFromKey} onInput=${e => {
@@ -1212,7 +1153,7 @@ export function AgentCollabPage({ id }) {
             </button>
           </div>
         </div>
-      </section>
+      <//>
     `;
   }
   return html`

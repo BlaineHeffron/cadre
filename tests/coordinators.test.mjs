@@ -103,6 +103,24 @@ test('child work and closed-room tasks, participant state and room activity use 
   assert.equal(done.href, '/pi/closed-child');
 });
 
+test('Task and Latest skip paste wrappers, injected context and empty replies', async (t) => {
+  const app = Fastify(); t.after(() => app.close());
+  const pasted = '<\\pasted_content id="9">\n## Build the overview\nMore\n<\\/pasted_content id="9">';
+  app.get('/api/agent-bus/participants', () => ({ sessions: { codex: [session], pi: [child('worker')] } }));
+  app.get('/api/agent-bus/threads', () => ({ threads: [] }));
+  app.get('/api/command-center/work-queue', () => ({ items: [{ id: 'q', sessionKind: 'codex', sessionId: 'owner', status: 'open', question: 'Ship it?', options: [{ id: 'yes', label: 'Yes' }] }] }));
+  app.get('/api/:kind/sessions/:id/transcript', () => ({ messages: [
+    { role: 'user', text: '<environment_context>cwd</environment_context>' }, { role: 'user', text: pasted },
+    { role: 'assistant', text: 'Overview is built', timestamp: now - 5000 }, { role: 'assistant', text: 'No response requested.', timestamp: now - 10 },
+  ] }));
+  await app.register(coordinatorsPlugin, { backingStore: { load: async () => ({}), save: async () => {} } });
+  const [card] = (await app.inject('/api/coordinators')).json().coordinators;
+  assert.equal(card.now[0].task, 'Build the overview');
+  assert.deepEqual(card.now[0].latestActivity, { text: 'Overview is built', updatedAt: now - 5000 });
+  assert.equal(card.feedUpdatedAt, now - 5000);
+  assert.deepEqual(card.waiting[0].options, [{ id: 'yes', label: 'Yes' }]);
+});
+
 test('GET enriches only visible children, caches tasks and ended activity, tolerates missing transcripts', async (t) => {
   const app = Fastify(); t.after(() => app.close());
   const children = [child('visible'), child('missing'), child('finished', { endedAt: now - 50 }), child('room-child')];
@@ -117,7 +135,7 @@ test('GET enriches only visible children, caches tasks and ended activity, toler
     if (req.params.id === 'finished' && failFinished) return reply.code(503).send({ error: 'Read failed once' });
     if (req.params.id === 'missing') return reply.code(404).send({ error: 'No log' });
     if (req.query.before) return { messages: [{ role: 'user', text: '\n## Build the overview\nMore task details' }] };
-    return { entries: [{ type: 'message.committed', blocks: [{ type: 'text', text: 'Latest  \n activity ' + 'x'.repeat(250) }], observedAt: now - 5000 }] };
+    return { messages: [{ role: 'assistant', text: 'Latest  \n activity ' + 'x'.repeat(250), timestamp: now - 5000 }] };
   });
   await app.register(coordinatorsPlugin, { backingStore: { load: async () => ({}), save: async () => {} }, model: async () => { modelCalls++; return 'Summary'; } });
   const get = async () => (await app.inject('/api/coordinators')).json().coordinators[0];

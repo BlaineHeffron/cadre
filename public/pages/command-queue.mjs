@@ -6,6 +6,7 @@ import { route } from 'preact-router';
 import { api } from '../app/api.mjs';
 import { subscribe } from '../app/ws-client.mjs';
 import { addToast } from '../app/state.mjs';
+import { QueueAnswer, QueueQuestion } from '../components/queue-item.mjs';
 import { EmptyState, ErrorState, LoadingState } from '../components/page-state.mjs';
 
 function sessionRoute(item = {}) {
@@ -64,35 +65,18 @@ export function CommandQueuePage({ item: selectedItem } = {}) {
     }
   }
 
-  async function answerQueueItem(item, payload, form = null) {
-    try {
-      const answered = await api.post(`/command-center/work-queue/${encodeURIComponent(item.id)}/answer`, payload);
-      const current = Array.isArray(queue.value?.items) ? queue.value.items : [];
-      queue.value = {
-        ...(queue.value || {}),
-        openCount: Math.max(0, Number(queue.value?.openCount || 0) - (item.status === 'open' ? 1 : 0)),
-        items: current.map((entry) => entry.id === answered.id ? answered : entry),
-      };
-      form?.reset?.();
-      if (answered.status === 'delivery_failed') {
-        addToast(`Delivery failed: ${answered.deliveryError || answered.answer?.delivery?.error || 'route failed'}`, 'error');
-      } else {
-        addToast('Decision sent', 'success');
-      }
-    } catch (error) {
-      addToast(`Decision failed: ${error.message}`, 'error');
-    }
+  function replaceItem(item, next) {
+    const current = Array.isArray(queue.value?.items) ? queue.value.items : [];
+    queue.value = {
+      ...(queue.value || {}),
+      openCount: Math.max(0, Number(queue.value?.openCount || 0) - (item.status === 'open' ? 1 : 0)),
+      items: current.map((entry) => entry.id === next.id ? next : entry),
+    };
   }
 
   async function dismissQueueItem(item) {
     try {
-      const dismissed = await api.post(`/command-center/work-queue/${encodeURIComponent(item.id)}/dismiss`, {});
-      const current = Array.isArray(queue.value?.items) ? queue.value.items : [];
-      queue.value = {
-        ...(queue.value || {}),
-        openCount: Math.max(0, Number(queue.value?.openCount || 0) - (item.status === 'open' ? 1 : 0)),
-        items: current.map((entry) => entry.id === dismissed.id ? dismissed : entry),
-      };
+      replaceItem(item, await api.post(`/command-center/work-queue/${encodeURIComponent(item.id)}/dismiss`, {}));
     } catch (error) {
       addToast(`Dismiss failed: ${error.message}`, 'error');
     }
@@ -169,11 +153,7 @@ export function CommandQueuePage({ item: selectedItem } = {}) {
                           ${item.deliveryStatus && item.deliveryStatus !== 'none' ? html`<span class="badge badge-low">${item.deliveryStatus}</span>` : null}
                           ${item.title || item.question}
                         </div>
-                        <div class="dashboard-action-detail">${item.question}</div>
-                        ${item.details ? html`<div class="dashboard-action-detail">${item.details}</div>` : null}
-                        ${item.operatorAction ? html`
-                          <pre class="dashboard-action-detail" style="white-space:pre-wrap">${item.operatorAction.method} ${item.operatorAction.path}${item.operatorAction.body !== undefined ? `\n${JSON.stringify(item.operatorAction.body, null, 2)}` : ''}</pre>
-                        ` : null}
+                        <${QueueQuestion} item=${item} />
                         ${item.operatorActionResult ? html`<div class="dashboard-action-detail">${item.answer?.text}</div>` : null}
                         <div class="dashboard-action-meta">
                           <span>${item.source || 'supervisor'}</span>
@@ -186,28 +166,7 @@ export function CommandQueuePage({ item: selectedItem } = {}) {
                         ${deliveryNote(item) ? html`
                           <div class="dashboard-action-detail" style="margin-top:8px">${deliveryNote(item)}</div>
                         ` : null}
-                        ${item.status === 'open' && item.options?.length ? html`
-                          <div class="dashboard-row-actions" style="margin-top:8px">
-                            ${item.options.map((option) => html`
-                              <button class="btn" onclick=${() => answerQueueItem(item, { optionId: option.id })}>${option.label}</button>
-                            `)}
-                          </div>
-                        ` : null}
-                        ${item.status === 'open' && item.allowFreeform ? html`
-                          <form
-                            class="dashboard-row-actions"
-                            style="margin-top:8px"
-                            onsubmit=${(event) => {
-                              event.preventDefault();
-                              const answer = String(new FormData(event.currentTarget).get('answer') || '').trim();
-                              if (!answer) return;
-                              answerQueueItem(item, { answer }, event.currentTarget);
-                            }}
-                          >
-                            <input class="input" name="answer" placeholder="Reply..." style="min-width:260px" />
-                            <button class="btn btn-primary" type="submit">Send</button>
-                          </form>
-                        ` : null}
+                        ${item.status === 'open' ? html`<${QueueAnswer} item=${item} onAnswered=${(answered) => replaceItem(item, answered)} />` : null}
                       </div>
                       <div class="dashboard-row-actions">
                         ${routePath ? html`<button class="btn btn-subtle" onclick=${() => route(routePath)}>Open</button>` : null}

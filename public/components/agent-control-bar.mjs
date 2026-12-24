@@ -73,6 +73,8 @@ export function AgentControlBar({
   inputText,
   // The raw terminal keys tray, opened by the Keys button in the composer's tool row.
   keys = null,
+  // While the bar offers answers, show only those, not the composer.
+  answersOnly = false,
 }) {
   const descriptor = providerDescriptor(provider);
   const skillInsert = useRef(null);
@@ -87,8 +89,11 @@ export function AgentControlBar({
   const interactionOptions = canAnswerInteraction && Array.isArray(state?.interaction?.options)
     ? state.interaction.options
     : [];
+  // Without options, a permission falls back to Approve / Reject and a confirmation to Yes / No.
+  const canApprove = canAnswerInteraction && state.interaction?.kind === 'permission' && Boolean(onApprove);
+  const canConfirm = canAnswerInteraction && state.interaction?.kind === 'confirmation';
   // While the bar offers answers, they are the primary actions, so the ⋯ menu drops Mode.
-  const answering = sessionStatus === 'blocked' && interactionOptions.length > 0;
+  const answering = sessionStatus === 'blocked' && (interactionOptions.length > 0 || canApprove || canConfirm);
   // Interrupt is for a busy turn; idle or answering, Esc stays one tap away in the keys tray.
   const showInterrupt = ['working', 'thinking', 'awaiting_response'].includes(sessionStatus);
 
@@ -182,10 +187,10 @@ export function AgentControlBar({
             `;
           }) : policyControlled ? html`
             <span style="font-size:var(--fs-xs); color:var(--text-muted)">Applying automatic safety policy…</span>
-          ` : canAnswerInteraction && state?.interaction?.kind === 'permission' && onApprove ? html`
+          ` : canApprove ? html`
             <button class="ctrl-btn ctrl-approve pulse-border" onclick=${handleApprove}>Approve</button>
             <button class="ctrl-btn ctrl-reject" onclick=${handleReject}>Reject</button>
-          ` : canAnswerInteraction && state?.interaction?.kind === 'confirmation' ? html`
+          ` : canConfirm ? html`
             <button class="ctrl-btn ctrl-approve" onclick=${() => handleDialogAnswer('y')}>Yes</button>
             <button class="ctrl-btn ctrl-reject" onclick=${() => handleDialogAnswer('n')}>No</button>
           ` : onEscape ? html`
@@ -215,7 +220,7 @@ export function AgentControlBar({
       ` : null}
       ${keys && showKeys.value ? keys : null}
 
-      <form class="control-row-compose" onSubmit=${handleSubmit}>
+      ${answersOnly && answering ? null : html`<form class="control-row-compose" onSubmit=${handleSubmit}>
         <div class="composer-box">
           <${SkillPromptComposer}
             value=${inputText}
@@ -326,7 +331,7 @@ export function AgentControlBar({
             <button type="button" class="composer-context" title="Permission mode: open composer tools to change it" onclick=${openTools}>${mode}</button>
           ` : null}
         </div>
-      </form>
+      </form>`}
 
     </div>
   `;

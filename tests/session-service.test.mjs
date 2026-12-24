@@ -257,6 +257,8 @@ describe('SessionService', () => {
     await waitFor(() => first.service.get(created.id).turns[1]?.status === 'inflight');
     firstTransport.permission();
     await waitFor(() => first.service.get(created.id).lifecycle === 'blocked');
+    const queued = { blocks: [{ type: 'text', text: 'after this' }], idempotencyKey: 'queued', queue: true };
+    for (let retry = 0; retry < 2; retry += 1) assert.deepEqual(await first.service.prompt(created.id, queued), { queued: true });
     await first.journal.close(); // Abrupt Fleet loss.
 
     const restarted = new SessionService({
@@ -286,7 +288,9 @@ describe('SessionService', () => {
     const resumed = await resuming;
     assert.equal(await racing, 'session_not_ready');
     assert.deepEqual(resumed.turns.at(-1).blocks, [{ type: 'text', text: 'note' }]);
-    await waitFor(() => restarted.get(created.id).lifecycle === 'ready');
+    // The message queued before the restart follows the resume prompt, once.
+    await waitFor(() => restarted.get(created.id).turns.at(-1).idempotencyKey === 'queued' && restarted.get(created.id).turns.at(-1).status === 'settled');
+    assert.deepEqual(restarted.get(created.id).turns.map((turn) => turn.idempotencyKey), ['hello', 'approval', 'note', 'queued']);
     assert.equal(resumed.generation, 3);
     assert.equal(resumed.nonResumable, false);
     assert.deepEqual(attaches.map((spec) => [spec.protocolSessionId, spec.permissionMode, spec.model, spec.env.MARKER, spec.cwd]), [
@@ -361,6 +365,35 @@ describe('SessionService', () => {
     await waitFor(() => restarted.get(created.id).turns.at(-1)?.status === 'settled');
     assert.deepEqual(transports[0].promptCalls.map((call) => call.blocks[0].text), ['held delivery']);
     await restarted.close({ interrupt: false });
+  });
+
+  it('refuses an empty queued message and keeps the rest in order when one arrives as the turn ends', { timeout: 15000 }, async () => {
+    let transport;
+    const harness = await fixture({ factory: () => { transport = new FakeTransport(); return transport; } });
+    const { id } = await harness.service.start({ workDir: harness.workDir, permissionMode: 'workspace-write' });
+    const send = (text, options = { queue: true }) => harness.service.prompt(id, { blocks: [{ type: 'text', text }], idempotencyKey: text, ...options });
+    const sent = () => transport.promptCalls.map((call) => call.blocks[0].text);
+    await send('first');
+    await assert.rejects(send(' '), { code: 'invalid_prompt_block', statusCode: 400 });
+    assert.deepEqual(await send('second'), { queued: true });
+    const late = new Promise((resolve) => {
+      const stop = harness.service.subscribe((session) => {
+        if (session.lifecycle !== 'ready') return;
+        stop();
+        resolve(Promise.allSettled([send('third'), send('fourth', {})]));
+      });
+    });
+    transport.settle();
+    const [third, fourth] = await late;
+    assert.deepEqual([third.value, fourth.reason?.code], [{ queued: true }, 'session_not_ready'], 'a send that cannot wait does not overtake');
+    await waitFor(() => sent().length === 2);
+    transport.settle();
+    await waitFor(() => sent().length === 3);
+    transport.settle();
+    await waitFor(() => harness.service.get(id).lifecycle === 'ready');
+    assert.deepEqual(sent(), ['first', 'second', 'third']);
+    assert.deepEqual(harness.service.get(id).queuedPrompts, []);
+    await harness.service.close({ interrupt: false });
   });
 
   it('journals transport interruption and keeps an unreturned prompt outcome unknown', { timeout: 15000 }, async () => {

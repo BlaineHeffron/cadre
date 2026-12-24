@@ -5,12 +5,12 @@ import { buildInternalBypassHeaders } from '../platform/auth.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
 import { visibleMessages } from '../sessions/handoff.mjs';
+import { feedMessages, feedText, firstLine } from '../../public/lib/feed-text.mjs';
 
 const key = (ref) => `${ref?.kind}:${ref?.sessionId || ref?.id}`;
 const time = (value) => typeof value === 'number' ? value : Date.parse(value) || 0;
 const ended = (session) => session.endedAt ? !(session.resumedAt > session.endedAt) : session.sessionEnded === true;
 const excerpt = (text) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
-const taskLine = (text) => excerpt(String(text || '').split('\n').find((line) => line.trim())?.replace(/^\s*#+\s*/, ''));
 const sessionHref = (session) => `/${session.kind}/${encodeURIComponent(session.id)}`;
 
 // All activity comes from existing records; reading the overview never invokes a model.
@@ -26,15 +26,16 @@ export function aggregateCoordinators({ sessions = [], threads = [], items = [],
         task: ownedRooms.find((room) => room.status === 'closed' && room.participants?.some((ref) => key(ref) === key(child)))?.title || activities[key(child)]?.task || '',
         latestActivity: activities[key(child)]?.latestActivity || null, title: child.displayName || child.name || child.id,
         state: child.state?.status || 'unknown', href: sessionHref(child), updatedAt: child.endedAt });
-      const roomRow = (room) => ({ type: 'room', id: room.id, title: room.title || room.id, state: room.status, latestActivity: room.latestActivity || null,
+      const roomRow = (room) => ({ type: 'room', id: room.id, title: room.title || room.id, state: room.status, latestActivity: room.latestActivity ? { ...room.latestActivity, text: excerpt(feedText(room.latestActivity.text)) } : null,
         participants: (room.participants || []).map((ref) => { const child = sessions.find((entry) => key(entry) === key(ref)); return { kind: ref.kind, id: ref.sessionId, name: child?.displayName || ref.display_name || ref.session_name || ref.sessionId, provider: child?.provider || ref.kind, model: child?.model || '', state: child?.state?.status || 'unknown' }; }),
         updatedAt: room.updatedAt, href: `/collab/${encodeURIComponent(room.id)}` });
-      const queueRow = (item) => ({ type: 'queue', id: item.id, title: item.title || item.question, state: item.status, updatedAt: item.answer?.answeredAt || item.updatedAt, href: `/queue?item=${encodeURIComponent(item.id)}` });
+      const queueRow = (item) => ({ type: 'queue', id: item.id, title: item.title || item.question, state: item.status, question: item.question, details: item.details,
+        options: item.options, allowFreeform: item.allowFreeform, operatorAction: item.operatorAction, prompt: Boolean(item.sessionInteraction), updatedAt: item.answer?.answeredAt || item.updatedAt, href: `/queue?item=${encodeURIComponent(item.id)}` });
       // Room participants are already represented by their room card entry.
       const inRoom = (child) => ownedRooms.some((room) => room.status === 'open' && room.participants?.some((ref) => key(ref) === key(child)));
       return { kind: session.kind, id: session.id, displayName: session.displayName, name: session.name,
         workDir: session.workDir, provider: session.provider, model: session.model, created: session.created,
-        createdAt: session.createdAt, state: session.state, href: sessionHref(session),
+        createdAt: session.createdAt, state: session.state, href: sessionHref(session), feedUpdatedAt: activities[key(session)]?.updatedAt || null,
         now: [...ownedRooms.filter((room) => room.status === 'open').map(roomRow), ...children.filter((child) => !ended(child) && !inRoom(child)).map(childRow)],
         waiting: queue.filter((item) => item.status === 'open').map(queueRow),
         done: [...ownedRooms.filter((room) => room.status === 'closed' && recent(room.updatedAt)).map(roomRow),
@@ -42,14 +43,6 @@ export function aggregateCoordinators({ sessions = [], threads = [], items = [],
           ...queue.filter((item) => item.answer?.answeredAt && recent(item.answer.answeredAt)).map(queueRow)],
         summary: notes[key(session)]?.summary || null, brief: notes[key(session)]?.brief || null };
     }).filter(Boolean);
-}
-
-function transcriptMessages(transcript) {
-  if (transcript.messages?.length) return transcript.messages;
-  return (transcript.entries || []).filter((entry) => ['user.message', 'message.committed'].includes(entry.type)).map((entry) => ({
-    role: entry.type === 'user.message' ? 'user' : 'assistant',
-    text: (entry.blocks || []).filter((block) => block.type === 'text').map((block) => block.text).join('\n'), timestamp: entry.observedAt,
-  }));
 }
 
 // The session task path always grants Cadre tools. This one-shot runs without tools,
@@ -80,7 +73,8 @@ export async function coordinatorsPlugin(app, { model, backingStore } = {}) {
     const cards = aggregateCoordinators(input);
     if (!withActivity) return cards;
     const activities = {};
-    await Promise.all(cards.flatMap((card) => [...card.now, ...card.done]).filter((row) => row.type === 'session').map(async (row) => {
+    // A coordinator's own row needs only when its feed last moved, not a task.
+    await Promise.all(cards.flatMap((card) => [card, ...[...card.now, ...card.done].filter((row) => row.type === 'session')]).map(async (row) => {
       const id = key(row);
       const child = input.sessions.find((session) => key(session) === id);
       const cached = finished.get(id);
@@ -89,13 +83,13 @@ export async function coordinatorsPlugin(app, { model, backingStore } = {}) {
       const path = `/api/${row.kind}/sessions/${encodeURIComponent(row.id)}/transcript`;
       const [tail, first] = await Promise.all([
         request(`${path}?limit=10`).catch(() => null),
-        row.task || tasks.has(id) ? {} : request(`${path}?limit=5000&before=262144`).catch(() => null),
+        !row.type || row.task || tasks.has(id) ? {} : request(`${path}?limit=5000&before=262144`).catch(() => null),
       ]);
-      const messages = transcriptMessages(tail || {});
-      const latest = messages.findLast((message) => message.role === 'assistant' && message.text?.trim());
-      const task = tasks.get(id) || taskLine(visibleMessages(transcriptMessages(first || {})).find((message) => message.role === 'user')?.text);
+      const recent = feedMessages(tail?.messages);
+      const latest = recent.findLast((message) => message.role === 'assistant');
+      const task = tasks.get(id) || excerpt(firstLine(feedMessages(first?.messages).find((message) => message.role === 'user')?.text));
       if (task) tasks.set(id, task);
-      const activity = { task, latestActivity: latest ? { text: excerpt(latest.text), updatedAt: latest.timestamp || null } : null };
+      const activity = { task, updatedAt: recent.at(-1)?.timestamp, latestActivity: latest ? { text: excerpt(latest.text), updatedAt: latest.timestamp || null } : null };
       activities[id] = activity;
       if (ended(child) && tail && first) finished.set(id, { endedAt: child.endedAt, activity });
     }));

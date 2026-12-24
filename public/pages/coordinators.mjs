@@ -1,19 +1,22 @@
 import { h } from 'preact';
 import { html } from 'htm/preact';
+import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { route } from 'preact-router';
 import { api } from '../app/api.mjs';
 import { sessionTitle } from '../app/agent-bus-ui.mjs';
+import { isKnownAgentProvider } from '../app/providers.mjs';
+import { isEditableTarget } from '../app/terminal-input.mjs';
+import { QueueAnswer, QueueQuestion } from '../components/queue-item.mjs';
+import { RoomView } from '../components/room-view.mjs';
 import { StatusBadge, projectLabel, sessionDetail } from '../components/session-card.mjs';
 import { EmptyState, ErrorState, LoadingState } from '../components/page-state.mjs';
-
-function age(value) {
-  const timestamp = Number(value) || Date.parse(value);
-  if (!Number.isFinite(timestamp)) return 'unknown age';
-  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
-  return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1440)}d ago`;
-}
+import { feedMessages, feedText } from '../lib/feed-text.mjs';
+import { age, agentLabel } from './agent-collab/format.mjs';
+import { AgentSessionDetailPage } from './agent-session-detail.mjs';
 
 const keyOf = (coordinator) => `${coordinator.kind}:${coordinator.id}`;
+const rowHref = (key) => `/coordinators?open=${encodeURIComponent(key)}#coordinator-detail`;
 const GROUPS = ['Needs you', 'Active', 'Idle', 'Ended'];
 const BUSY = ['starting', 'thinking', 'working', 'awaiting_response'];
 // A room is as blocked or busy as the sessions in it; an open room or child can also sit idle.
@@ -27,6 +30,18 @@ function groupOf({ state, waiting, now }) {
   if (work.some(isBusy)) return 'Active';
   return state?.status === 'ended' && !now.length ? 'Ended' : 'Idle';
 }
+
+// When this browser last showed each coordinator's feed; one it has never listed starts out read.
+const SEEN_KEY = 'cadre_coordinators_seen';
+function loadSeen() {
+  try { return JSON.parse(localStorage.getItem(SEEN_KEY)) || {}; } catch { return {}; }
+}
+const seen = signal(loadSeen());
+function markSeen(times) {
+  seen.value = { ...seen.value, ...times };
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen.value)); } catch { /* Device storage may be unavailable. */ }
+}
+const feedTime = ({ feedUpdatedAt }) => Number(feedUpdatedAt) || Date.parse(feedUpdatedAt) || 0;
 
 // One line on what the coordinator needs or is doing, from the most to the least urgent record.
 function headline(coordinator) {
@@ -43,8 +58,8 @@ function CoordinatorRow({ coordinator, selected }) {
   const { waiting, now, done } = coordinator;
   const blocked = now.filter(isBlocked).length;
   const key = keyOf(coordinator);
-  return html`<a id=${key} class="coordinator-row" href=${`/coordinators?open=${encodeURIComponent(key)}#coordinator-detail`} aria-current=${selected ? 'true' : undefined}>
-    <span class="coordinator-name">${sessionTitle(coordinator, coordinator.kind)}</span>
+  return html`<a id=${key} class="coordinator-row" href=${rowHref(key)} aria-current=${selected ? 'true' : undefined}>
+    <span class="coordinator-name">${!selected && feedTime(coordinator) > seen.value[key] ? html`<span class="unread-dot" role="img" aria-label="New activity" title="New activity"></span>` : null}${sessionTitle(coordinator, coordinator.kind)}</span>
     <${StatusBadge} status=${coordinator.state?.status} />
     <span class="coordinator-headline">${headline(coordinator)}</span>
     <span class="coordinator-project fleet-meta">${projectLabel(coordinator.workDir) || 'No project'} · ${coordinator.model || coordinator.provider || coordinator.kind}</span>
@@ -57,42 +72,55 @@ function CoordinatorRow({ coordinator, selected }) {
   </a>`;
 }
 
-function ActivityItem({ item }) {
-  const { latestActivity: latest, participants = [] } = item;
-  const author = latest?.from && (participants.find((ref) => ref.kind === latest.from.kind && ref.id === latest.from.sessionId)?.name || `${latest.from.kind}:${latest.from.sessionId}`);
-  return html`<li>
-    <div class="coordinator-item-head">
-      <a href=${item.href}>${item.title || item.id}</a>
-      ${item.type === 'session' || isBlocked(item) ? html`<${StatusBadge} status=${isBlocked(item) ? 'blocked' : item.state} />` : html`<span class="fleet-meta">${item.type} · ${item.state}</span>`}
-    </div>
-    ${item.task ? html`<p><span class="fleet-meta">Task:</span> ${item.task}</p>` : null}
-    ${item.type === 'queue' ? null : html`<p class="note"><span class="fleet-meta">Latest${author ? ` from ${author}` : ''}:</span> ${latest?.text || 'No recent activity'}</p>`}
-    <div class="fleet-meta">${[
-      [item.provider, item.model].filter(Boolean).join(' / '),
-      ...participants.map((ref) => `${ref.name} (${[ref.provider, ref.model, ref.state].filter(Boolean).join(' / ')})`),
-      latest?.updatedAt || item.updatedAt ? age(latest?.updatedAt || item.updatedAt) : '',
-    ].filter(Boolean).join(' · ')}</div>
-  </li>`;
+const TILE_MESSAGES = 3;
+
+// A child session or room as its shared room tile, reread whenever the page refreshes.
+function ActivityTile({ item }) {
+  const { type, kind, id, title, task, href, latestActivity: latest } = item;
+  const participants = (item.participants || [item]).map((ref) => ({ kind: ref.kind, sessionId: ref.id, displayName: ref.name || ref.title, model: ref.model, state: { status: ref.state } }));
+  const [messages, setMessages] = useState(latest ? [{ id: 'latest', from: latest.from || participants[0], body: latest.text, createdAt: latest.updatedAt }] : null);
+  useEffect(() => {
+    let current = true;
+    const load = type === 'room'
+      ? api.get(`/agent-bus/threads/${encodeURIComponent(id)}?messageLimit=${TILE_MESSAGES}&deliveryLimit=1`)
+        .then((thread) => thread.messages.map((message) => ({ ...message, body: feedText(message.body) })))
+      : api.get(`/${kind}/sessions/${encodeURIComponent(id)}/transcript?limit=20`)
+        .then((page) => feedMessages(page.messages).filter((message) => message.role === 'assistant')
+          .map((message, index) => ({ id: message.timestamp || index, from: participants[0], body: message.text, createdAt: message.timestamp })));
+    load.then((next) => next.slice(-TILE_MESSAGES), () => null).then((next) => { if (current) setMessages((shown) => next || shown || []); });
+    return () => { current = false; };
+  }, [item]);
+  return html`<${RoomView} id=${id} title=${task || title} href=${href} participants=${participants} messages=${messages} clipped />`;
 }
 
-function ActivitySection({ title, items, limit = 4 }) {
-  if (!items.length) return null;
-  const list = (rows) => html`<ul class="coordinator-items">${rows.map((item) => html`<${ActivityItem} key=${`${item.type}:${item.id}`} item=${item} />`)}</ul>`;
-  return html`<section>
-    <h3>${title} <span class="fleet-meta">${items.length}</span></h3>
-    ${list(items.slice(0, limit))}
-    ${items.length > limit ? html`<details><summary>Show ${items.length - limit} more</summary>${list(items.slice(limit))}</details>` : null}
-  </section>`;
+function DoneItem({ item }) {
+  const { latestActivity: latest } = item;
+  return html`<li>
+    <a href=${item.href}>${item.task || item.title || item.id}</a>
+    <span class="coordinator-line note">${latest?.text || item.state}</span>
+    <span class="fleet-meta">${age(latest?.updatedAt || item.updatedAt)}</span>
+  </li>`;
 }
 
 function Note({ title, note }) {
   return note ? html`<section><h3>${title} <span class="fleet-meta">${age(note.updatedAt)}</span></h3><p style="white-space:pre-wrap">${note.text}</p></section>` : null;
 }
 
+// Names and links whoever delivered a message into a coordinator's feed.
+function senderIn(work, { from, room }) {
+  const agent = work.flatMap((item) => [item, ...(item.participants || [])]).find((ref) => ref.kind === from.kind && ref.id === from.sessionId);
+  const owner = work.find((item) => item.type === 'room' && item.id === room);
+  return {
+    label: [agent?.name || agent?.title || agentLabel(from), owner?.title].filter(Boolean).join(' · '),
+    href: owner?.href || (isKnownAgentProvider(from.kind) ? `/${from.kind}/${encodeURIComponent(from.sessionId)}` : null),
+  };
+}
+
 function CoordinatorDetail({ coordinator, refresh }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [fold, setFold] = useState('');
   // A ref-like guard closes the gap before Preact commits the disabled button.
   const pending = useRef(false);
   async function act(action) {
@@ -105,6 +133,7 @@ function CoordinatorDetail({ coordinator, refresh }) {
       await api.post(`/coordinators/${encodeURIComponent(coordinator.kind)}/${encodeURIComponent(coordinator.id)}/${action}`, {});
       if (action === 'ask-update') setNotice('Update requested. The brief appears here when the coordinator replies.');
       await refresh();
+      setFold('Brief');
     } catch (err) {
       setError(err.message || 'Unable to complete request.');
     } finally {
@@ -112,29 +141,59 @@ function CoordinatorDetail({ coordinator, refresh }) {
       setBusy('');
     }
   }
-  const { waiting, now, done } = coordinator;
+  const { now, done, brief, summary } = coordinator;
+  // The composer already shows the answers to a prompt the session is stopped on.
+  const waiting = coordinator.waiting.filter((item) => !(item.prompt && coordinator.state?.status === 'blocked'));
+  const title = sessionTitle(coordinator, coordinator.kind);
+  const folds = [
+    ['Children and rooms', now.length, () => html`<div class="room-tiles">${now.toSorted((a, b) => isBlocked(b) - isBlocked(a)).map((item) => html`<${ActivityTile} key=${`${item.type}:${item.id}`} item=${item} />`)}</div>`],
+    ['Done (48h)', done.length, () => html`<ul class="coordinator-items">${done.map((item) => html`<${DoneItem} key=${`${item.type}:${item.id}`} item=${item} />`)}</ul>`],
+    ['Brief', Boolean(brief || summary), () => html`<${Note} title="Brief" note=${brief} /><${Note} title="Summary" note=${summary} />`],
+  ];
+  const shown = folds.find(([name, count]) => name === fold && count);
   return html`<article class="card coordinator-detail">
     <header>
-      <div class="coordinator-item-head"><h2 id="coordinator-detail" tabindex="-1" class="page-title">${sessionTitle(coordinator, coordinator.kind)}</h2><${StatusBadge} status=${coordinator.state?.status} /></div>
-      <div class="fleet-meta">${coordinator.workDir || 'No project directory'}</div>
-      <div class="fleet-meta">${coordinator.provider || coordinator.kind}${coordinator.model ? ` / ${coordinator.model}` : ''} · started ${age(coordinator.createdAt || (coordinator.created > 1e12 ? coordinator.created : coordinator.created * 1000))}</div>
+      <a class="btn btn-icon" href=${`/coordinators#${keyOf(coordinator)}`} aria-label="All coordinators">←</a>
+      <h2 id="coordinator-detail" tabindex="-1" class="card-title" title=${coordinator.workDir}>${title}</h2>
+      <${StatusBadge} status=${coordinator.state?.status} />
+      <div class="coordinator-actions">
+        <a class="btn" href=${coordinator.href}>Open session</a>
+        <button class="btn" disabled=${!!busy} onclick=${() => act('summarize')}>${busy === 'summarize' ? 'Summarizing…' : 'Summarize'}</button>
+        <button class="btn" disabled=${!!busy || coordinator.state?.status === 'ended'} onclick=${() => act('ask-update')}>${busy === 'ask-update' ? 'Requesting…' : 'Ask for update'}</button>
+      </div>
     </header>
-    <div class="fleet-chip-row">
-      <a class="btn" href=${`/coordinators#${keyOf(coordinator)}`}>← All coordinators</a>
-      <a class="btn btn-primary" href=${coordinator.href}>Open session</a>
-      <button class="btn" disabled=${!!busy} onclick=${() => act('summarize')}>${busy === 'summarize' ? 'Summarizing…' : 'Summarize'}</button>
-      <button class="btn" disabled=${!!busy || coordinator.state?.status === 'ended'} onclick=${() => act('ask-update')}>${busy === 'ask-update' ? 'Requesting…' : 'Ask for update'}</button>
-    </div>
-    ${sessionDetail(coordinator) ? html`<p>${sessionDetail(coordinator)}</p>` : null}
     ${notice ? html`<p role="status" class="note">${notice}</p>` : null}
     ${error ? html`<p role="alert" style="color:var(--danger)">${error}</p>` : null}
-    <${ActivitySection} title="Waiting on you" items=${waiting} />
-    <${Note} title="Brief" note=${coordinator.brief} />
-    <${Note} title="Summary" note=${coordinator.summary} />
-    <${ActivitySection} title="Now" items=${now.toSorted((a, b) => isBlocked(b) - isBlocked(a))} />
-    <${ActivitySection} title="Done (last 48h)" items=${done} />
-    ${waiting.length + now.length + done.length ? null : html`<p class="note">No activity in the last 48h.</p>`}
+    ${waiting.length ? html`<section class="coordinator-waiting">
+      <h3>Waiting on you <span class="fleet-meta">${waiting.length}</span></h3>
+      <ul class="coordinator-items">${waiting.map((item) => html`<li key=${item.id}>
+        <a href=${item.href}>${item.title}</a>
+        <${QueueQuestion} item=${item} />
+        <${QueueAnswer} item=${item} onAnswered=${refresh} />
+      </li>`)}</ul>
+    </section>` : null}
+    <${AgentSessionDetailPage} id=${coordinator.id} provider=${coordinator.kind} embedded feed=${{ name: title, sender: (message) => senderIn([...now, ...done], message) }}>
+      <div class="coordinator-folds">
+        ${folds.map(([name, count]) => count ? html`<button key=${name} class="btn" aria-expanded=${name === fold} onclick=${() => setFold(name === fold ? '' : name)}>${name} <span class="fleet-meta">${count}</span></button>` : null)}
+      </div>
+      ${shown ? html`<section class="coordinator-fold" aria-label=${shown[0]}>${shown[2]()}</section>` : null}
+    <//>
   </article>`;
+}
+
+// j/k and the arrow keys open the next or previous listed coordinator.
+function moveSelection(event) {
+  const step = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }[event.key];
+  if (!step || event.ctrlKey || event.altKey || event.metaKey || isEditableTarget(event.target)) return;
+  // A focused feed scrolls with the arrow keys.
+  if (event.key.startsWith('Arrow') && event.target.closest?.('.rendered-transcript-wrap, .coordinator-fold')) return;
+  const rows = [...document.querySelectorAll('.coordinator-row')].filter((row) => row.checkVisibility());
+  const current = rows.findIndex((row) => row.hasAttribute('aria-current') || row === document.activeElement);
+  const next = rows[current < 0 ? 0 : current + step];
+  if (!next) return;
+  event.preventDefault();
+  next.scrollIntoView({ block: 'nearest' });
+  route(rowHref(next.id), rows.some((row) => row.hasAttribute('aria-current')));
 }
 
 export function CoordinatorsPage({ open }) {
@@ -145,6 +204,7 @@ export function CoordinatorsPage({ open }) {
     try {
       const result = await api.get('/coordinators');
       setCoordinators(result.coordinators || []);
+      markSeen(Object.fromEntries((result.coordinators || []).filter((coordinator) => !(keyOf(coordinator) in seen.value)).map((coordinator) => [keyOf(coordinator), feedTime(coordinator)])));
       setError('');
     } catch (err) {
       setError(err.message || 'Unable to load coordinators.');
@@ -155,8 +215,15 @@ export function CoordinatorsPage({ open }) {
   useEffect(() => {
     refresh();
     const timer = setInterval(refresh, 15000);
-    return () => clearInterval(timer);
+    window.addEventListener('keydown', moveSelection);
+    return () => { clearInterval(timer); window.removeEventListener('keydown', moveSelection); };
   }, []);
+  // An open feed is read as it moves, up to the moment it is left.
+  useEffect(() => {
+    const mark = () => { if (open && !document.hidden) markSeen({ [open]: Date.now() }); };
+    mark();
+    return mark;
+  }, [open, coordinators]);
   // Links name what to focus: the detail heading when opening, the row it came from when closing.
   useEffect(() => { document.getElementById(location.hash.slice(1))?.focus(); }, [open, loading]);
   const selected = coordinators.find((coordinator) => keyOf(coordinator) === open);

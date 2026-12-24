@@ -69,6 +69,7 @@ function newSession({ sessionId, provider, displayName, workDir, permissionMode,
     interactions: [],
     transcript: [],
     diagnostics: [],
+    queuedPrompts: [],
     activeAttemptId: null,
     activeTurnId: null,
     negotiated: null,
@@ -190,7 +191,10 @@ function reduceSessionEvent(session, event) {
       attempt.endReason = data.reason || 'ended';
     }
     if (session.activeAttemptId === data.attemptId) session.activeAttemptId = null;
+  } else if (event.type === 'prompt.queued') {
+    session.queuedPrompts.push(clone(data.prompt));
   } else if (event.type === 'turn.created') {
+    session.queuedPrompts = session.queuedPrompts.filter((prompt) => prompt.idempotencyKey !== data.idempotencyKey);
     session.turns.push({
       turnId: data.turnId,
       idempotencyKey: data.idempotencyKey,
@@ -461,7 +465,7 @@ export class SessionService {
       // The attempt is live, so a failed prompt keeps its credential. Transport failures settle through the prompt's
       // own handlers; one thrown before the transport took the turn leaves it unsent, so the session goes back to ready.
       const turnCount = session.turns.length;
-      if (prompt) await this.#promptUnlocked(session.id, prompt).catch(async (error) => {
+      if (prompt) await this.#promptUnlocked(session.id, { ...prompt, ahead: true }).catch(async (error) => {
         this.#log('warn', 'Resume prompt failed', { sessionId: session.id, error: error?.message });
         const unsent = session.turns[turnCount];
         if (!unsent || session.lifecycle !== 'working' || session.activeTurnId !== unsent.turnId) return;
@@ -530,25 +534,33 @@ export class SessionService {
     }
   }
 
-  async prompt(sessionId, { blocks, idempotencyKey = randomUUID(), source = 'api', taskAdmission = null } = {}) {
-    return this.#withCommandLock(String(sessionId || ''), () => this.#promptUnlocked(sessionId, { blocks, idempotencyKey, source, taskAdmission }));
+  // With `queue`, text for a busy session waits, journaled, until the session is next ready (see #append).
+  // Nothing but a resume's own prompt goes ahead of what already waits.
+  async prompt(sessionId, { blocks, idempotencyKey = randomUUID(), source = 'api', taskAdmission = null, queue = false } = {}) {
+    return this.#withCommandLock(String(sessionId || ''), () => this.#promptUnlocked(sessionId, { blocks, idempotencyKey, source, taskAdmission, queue }));
   }
 
-  async #promptUnlocked(sessionId, { blocks, idempotencyKey, source, taskAdmission }) {
+  async #promptUnlocked(sessionId, { blocks, idempotencyKey, source, taskAdmission, queue, ahead = false }) {
     const session = this.#requireActive(sessionId);
     if (session.taskId && taskAdmission !== TASK_ADMISSION) throw Object.assign(new Error('Task-owned sessions require durable task admission'), { code: 'task_managed', statusCode: 409 });
     const existing = session.turns.find((turn) => turn.idempotencyKey === String(idempotencyKey));
     if (existing) return clone(existing);
-    if (session.lifecycle !== 'ready') {
-      const error = new Error(`Session is ${session.lifecycle}; wait until it is ready`);
-      error.code = 'session_not_ready';
-      error.statusCode = 409;
-      throw error;
-    }
     const promptCapabilities = assertPromptBlocksSupported(
       blocks,
       session.negotiated?.promptCapabilities || session.negotiated?.attachments,
     );
+    const waiting = !ahead && session.queuedPrompts.length > 0 && session.queuedPrompts[0].idempotencyKey !== String(idempotencyKey);
+    if (session.lifecycle !== 'ready' || waiting) {
+      if (queue && blocks.every((block) => block?.type === 'text')) {
+        const prompt = { blocks, idempotencyKey: String(idempotencyKey), source };
+        await this.#append(session, 'prompt.queued', { prompt }, { idempotencyKey: `queued:${idempotencyKey}` });
+        return { queued: true };
+      }
+      const error = new Error(waiting ? 'Queued messages go first' : `Session is ${session.lifecycle}; wait until it is ready`);
+      error.code = 'session_not_ready';
+      error.statusCode = 409;
+      throw error;
+    }
     const hasBinaryBlocks = (blocks || []).some((block) => !['text', 'resource_link'].includes(block?.type));
     if (hasBinaryBlocks && !this.attachmentStore) {
       const error = new Error('Typed binary prompts require the Fleet AttachmentStore');
@@ -1004,10 +1016,15 @@ export class SessionService {
 
   async #append(session, type, data, options = {}) {
     const event = await this.journal.append(session.id, { type, data: clone(data), ...options });
+    const wasReady = session.lifecycle === 'ready';
     reduceSessionEvent(session, event);
     this.#observeProtocol(session);
     this.#notify(session, event);
     if (this.provider !== 'claude') await this.#recordTurnHook(session, event);
+    // The turn may also have ended while its prompt was being queued.
+    if (session.queuedPrompts.length && session.lifecycle === 'ready' && (!wasReady || type === 'prompt.queued')) {
+      this.prompt(session.id, session.queuedPrompts[0]).catch((error) => this.#log('warn', 'Queued prompt not sent', { sessionId: session.id, error: error?.message }));
+    }
     return event;
   }
 

@@ -52,6 +52,17 @@ describe('telegram transcript extraction', () => {
     assert.deepEqual(extractCodexConversationMessages(codex), [{ role: 'assistant', text: 'Codex reply', timestamp: iso }]);
   });
 
+  it('reads a message that reached a busy Claude turn once, and no replayed request copies', () => {
+    const at = '2026-12-23T10:00:00.000Z';
+    assert.deepEqual(extractClaudeConversationMessages(jsonl([
+      { type: 'user', timestamp: at, message: { role: 'user', content: 'Start' } },
+      { type: 'api-request-blob', message: { role: 'user', content: 'Start' } },
+      { type: 'queue-operation', operation: 'enqueue', timestamp: at, content: 'Also check the docs' },
+      { type: 'attachment', timestamp: at, attachment: { type: 'queued_command', prompt: 'Also check the docs' } },
+      { type: 'attachment', timestamp: at, attachment: { type: 'date' } },
+    ])), [{ role: 'user', text: 'Start', timestamp: at }, { role: 'user', text: 'Also check the docs', timestamp: at }]);
+  });
+
   it('extracts all Claude assistant text blocks from the delta', () => {
     const content = jsonl([
       { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'first' }] } },

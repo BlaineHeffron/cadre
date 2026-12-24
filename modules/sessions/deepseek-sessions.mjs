@@ -28,6 +28,7 @@ import {
   removeDeepSeekAttemptCordis,
   writeDeepSeekAttemptCordis,
 } from './deepseek-mcp.mjs';
+import { conversationMessages } from './claude-stream-json-sessions.mjs';
 import { defaultModelForProvider, isCatalogModel } from './models.mjs';
 import { withCadreEnv } from '../platform/cadre-env.mjs';
 
@@ -406,7 +407,10 @@ export async function deepseekSessionsPlugin(app, {
       const blocks = Array.isArray(req.body?.blocks) && req.body.blocks.length
         ? structuredClone(req.body.blocks)
         : null;
-      const interaction = openInteraction(session);
+      // `queue` marks a message, not an answer, even if a prompt opened since it was written.
+      const queue = req.body?.queue === true;
+      const interaction = queue ? null : openInteraction(session);
+      let sent;
       if (interaction) {
         const authority = await interactionAuthority(req, session, interaction);
         await service.answerInteraction(session.id, {
@@ -417,13 +421,14 @@ export async function deepseekSessionsPlugin(app, {
         });
       } else {
         service.assertExpectedState(session.id, req.body || {});
-        await service.prompt(session.id, {
+        sent = await service.prompt(session.id, {
+          queue,
           blocks: blocks || [{ type: 'text', text: value }],
           idempotencyKey: text(req.body?.idempotencyKey) || randomBytes(16).toString('hex'),
           source: text(req.body?.source) || 'api',
         });
       }
-      return { ok: true, state: 'sent' };
+      return { ok: true, state: sent?.queued ? 'queued' : 'sent' };
     } catch (error) { return errorReply(reply, error); }
   };
   app.post('/api/deepseek/sessions/:id/input', inputHandler);
@@ -463,7 +468,7 @@ export async function deepseekSessionsPlugin(app, {
     try {
       const session = requireSession(req.params.id);
       if (req.query?.cursor !== undefined) return { ino: 0, ...(await service.repliesSince(session.id, req.query.cursor)) };
-      return { text: contentFromTranscript(session), entries: session.transcript, source: 'acp_committed_text', transcriptGrade: 'committed_text' };
+      return { text: contentFromTranscript(session), entries: session.transcript, messages: conversationMessages(session), source: 'acp_committed_text', transcriptGrade: 'committed_text' };
     } catch (error) { return errorReply(reply, error); }
   });
   app.get('/api/deepseek/sessions/:id/events', async (req, reply) => {

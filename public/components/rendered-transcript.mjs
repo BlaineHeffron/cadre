@@ -1,4 +1,6 @@
 import { h } from 'preact';
+import { feedMessages, firstLine, splitDeliveries } from '../lib/feed-text.mjs';
+import { age } from '../pages/agent-collab/format.mjs';
 import { MAX_RENDERED_MARKDOWN_CHARS, MarkdownMath } from './markdown-math.mjs';
 import { stripAnsi } from './terminal.mjs';
 
@@ -63,11 +65,25 @@ export function markdownChunks(text = '') {
   return chunks;
 }
 
+const FOLD_USER_CHARS = 600;
+
+// A delivered child or room message, or a long prompt, as one line that opens to the whole text.
+function FoldedMessage({ message, label, href }) {
+  return h('details', { class: 'transcript-fold' },
+    h('summary', null, h('strong', null, label), h('span', { class: 'transcript-fold-line' }, firstLine(message.text)), h('span', { class: 'fleet-meta' }, message.timestamp ? age(message.timestamp) : '')),
+    href ? h('a', { class: 'btn', href }, 'Open') : null,
+    h(MarkdownMath, { content: message.text }));
+}
+
 // `messages` is a page of the session log whose earliest line is at byte
 // offset `start`. Messages render separately, in cap-sized chunks, so the
 // per-document Markdown cap cannot cut off a long conversation.
-export function RenderedTranscript({ content = '', messages = null, start = 0, onLoadEarlier }) {
+// `feed` ({ name, sender }) shows a conversation to skim: the agent's name and message ages, no injected
+// context, and what children and rooms delivered as one-line entries named and linked by sender(delivery).
+export function RenderedTranscript({ content = '', messages = null, start = 0, onLoadEarlier, feed = null }) {
   if (messages) {
+    const seen = {};
+    const shown = feed ? splitDeliveries(feedMessages(messages)) : messages;
     return h('div', {
       class: 'rendered-transcript',
       'aria-label': 'Rendered session transcript',
@@ -75,10 +91,18 @@ export function RenderedTranscript({ content = '', messages = null, start = 0, o
     start > 0
       ? h('button', { class: 'btn', onClick: onLoadEarlier }, 'Load earlier messages')
       : null,
-    ...messages.map((message, index) => {
+    ...shown.map((message, index) => {
       const speaker = message.role === 'user' ? 'user' : 'ai';
-      return h('section', { class: 'transcript-turn', key: `message-${start + index}` },
-        h('div', { class: `transcript-speaker transcript-${speaker}-label` }, speaker === 'user' ? 'User' : 'AI'),
+      // A live page slides along its log, so a timestamp names a message better than its position does.
+      const id = `${message.timestamp}-${speaker}`;
+      seen[id] = (seen[id] || 0) + 1;
+      const key = message.timestamp ? `${id}-${seen[id]}` : `message-${start + index}`;
+      if (message.from) return h(FoldedMessage, { key, message, ...feed.sender(message) });
+      if (feed && speaker === 'user' && message.text.length > FOLD_USER_CHARS) return h(FoldedMessage, { key, message, label: 'You' });
+      return h('section', { class: 'transcript-turn', key },
+        h('div', { class: `transcript-speaker transcript-${speaker}-label` }, ...(feed
+          ? [speaker === 'user' ? 'You' : feed.name, message.timestamp ? h('span', { class: 'fleet-meta' }, age(message.timestamp)) : null]
+          : [speaker === 'user' ? 'User' : 'AI'])),
         ...markdownChunks(message.text).map((chunk, part) =>
           h(MarkdownMath, { content: chunk, className: `transcript-${speaker}`, key: part })),
       );
