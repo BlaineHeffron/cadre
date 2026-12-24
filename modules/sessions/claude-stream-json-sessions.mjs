@@ -21,6 +21,7 @@ import { buildMcpCapabilityCatalog } from '../integrations/mcp-server-catalog.mj
 import { readHookEventsSince } from '../agent/hook-events.mjs';
 import { composeLaunchUserPrompt } from '../integrations/launch-skills.mjs';
 import { buildPromptLaunchArgs, cleanupPromptProfileLaunch, promptProfilePath, preparePromptProfileLaunch } from '../integrations/prompt-profile-launch.mjs';
+import { promptProfileDefaultModels } from '../integrations/prompt-profile-catalog.mjs';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
 import { permissionAuthorityForRequest } from '../platform/auth.mjs';
 import { buildAgentBusMcpUrl, seedClaudeWorkspaceTrust } from '../platform/mcp-seed.mjs';
@@ -310,7 +311,7 @@ export async function claudeStreamJsonSessionsPlugin(app, {
       const requestedId = req.body?.sessionId || randomBytes(8).toString('hex');
       if (typeof requestedId !== 'string' || !/^[a-f0-9]{8,32}$/.test(requestedId) || service.get(requestedId)) throw Object.assign(new Error('Invalid or duplicate sessionId'), { statusCode: 400 });
       id = requestedId;
-      const model = await (claude ? assertValidClaudeModel : assertValidCodexModel)(text(req.body?.model));
+      const model = await (claude ? assertValidClaudeModel : assertValidCodexModel)(text(req.body?.model) || promptProfileDefaultModels(req.body?.promptProfile)?.[kind]);
       const resolvedMcp = resolveMcpCapabilities({
         request: {
           ...(req.body?.mcpProfile !== undefined ? { mcpProfile: req.body.mcpProfile } : {}),

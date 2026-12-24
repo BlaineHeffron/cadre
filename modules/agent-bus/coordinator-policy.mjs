@@ -352,6 +352,7 @@ export async function buildDelegatedScheduledAgentInput(input = {}, context = {}
     start_immediately: startImmediatelyAlias,
     mcpProfile: selectedProfileField,
     mcpServers: selectedServers,
+    promptProfile,
   } = source;
   const profile = text(controlProfile ?? controlProfileAlias);
   const workDir = text(workDirField ?? workDirAlias);
@@ -369,6 +370,7 @@ export async function buildDelegatedScheduledAgentInput(input = {}, context = {}
       maxIterations: maxIterations ?? maxIterationsAlias,
       parentThreadId: parentThreadId ?? parentThreadIdAlias,
       startImmediately: startImmediately ?? startImmediatelyAlias,
+      promptProfile,
       mcpProfile: selectedProfileField,
       mcpServers: selectedServers,
       metadata: {
@@ -410,6 +412,7 @@ export async function buildDelegatedScheduledAgentInput(input = {}, context = {}
       maxIterations: maxIterations ?? maxIterationsAlias,
       parentThreadId: parentThreadId ?? parentThreadIdAlias,
       startImmediately: startImmediately ?? startImmediatelyAlias,
+      promptProfile,
       metadata: { loopRegistration: registrationMetadata },
     });
   }
@@ -438,6 +441,7 @@ export async function buildDelegatedScheduledAgentInput(input = {}, context = {}
     maxIterations: maxIterations ?? maxIterationsAlias,
     parentThreadId: parentThreadId ?? parentThreadIdAlias,
     startImmediately: startImmediately ?? startImmediatelyAlias,
+    promptProfile,
     metadata: {
       [COORDINATOR_POLICY_METADATA_KEY]: {
         policyId: resolved.policyId,
@@ -462,6 +466,7 @@ function delegatedScheduleFields({
   startImmediately,
   mcpProfile = 'dueno',
   mcpServers = { add: ['dueno'], remove: [] },
+  promptProfile,
   metadata,
 }) {
   return {
@@ -475,6 +480,7 @@ function delegatedScheduleFields({
     ...(startImmediately !== undefined ? { startImmediately } : {}),
     mcpProfile,
     mcpServers,
+    ...(promptProfile !== undefined ? { promptProfile } : {}),
     metadata,
   };
 }

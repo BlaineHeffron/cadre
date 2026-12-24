@@ -207,6 +207,7 @@ export const config = {
     // DM_PROMPT_PROFILES_FILE loads a JSON object of profiles from disk (for
     // multi-line bodies systemd EnvironmentFile/dotenv can't hold); entries
     // from DM_PROMPT_PROFILES_JSON are merged on top and win on id conflicts.
+    // A profile's defaultModels, such as { "claude": "<model id>" }, applies when a launch names no model.
     profiles: { ...envJsonFileObject('DM_PROMPT_PROFILES_FILE', {}), ...envJsonObject('DM_PROMPT_PROFILES_JSON', {}) },
   },
 

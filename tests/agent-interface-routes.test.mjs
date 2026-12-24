@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
+import { defaultModelForProvider } from '../modules/sessions/models.mjs';
 
 const TEST_TOKEN = 'agent-interface-route-token';
 const authHeaders = () => ({ authorization: `Bearer ${TEST_TOKEN}` });
@@ -46,6 +47,10 @@ async function buildApp({ idempotencyStore = makeMemoryIdempotencyStore(), sessi
     spawnCount += 1;
     createBodies.push(req.body);
     return { id: `codex_route_${spawnCount}`, sessionName: `codex-route-${spawnCount}` };
+  });
+  app.post('/api/claude/sessions', async (req) => {
+    createBodies.push(req.body);
+    return { id: 'claude_route', sessionName: 'claude-route' };
   });
   app.post('/api/pi/sessions', async (_req, reply) => reply.code(503).send({
     error: 'Pi CLI binary not found',
@@ -184,6 +189,22 @@ describe('agent interface routes', () => {
     assert.equal(harness.spawnCount, 1);
     assert.equal(second.json().session.id, first.json().session.id);
     assert.equal(second.json().session.threadId, '');
+    await harness.app.close();
+  });
+
+  it('launches a prompt profile on its default model unless the request names one', async () => {
+    const harness = await buildApp();
+    for (const [payload, model] of [
+      [{ provider: 'claude', promptProfile: 'coordinator' }, 'claude-sonnet-5-6'],
+      [{ provider: 'claude', promptProfile: 'coordinator', model: 'claude-opus-5-5' }, 'claude-opus-5-5'],
+      [{ provider: 'codex', promptProfile: 'coordinator' }, defaultModelForProvider('codex')],
+      [{ provider: 'claude', promptProfile: 'research' }, defaultModelForProvider('claude')],
+      [{ provider: 'claude' }, defaultModelForProvider('claude')],
+    ]) {
+      const res = await harness.app.inject({ method: 'POST', url: '/api/agents/sessions', headers: authHeaders(), payload: { workDir: '/tmp/bos', ...payload } });
+      assert.equal(res.statusCode, 200, res.body);
+      assert.equal(harness.createBodies.at(-1).model, model, JSON.stringify(payload));
+    }
     await harness.app.close();
   });
 

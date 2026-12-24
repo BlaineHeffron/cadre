@@ -71,6 +71,7 @@ import {
   promptProfilePath,
   sanitizedPromptSnapshot,
 } from '../integrations/prompt-profile-launch.mjs';
+import { promptProfileDefaultModels } from '../integrations/prompt-profile-catalog.mjs';
 import {
   composeLaunchSourcePrompt,
   expandSkillTokens,
@@ -1157,7 +1158,7 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
   assertNoCallerMcpOverrides(args);
   assertNoCallerPromptOverrides(args);
   let sessionBinary = config.strictBinary ? await findCompatibleBinary() : '';
-  const validatedModel = await config.assertModel(model, {
+  const validatedModel = await config.assertModel(model || promptProfileDefaultModels(promptProfile)?.[config.id === 'pi' ? sessionRuntime.provider : config.id], {
     provider: sessionRuntime.provider,
     piBin: sessionBinary,
   });

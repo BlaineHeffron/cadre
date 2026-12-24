@@ -33,9 +33,11 @@ export function sessionKindForProvider(provider = '', modelCatalog = null) {
 }
 
 // Models, defaults and efforts all come from the server's model catalog; '' until it has loaded.
-export function defaultModelForProvider(provider = '', modelCatalog = null) {
+// A prompt profile's own default comes before the provider's.
+export function defaultModelForProvider(provider = '', modelCatalog = null, promptProfile = '') {
   const normalized = normalizeProvider(provider);
-  return (modelCatalog?.providers || []).find((entry) => normalizeProvider(entry?.id) === normalized)?.defaultModel || '';
+  return modelCatalog?.promptProfiles?.find((entry) => entry.id === promptProfile)?.defaultModels?.[normalized]
+    || (modelCatalog?.providers || []).find((entry) => normalizeProvider(entry?.id) === normalized)?.defaultModel || '';
 }
 
 const catalogModel = (provider, model, modelCatalog) => (modelCatalog?.models?.[normalizeProvider(provider)] || []).find((entry) => entry.id === model);
@@ -50,8 +52,8 @@ export function defaultThinkingLevelFor(provider = '', model = '', modelCatalog 
   return catalogModel(provider, model, modelCatalog)?.defaultEffort || DEFAULT_THINKING_LEVEL;
 }
 
-export function withDefaultModelChoice(provider = '', choices = [], modelCatalog = null) {
-  const defaultModel = defaultModelForProvider(provider, modelCatalog);
+export function withDefaultModelChoice(provider = '', choices = [], modelCatalog = null, promptProfile = '') {
+  const defaultModel = defaultModelForProvider(provider, modelCatalog, promptProfile);
   const normalizedChoices = Array.isArray(choices) ? choices : [];
   if (!defaultModel) return normalizedChoices;
   if (normalizedChoices.some((entry) => (entry?.id || entry) === defaultModel)) {
@@ -63,9 +65,10 @@ export function withDefaultModelChoice(provider = '', choices = [], modelCatalog
 export async function loadModelCatalog(modelCatalogState, modelCatalogLoading) {
   modelCatalogLoading.value = true;
   try {
-    const [data, providerData] = await Promise.all([
+    const [data, providerData, profileData] = await Promise.all([
       api.get('/agent-bus/model-catalog'),
       api.get('/agents/providers'),
+      api.get('/agents/prompt-profiles'),
     ]);
     const enabled = new Set((providerData?.providers || [])
       .filter((entry) => entry?.enabled !== false)
@@ -74,6 +77,7 @@ export async function loadModelCatalog(modelCatalogState, modelCatalogLoading) {
     modelCatalogState.value = {
       ...(data || {}),
       providers,
+      promptProfiles: profileData?.profiles || [],
       models: Object.fromEntries(providers.map((entry) => [entry.id, data?.models?.[entry.id] || []])),
     };
   } catch (e) {
@@ -85,17 +89,17 @@ export async function loadModelCatalog(modelCatalogState, modelCatalogLoading) {
 
 // `value` is { provider, model, thinkingLevel }; onChange gets the whole next value. `afterProvider`
 // renders between the provider and model fields (the new-session form's Run on).
-export function ProviderModelFields({ catalog, value, onChange, afterProvider = null }) {
+export function ProviderModelFields({ catalog, value, onChange, promptProfile = '', afterProvider = null }) {
   const provider = normalizeProvider(value.provider);
   const providerChoices = catalog?.providers?.length
     ? catalog.providers.map((entry) => ({ id: normalizeProvider(entry.id), label: entry.label || providerLabel(entry.id) }))
     : [{ id: 'codex', label: 'Codex' }, { id: 'claude', label: 'Claude' }];
-  const modelChoices = withDefaultModelChoice(provider, catalog?.models?.[provider] || [], catalog);
+  const modelChoices = withDefaultModelChoice(provider, catalog?.models?.[provider] || [], catalog, promptProfile);
   const setModel = (model, next = provider) => onChange({ provider: next, model, thinkingLevel: defaultThinkingLevelFor(next, model, catalog) });
   // A form opened before the catalog loaded has no default model or thinking level yet; fill them before it paints.
   useLayoutEffect(() => {
     if (!catalog?.providers?.length || (value.model && value.thinkingLevel)) return;
-    const model = value.model || defaultModelForProvider(provider, catalog);
+    const model = value.model || defaultModelForProvider(provider, catalog, promptProfile);
     onChange({ provider, model, thinkingLevel: value.thinkingLevel || defaultThinkingLevelFor(provider, model, catalog) });
   }, [catalog]);
   return html`
@@ -104,7 +108,7 @@ export function ProviderModelFields({ catalog, value, onChange, afterProvider = 
       <select
         class="input"
         value=${provider}
-        onInput=${(e) => { const next = normalizeProvider(e.target.value); setModel(defaultModelForProvider(next, catalog), next); }}>
+        onInput=${(e) => { const next = normalizeProvider(e.target.value); setModel(defaultModelForProvider(next, catalog, promptProfile), next); }}>
         ${providerChoices.map((option) => html`<option value=${option.id}>${option.label}</option>`)}
       </select>
     </label>

@@ -1085,8 +1085,10 @@ describe('scheduled agents routes', () => {
     const outside = await mkdtemp(join(tmpdir(), 'dueno-child-loop-outside-'));
     await mkdir(workDir);
     const store = memoryStore({ now: () => 1000 });
+    const launches = [];
     const app = await buildScheduledRoutesApp({
       store,
+      sessionLauncher: async (input) => { launches.push(input); return { id: 'sess_child' }; },
       authContext: {
         authenticated: true,
         legacyUntrusted: false,
@@ -1102,6 +1104,7 @@ describe('scheduled agents routes', () => {
           prompt: 'bounded child loop',
           mcpProfile: 'dueno',
           mcpServers: { add: ['seodata', 'fetch'], remove: [] },
+          promptProfile: 'coordinator',
         },
       });
       assert.equal(created.statusCode, 200, created.body);
@@ -1112,6 +1115,8 @@ describe('scheduled agents routes', () => {
         add: ['seodata', 'fetch'],
         remove: [],
       });
+      await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' });
+      assert.deepEqual(launches.map((launch) => [launch.promptProfile, launch.model]), [['coordinator', null]]);
 
       const other = await app.inject({
         method: 'POST',
@@ -1155,6 +1160,7 @@ describe('scheduled agents routes', () => {
         payload: {
           workDir,
           prompt: 'coordinate',
+          promptProfile: 'coordinator',
           intervalSeconds: 30,
           controlProfile: 'coordinator-v1',
           coordinator: {
@@ -1186,6 +1192,7 @@ describe('scheduled agents routes', () => {
       const step = await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' });
       assert.equal(step.statusCode, 200);
       assert.equal(launches.length, 1);
+      assert.equal(launches[0].promptProfile, 'coordinator');
       assert.deepEqual(
         launches[0].trustedCoordinatorMetadata[COORDINATOR_POLICY_METADATA_KEY],
         task.metadata[COORDINATOR_POLICY_METADATA_KEY],

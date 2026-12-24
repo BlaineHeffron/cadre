@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { getPublicPromptProfileCatalog } from '../modules/integrations/prompt-profile-catalog.mjs';
 import { findAgyBinarySync, listAgyModels, parseAgyModels } from '../modules/sessions/agy-models.mjs';
 import { buildAgentProviderCatalog, inferAgentProviderFromModel } from '../modules/agent/provider-interface.mjs';
 import { buildAgentModelCatalog } from '../modules/agent-bus/routes.mjs';
@@ -82,6 +83,7 @@ describe('agy provider', () => {
       const responses = {
         '/api/agent-bus/model-catalog': modelCatalog,
         '/api/agents/providers': { providers: buildAgentProviderCatalog({}, { agyAvailable }) },
+        '/api/agents/prompt-profiles': getPublicPromptProfileCatalog(),
       };
       globalThis.fetch = async (url) => new Response(JSON.stringify(responses[url]), { headers: { 'content-type': 'application/json' } });
       const state = { value: null };

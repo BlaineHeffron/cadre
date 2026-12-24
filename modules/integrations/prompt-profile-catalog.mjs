@@ -8,6 +8,7 @@
 
 import { config } from '../../config.mjs';
 import { hashJson } from '../ops/state-utils.mjs';
+import { isCatalogModel } from '../sessions/models.mjs';
 
 export const PROMPT_PROFILE_CATALOG_VERSION = 1;
 
@@ -106,12 +107,17 @@ Give steps in order, one action in each sentence.
 If you cannot obey a rule without losing a required technical name, keep the technical name and obey the other rules.`;
 
 function profile(input) {
+  const defaultModels = input.defaultModels || {};
+  for (const [provider, model] of Object.entries(defaultModels)) {
+    if (!isCatalogModel(provider, model)) throw new TypeError(`Prompt profile ${input.id}: unknown ${provider} model "${model}" in defaultModels`);
+  }
   return Object.freeze({
     id: input.id,
     label: input.label,
     description: input.description || '',
     placement: input.placement === 'replace' ? 'replace' : 'append',
     startupTask: input.startupTask || '',
+    defaultModels,
     template: input.template || '',
   });
 }
@@ -144,6 +150,7 @@ const BUILTIN_PROFILES = Object.freeze({
     label: 'Coordinator',
     description: 'Run child sessions and send operator decisions to the Command Queue.',
     placement: 'append',
+    defaultModels: { claude: 'claude-sonnet-5-6' },
     template: COORDINATOR_TEMPLATE,
   }),
   research: profile({
@@ -193,6 +200,7 @@ function normalizeCustomProfile(id, value) {
     description: text(source.description),
     placement: source.placement || 'append',
     startupTask: text(source.startupTask),
+    defaultModels: source.defaultModels,
     template: typeof source.template === 'string' ? source.template : text(source.body),
   });
 }
@@ -219,6 +227,7 @@ export function buildPromptProfileCatalog({ sourceConfig = config } = {}) {
       label: entry.label,
       description: entry.description,
       placement: entry.placement,
+      defaultModels: entry.defaultModels,
       hasBody: Boolean(text(entry.template)),
     }))),
     _private: Object.freeze(profilesById),
@@ -270,6 +279,11 @@ export function resolvePromptProfile({
     catalogVersion: catalog.catalogVersion,
     catalogDigest: catalog.catalogDigest,
   });
+}
+
+/** The default models a profile names, by provider. An unknown profile names none, and the launch rejects it. */
+export function promptProfileDefaultModels(promptProfile) {
+  return promptProfile ? buildPromptProfileCatalog()._private[text(promptProfile)]?.defaultModels : undefined;
 }
 
 export function promptProfileStartupTask(resolved) {

@@ -13,6 +13,7 @@ import {
 } from '../agent/provider-preferences.mjs';
 import { legacyRootStatePath, runtimeStatePath } from '../ops/runtime-state.mjs';
 import {
+  promptProfileDefaultModels,
   promptProfileStartupTask,
   resolvePromptProfile,
 } from './prompt-profile-catalog.mjs';
@@ -83,7 +84,7 @@ export function getDefaultCommandCenterTarget(preferences = getAgentProviderPref
   };
 }
 
-export function resolveCommandCenterTarget({ model, provider } = {}, preferences = getAgentProviderPreferencesSync()) {
+export function resolveCommandCenterTarget({ model, provider, promptProfile } = {}, preferences = getAgentProviderPreferencesSync()) {
   const requestedModel = String(model || '').trim();
   const inferredProvider = inferAgentProviderFromModel(requestedModel);
   const requestedProvider = normalizeCommandCenterProvider(provider) || normalizeCommandCenterProvider(inferredProvider);
@@ -96,7 +97,7 @@ export function resolveCommandCenterTarget({ model, provider } = {}, preferences
 
   return {
     provider: resolvedProvider,
-    model: modelMatchesProvider ? requestedModel : defaultModelForProvider(resolvedProvider),
+    model: modelMatchesProvider ? requestedModel : promptProfileDefaultModels(promptProfile)?.[resolvedProvider] || defaultModelForProvider(resolvedProvider),
     backendType: resolvedProvider === 'codex' ? 'codex' : 'claude',
     runtime: resolvedProvider === 'codex' ? 'codex' : 'claude',
     thinkingLevel: resolvedProvider === 'codex' ? DEFAULT_COMMAND_CENTER_THINKING_LEVEL : '',
@@ -642,7 +643,8 @@ async function launchManagedCommandCenterSession({
   if (existing) {
     return { alreadyRunning: true, ...existing };
   }
-  const resolvedTarget = resolveCommandCenterTarget({ model, provider }, getPreferences());
+  const promptProfile = promptProfileIdForMode(mode);
+  const resolvedTarget = resolveCommandCenterTarget({ model, provider, promptProfile }, getPreferences());
   const result = await createSession(resolvedTarget.backendType, {
     workDir: resolvedTarget.backendType === 'codex' ? DATA_DIR : resolve('.'),
     model: resolvedTarget.model,
@@ -650,7 +652,7 @@ async function launchManagedCommandCenterSession({
     thinkingLevel: resolvedTarget.thinkingLevel,
     source: supervisor ? 'fleet-supervisor-ai' : 'command-center-ai',
     displayName: supervisor ? 'Fleet Supervisor AI' : 'Command Center AI',
-    promptProfile: supervisor ? 'fleet-supervisor' : 'command-center',
+    promptProfile,
     mcpProfile: 'dueno',
     ...(supervisor ? { mcpCredentialProfile: FLEET_SUPERVISOR_MCP_CREDENTIAL_PROFILE } : {}),
   });

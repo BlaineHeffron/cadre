@@ -603,6 +603,7 @@ describe('Claude stream-json sessions', () => {
       assert.equal(listed.find((session) => session.id === res.json().id).promptProfile, payload.promptProfile || '');
     }
     assert.deepEqual(clients.map((client) => client.startSpec.permissionMode), ['danger-full-access', 'workspace-write', 'workspace-write']);
+    assert.deepEqual(clients.map((client) => client.startSpec.model), ['claude-sonnet-5-6', 'claude-sonnet-5-6', '']);
   });
 
   it('forwards paper-search keys to app-server Codex by name, never on its argv', async () => {

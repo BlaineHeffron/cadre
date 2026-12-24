@@ -337,6 +337,7 @@ async function launchScheduledAgentSession({
   trustedCoordinatorMetadata,
   mcpProfile,
   mcpServers,
+  promptProfile,
 } = {}) {
   if (type === 'inject') {
     await internalRequest(`/api/${encodeURIComponent(targetSession.kind)}/sessions/${encodeURIComponent(targetSession.sessionId)}/input`, {
@@ -360,6 +361,7 @@ async function launchScheduledAgentSession({
     ...(parentThreadId ? { parentThreadId } : {}),
     mcpProfile,
     mcpServers,
+    promptProfile,
   }, authContext ? { authContext } : null);
 }
 
