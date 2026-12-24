@@ -476,7 +476,12 @@ export class TelegramSender {
       if (inlineKeyboard && index === pages.length - 1) {
         payload.reply_markup = { inline_keyboard: inlineKeyboard };
       }
-      const result = await this.telegramPost('sendMessage', payload);
+      // Links are only formatting: if Telegram rejects the request, send the page as plain text.
+      const result = await this.telegramPost('sendMessage', payload).catch((error) => {
+        if (error.status !== 400 || !payload.entities) throw error;
+        delete payload.entities;
+        return this.telegramPost('sendMessage', payload);
+      });
       const messageId = Number(result.message_id);
       if (Number.isFinite(messageId)) messageIds.push(messageId);
       await onPage?.(index, messageId);

@@ -660,24 +660,33 @@ export class TelegramRelayLoop {
     }
     // Pages that landed are never resent, even if the range grows before a retry: paging is prefix-stable.
     const pagesKey = transcriptRangeKey({ ...range, nextOffset: 0 });
-    const delivery = await this.sender.deliver({
-      route,
-      header: sessionHeader({
-        session_id: session.id,
-        short: String(session.id).slice(0, 8),
-        tmux_session: session.tmuxSession,
-        backend: session.runtime || '',
-      }),
-      text: body,
-      ping,
-      startPage: previous?.transcript_pages_key === pagesKey ? Number(previous.transcript_pages_sent) || 0 : 0,
-      onPage: (index) => this.sentStore.set(session.id, {
-        ...(this.sentStore.get(session.id) || {}),
-        session_id: session.id,
-        transcript_pages_key: pagesKey,
-        transcript_pages_sent: index + 1,
-      }),
-    });
+    let delivery;
+    try {
+      delivery = await this.sender.deliver({
+        route,
+        header: sessionHeader({
+          session_id: session.id,
+          short: String(session.id).slice(0, 8),
+          tmux_session: session.tmuxSession,
+          backend: session.runtime || '',
+        }),
+        text: body,
+        ping,
+        startPage: previous?.transcript_pages_key === pagesKey ? Number(previous.transcript_pages_sent) || 0 : 0,
+        onPage: (index) => this.sentStore.set(session.id, {
+          ...(this.sentStore.get(session.id) || {}),
+          session_id: session.id,
+          transcript_pages_key: pagesKey,
+          transcript_pages_sent: index + 1,
+        }),
+      });
+    } catch (error) {
+      // A 400 will fail the same way on every tick: log it once and move past this range.
+      if (error.status !== 400) throw error;
+      this.recordError(error, `telegram relay session ${session.id} dropped a message Telegram rejected`);
+      await this.advanceTranscriptOffset(session.id, { path: binding.path, nextOffset });
+      return false;
+    }
     const hash = transcriptHash(session.id, body);
     await this.sentStore.set(session.id, {
       ...(previous || {}),

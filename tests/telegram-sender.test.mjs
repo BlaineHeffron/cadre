@@ -766,6 +766,25 @@ describe('telegram sender links', () => {
     });
   });
 
+  it('resends a page as plain text when Telegram rejects its link entities', async () => {
+    await withTempState(async (stateDir) => {
+      await writeFile(join(stateDir, 'config.env'), 'TELEGRAM_BOT_TOKEN="secret-token"\nTELEGRAM_CHAT_ID=-100123\n');
+      const calls = [];
+      const sender = new TelegramSender({ stateDir, fetchImpl: async (url, options = {}) => {
+        const body = JSON.parse(options.body || '{}');
+        calls.push(body);
+        return body.entities
+          ? response({ ok: false, description: 'Bad Request: entity URL is invalid' }, 400)
+          : response({ ok: true, result: { message_id: 901 } });
+      } });
+      const result = await sender.sendMessagePages('See https://a.example/x', { threadId: 5 });
+      assert.equal(calls.length, 2);
+      assert.ok(calls[0].entities && !calls[1].entities);
+      assert.equal(calls[1].text, 'See https://a.example/x');
+      assert.deepEqual(result.messageIds, [901]);
+    });
+  });
+
   it('never ends a page inside a link, and links each page on its own text', async () => {
     await withTempState(async (stateDir) => {
       await writeFile(join(stateDir, 'config.env'), 'TELEGRAM_BOT_TOKEN="secret-token"\nTELEGRAM_CHAT_ID=-100123\nMAX_MSG_LENGTH=120\n');
