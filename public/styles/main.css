@@ -164,7 +164,8 @@ html, body {
   align-items: center;
   justify-content: space-between;
   padding: 0 16px;
-  height: 48px;
+  min-height: 48px;
+  container-type: inline-size;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border);
   position: sticky;
@@ -176,12 +177,16 @@ html, body {
   font-weight: 700;
   font-size: var(--fs-md);
   color: var(--accent);
+  flex: none;
 }
 
 .nav-links {
   display: flex;
   gap: 4px;
   align-items: center;
+  /* Pages that still do not fit a compact bar go to a second row, never out of sight. */
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .nav-link {
@@ -193,7 +198,7 @@ html, body {
   padding: 8px 12px;
   border-radius: var(--radius);
   font-size: var(--fs-sm);
-  transition: all 0.15s;
+  transition: color 0.15s, background 0.15s;
   position: relative;
 }
 
@@ -228,6 +233,8 @@ html, body {
   top: calc(100% + 8px);
   right: 0;
   min-width: 180px;
+  max-height: calc(100dvh - 104px); /* leaves room for a two-row bar */
+  overflow: auto;
   padding: 6px;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -257,7 +264,7 @@ html, body {
   color: var(--accent);
 }
 
-.nav-more-item-mobile {
+.nav .nav-more-item-mobile {
   display: none;
 }
 
@@ -1483,6 +1490,26 @@ body:has(.tmux-pane-page) {
   width: 74px;
 }
 
+/* A bar narrowed by a phone or by the Agents page's side list: tighter links, and the connection badge is a dot. */
+@container (max-width: 980px) {
+  .nav-link {
+    padding-inline: 5px;
+  }
+
+  .nav-connection-badge {
+    width: 8px;
+    height: 8px;
+    padding: 0;
+    font-size: 0;
+  }
+
+  /* An 8px dot is the bar's only connection cue, so it stays a solid fill, not a tint. */
+  .nav-connection-badge.badge-success {
+    background: var(--success);
+    border-color: var(--success);
+  }
+}
+
 .badge-pulse {
   animation: badgePulse 1.5s ease-in-out infinite;
 }
@@ -2197,7 +2224,7 @@ input[type="checkbox"]:not(.switch) {
   display: grid;
   grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
   /* On a short window the page scrolls rather than squeezing the rail and session below 360px. */
-  grid-template-rows: 48px auto auto minmax(360px, 1fr);
+  grid-template-rows: auto auto auto minmax(360px, 1fr);
   grid-template-areas: 'side nav' 'side detail' 'bulk detail' 'rail detail';
   overflow: auto;
 }
@@ -3887,19 +3914,6 @@ input[type="checkbox"]:not(.switch) {
     flex: none;
   }
 
-  .nav-connection-badge {
-    width: 8px;
-    height: 8px;
-    padding: 0;
-    font-size: 0;
-  }
-
-  /* An 8px dot is the phone's only connection cue, so it stays a solid fill, not a tint. */
-  .nav-connection-badge.badge-success {
-    background: var(--success);
-    border-color: var(--success);
-  }
-
   .nav-link-primary {
     display: none;
   }
@@ -3943,7 +3957,7 @@ input[type="checkbox"]:not(.switch) {
     display: inline-flex;
   }
 
-  .nav-more-item-mobile {
+  .nav .nav-more-item-mobile {
     display: block;
   }
 

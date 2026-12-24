@@ -61,6 +61,35 @@ test('a desktop session fills the window: full-height rail, edge-to-edge pane, r
   assert.ok(column.width - column.left - column.right <= 880, `reading column ${column.width - column.left - column.right}px`);
   assert.equal(await page.evaluate(() => document.scrollingElement.scrollWidth), 1600);
 
+  // Beside the side list the bar turns compact, then wraps: every label and count stays whole and inside it.
+  const wide = ['/agents', '/queue', '/collab', '/coordinators', '/loop-sessions', '/capture/notes'];
+  for (const [width, pages] of [981, 1024, 1280].flatMap((w) => [[w, null], [w, wide]])) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(async (paths) => {
+      const [state, { saveNavShortList }] = await Promise.all([import('/app/state.mjs'), import('/components/nav.mjs')]);
+      state.piSessions.value = Array.from({ length: 123 }, (_, id) => ({ id: String(id) }));
+      state.queueOpenCount.value = 12;
+      state.agentBusAlerts.value = Array.from({ length: 12 }, () => ({}));
+      state.alerts.value = [{ acknowledged: false }];
+      saveNavShortList(paths);
+    }, pages);
+    await page.locator('.nav-more-btn .badge').waitFor();
+    const { height, cut } = await page.locator('.nav').evaluate((bar) => {
+      const outer = bar.getBoundingClientRect();
+      const inside = (el) => {
+        const r = el.getBoundingClientRect();
+        return el.scrollWidth <= el.clientWidth && r.left >= outer.left && r.right <= outer.right && r.top >= outer.top && r.bottom <= outer.bottom;
+      };
+      return { height: outer.height, cut: [...bar.querySelectorAll('.nav-link, .nav-link-badge')].filter((el) => !inside(el)).map((el) => el.textContent.trim()) };
+    });
+    const at = `${pages ? 'widest six' : 'default'} at ${width}px`;
+    assert.deepEqual(cut, [], at);
+    // How much fits on a row depends on the machine's fonts, so the narrow widths may take two.
+    assert.ok(height <= (width < 1280 ? 90 : 48), `${at}: bar is ${height}px tall`);
+    assert.equal((await box('.agents-desktop-detail')).top, (await box('.nav')).bottom, at);
+    if (process.env.NAV_SCREENSHOT) await page.screenshot({ path: process.env.NAV_SCREENSHOT.replace('.png', `-split-${pages ? 'six' : 'default'}-${width}.png`) });
+  }
+
   // A short desktop window scrolls the view instead of squeezing the rail and session below 360px.
   await page.setViewportSize({ width: 981, height: 420 });
   assert.ok((await box('.agents-desktop-rail')).bottom - (await box('.agents-desktop-rail')).top >= 360);

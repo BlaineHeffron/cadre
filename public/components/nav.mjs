@@ -20,15 +20,15 @@ import {
   visibleSessionPromptNotificationCount,
 } from '../app/notification-prefs.mjs';
 
-const PRIMARY_NAV = [
-  { label: 'Alerts', path: '/' },
-  { label: 'Agents', path: '/agents', mobileDefault: true },
-  { label: 'Queue', path: '/queue', mobileDefault: true },
-  { label: 'Rooms', path: '/collab' },
-  { label: 'Capture', path: '/capture', mobileDefault: true },
-];
-
-const MORE_GROUPS = [
+// Every page, grouped as in the More menu. navShortList names the ones shown in the bar instead.
+const NAV_GROUPS = [
+  { label: 'Main', items: [
+    { label: 'Alerts', path: '/' },
+    { label: 'Queue', path: '/queue', mobileDefault: true },
+    { label: 'Rooms', path: '/collab' },
+    { label: 'Agents', path: '/agents', mobileDefault: true },
+    { label: 'Capture', path: '/capture', mobileDefault: true },
+  ] },
   { label: 'Automation', items: [
     { label: 'Coordinators', path: '/coordinators' },
     { label: 'Schedules', path: '/scheduled-agents' },
@@ -47,7 +47,30 @@ const MORE_GROUPS = [
   ] },
   { label: 'Security', items: [{ label: 'Threats', path: '/threats' }] },
 ];
-const MORE_NAV = MORE_GROUPS.flatMap((group) => group.items);
+export const NAV_ITEMS = NAV_GROUPS.flatMap((group) => group.items);
+
+const SHORT_LIST_KEY = 'cadre_nav_short_list';
+// As many as fit on one row with their badges at 1280px.
+export const MAX_SHORT_LIST = 6;
+const DEFAULT_SHORT_LIST = ['/agents', '/queue', '/collab', '/coordinators', '/capture'];
+
+function readShortList() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SHORT_LIST_KEY));
+    if (Array.isArray(saved)) return saved;
+  } catch { /* storage may be blocked or corrupt */ }
+  return DEFAULT_SHORT_LIST;
+}
+
+// Paths in bar order, saved in this browser.
+export const navShortList = signal(readShortList());
+
+// Call without paths to go back to the default.
+export function saveNavShortList(paths) {
+  navShortList.value = paths || DEFAULT_SHORT_LIST;
+  if (paths) localStorage.setItem(SHORT_LIST_KEY, JSON.stringify(paths));
+  else localStorage.removeItem(SHORT_LIST_KEY);
+}
 
 function isPathActive(path, pathname) {
   if (!path || !pathname) return false;
@@ -55,6 +78,9 @@ function isPathActive(path, pathname) {
   if (path === '/') return pathname === '/';
   return pathname === path || pathname.startsWith(`${path}/`);
 }
+
+// Both pages show the unread alert count. Neither is mobileDefault, so on phones they are always under More.
+const isAlertItem = ({ path }) => path === '/' || path === '/threats';
 
 function navBadge(path) {
   if (path === '/agents') {
@@ -73,7 +99,7 @@ function navBadge(path) {
     if (openAgentThreadCount.value > 0) return html`<span class="badge badge-info nav-link-badge">${openAgentThreadCount.value}</span>`;
     return null;
   }
-  if (path === '/threats' && unreadAlerts.value > 0) {
+  if (isAlertItem({ path }) && unreadAlerts.value > 0) {
     return html`<span class="badge badge-critical nav-link-badge">${unreadAlerts.value}</span>`;
   }
   return null;
@@ -83,6 +109,8 @@ export function Nav() {
   const showPromptBell = useMemo(() => signal(false), []);
   const showMoreMenu = useMemo(() => signal(false), []);
   const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+  const shortList = navShortList.value.map((path) => NAV_ITEMS.find((item) => item.path === path)).filter(Boolean);
+  const moreItems = NAV_ITEMS.filter((item) => !shortList.includes(item));
   const promptPopoverId = 'prompt-ready-popover';
   const morePopoverId = 'nav-more-popover';
   const connectionLabel = wsConnected.value ? 'Connected' : (isAuthenticated.value ? 'Polling' : 'Offline');
@@ -132,7 +160,7 @@ export function Nav() {
         </span>
       </div>
       <div class="nav-links">
-        ${PRIMARY_NAV.map((item) => html`
+        ${shortList.map((item) => html`
           <a
             href=${item.path}
             class="nav-link nav-link-primary ${item.mobileDefault ? 'nav-link-mobile-default' : ''} ${isPathActive(item.path, pathname) ? 'active' : ''}"
@@ -145,7 +173,7 @@ export function Nav() {
         `)}
         <div class="nav-more-wrap">
           <button
-            class="nav-link nav-more-btn ${MORE_NAV.some((item) => isPathActive(item.path, pathname)) ? 'active' : ''}"
+            class="nav-link nav-more-btn ${moreItems.some((item) => isPathActive(item.path, pathname)) ? 'active' : ''}"
             type="button"
             onclick=${() => {
               showMoreMenu.value = !showMoreMenu.value;
@@ -157,7 +185,7 @@ export function Nav() {
           >
             More
             ${unreadAlerts.value > 0 ? html`
-              <span class="badge badge-critical nav-link-badge">${unreadAlerts.value}</span>
+              <span class="badge badge-critical nav-link-badge ${moreItems.some(isAlertItem) ? '' : 'nav-more-item-mobile'}">${unreadAlerts.value}</span>
             ` : null}
           </button>
           ${showMoreMenu.value ? html`
@@ -199,26 +227,20 @@ export function Nav() {
                   </div>
                 ` : null}
               </div>
-              ${PRIMARY_NAV.filter((item) => !item.mobileDefault).map((item) => html`
-                <button
-                  class="nav-more-item nav-more-item-mobile ${isPathActive(item.path, pathname) ? 'active' : ''}"
-                  type="button"
-                  onclick=${() => navigateTo(item.path)}
-                  role="menuitem"
-                >
-                  ${item.label}
-                  ${navBadge(item.path)}
-                </button>
-              `)}
-              ${MORE_GROUPS.map((group) => html`
-                <div class="nav-more-group" role="presentation">${group.label}</div>
-                ${group.items.map((item) => html`
-                  <button class="nav-more-item ${isPathActive(item.path, pathname) ? 'active' : ''}" type="button" onclick=${() => navigateTo(item.path)} role="menuitem">
-                    ${item.label}
-                    ${navBadge(item.path)}
-                  </button>
-                `)}
-              `)}
+              ${NAV_GROUPS.map((group) => {
+                // Phones show only mobileDefault pages in the bar, so the rest of the short list is listed here for them.
+                const mobileOnly = (item) => (shortList.includes(item) ? 'nav-more-item-mobile' : '');
+                const items = group.items.filter((item) => !item.mobileDefault || !mobileOnly(item));
+                return items.length ? html`
+                  <div class="nav-more-group ${items.every(mobileOnly) ? 'nav-more-item-mobile' : ''}" role="presentation">${group.label}</div>
+                  ${items.map((item) => html`
+                    <button class="nav-more-item ${mobileOnly(item)} ${isPathActive(item.path, pathname) ? 'active' : ''}" type="button" onclick=${() => navigateTo(item.path)} role="menuitem">
+                      ${item.label}
+                      ${navBadge(item.path)}
+                    </button>
+                  `)}
+                ` : null;
+              })}
             </div>
           ` : null}
         </div>
