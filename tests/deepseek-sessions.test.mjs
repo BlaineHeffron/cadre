@@ -234,6 +234,8 @@ describe('DeepSeek Harness ACP sessions', () => {
     assert.match(detail.json().content, /> Run the tests/);
     assert.match(detail.json().content, /Finished/);
     assert.deepEqual(harness.clients[0].prompts, ['Run the tests']);
+    const transcript = (await harness.app.inject({ method: 'GET', url: `/api/deepseek/sessions/${created.json().id}/transcript` })).json();
+    assert.deepEqual(transcript.messages.map(({ role, text }) => [role, text]), [['user', 'Run the tests'], ['assistant', 'Finished']]);
     const token = harness.clients[0].startSpec.env.DUENO_AGENT_BUS_TOKEN;
     assert.match(token, /^dueno_mcp_v1\./);
     assert.equal(JSON.stringify(harness.clients[0].startSpec.args || []).includes(token), false);

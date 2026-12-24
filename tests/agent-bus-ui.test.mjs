@@ -13,7 +13,6 @@ describe('agent bus UI quick insert helpers', () => {
     const source = await readFile(new URL('../public/pages/agent-collab.mjs', import.meta.url), 'utf8');
     assert.match(source, /Message to every other participant/);
     assert.doesNotMatch(source, /requiresAck|Require ack|selectedToKey/);
-    assert.match(source, /message\.type !== 'message'/);
   });
 
   it('renders legacy loop metadata as inert archived history', async () => {

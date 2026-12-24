@@ -110,7 +110,10 @@ function renderConversation(messages = []) {
 export function extractClaudeConversationMessages(content = '') {
   const messages = [];
   for (const record of parseJsonLines(content)) {
-    const message = record?.message && typeof record.message === 'object' ? record.message : record;
+    // Claude Code replays earlier messages in api-request-blob lines, and logs a message that reached a busy turn only as an attachment.
+    if (record.type === 'api-request-blob') continue;
+    const queued = record.attachment?.type === 'queued_command' && { role: 'user', content: record.attachment.prompt };
+    const message = queued || (record?.message && typeof record.message === 'object' ? record.message : record);
     const role = message?.role || record?.role;
     if (role !== 'user' && role !== 'assistant') continue;
     const body = message?.content ?? record?.content;

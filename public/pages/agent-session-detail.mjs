@@ -18,7 +18,7 @@ import {
 } from '../app/agent-bus-ui.mjs';
 import { expandQuickTokens, quickTokenLabel } from '../app/skill-tokens.mjs';
 import { connectWs, subscribe } from '../app/ws-client.mjs';
-import { shouldReduceNetworkActivity } from '../app/network-profile.mjs';
+import { getAdaptivePollMs, shouldReduceNetworkActivity } from '../app/network-profile.mjs';
 import { FULL_LINES, INITIAL_LINES, initialState, reduce } from '../lib/agent-session-detail-state.mjs';
 import { addToast, agentThreads, wsOpens, markSessionSeenForKind, markSessionAttentionSeen, markSessionTurnSeen, removeSessionForKind } from '../app/state.mjs';
 import { isEditableTarget, mapKeyboardEventToTmux } from '../app/terminal-input.mjs';
@@ -27,6 +27,7 @@ import { foldAnsweredMenu, splitCliFooter, permissionMode } from '../lib/ansi-to
 import { AgentControlBar } from '../components/agent-control-bar.mjs';
 import { TerminalKeys } from '../components/terminal-keys.mjs';
 import { RenderedTranscript } from '../components/rendered-transcript.mjs';
+import { useFollowScroll } from '../components/room-view.mjs';
 import { MachineChip } from '../components/machines.mjs';
 import { closeMenuOnChoice } from '../components/session-card.mjs';
 import { ProviderModelFields, defaultThinkingLevelFor, loadModelCatalog } from '../components/provider-model-picker.mjs';
@@ -38,6 +39,17 @@ function isActiveThread(thread) {
 }
 
 const TRANSCRIPT_PAGE_MESSAGES = 100;
+
+const draftKey = (kind, id) => `cadre_draft:${kind}:${id}`;
+function loadDraft(key) {
+  try { return localStorage.getItem(key) || ''; } catch { return ''; }
+}
+function saveDraft(key, text) {
+  try {
+    if (text) localStorage.setItem(key, text);
+    else localStorage.removeItem(key);
+  } catch { /* Device storage may be unavailable. */ }
+}
 
 async function loadImageDataUrl(file) {
   const original = await new Promise((resolve, reject) => {
@@ -70,13 +82,21 @@ async function loadImageDataUrl(file) {
 }
 
 // An embedded panel steps through its host's list (siblings, onNavigate) instead of fetching its own.
-export function AgentSessionDetailPage({ id, provider = 'claude', embedded = false, siblings = null, onNavigate = navigateToAgentSession }) {
+// With `feed` (see RenderedTranscript) the panel is only the live rendered conversation, `children` and the
+// composer, whose unsent draft is kept per session. The host keys it by session.
+export function AgentSessionDetailPage({ id, provider = 'claude', embedded = false, siblings = null, onNavigate = navigateToAgentSession, feed = null, children }) {
   const descriptor = providerDescriptor(provider);
   const providerKind = descriptor.kind;
   const providerApiBase = descriptor.apiBase;
   const providerLabel = descriptor.label;
-  const state = useSignal(initialState(providerKind));
-  const dispatch = (action) => { state.value = reduce(state.value, action); };
+  const state = useSignal(null);
+  state.value ||= { ...initialState(providerKind), ...(feed ? { inputText: loadDraft(draftKey(providerKind, id)) } : {}) };
+  const dispatch = (action) => {
+    const draft = state.value.inputText;
+    state.value = reduce(state.value, action);
+    if (feed && state.value.inputText !== draft) saveDraft(draftKey(providerKind, id), state.value.inputText);
+  };
+  const transcriptTimer = useRef(null);
   // Shared components (the composer, loadModelCatalog) read and write signals; these route their writes through reduce.
   const [inputText, modelCatalogSink, modelCatalogLoadingSink] = useMemo(() => [
     { get value() { return state.value.inputText; }, set value(text) { dispatch({ type: 'draft_edited', text }); } },
@@ -99,6 +119,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   useEffect(() => {
     let cancelled = false;
     dispatch({ type: 'session_opened', providerKind });
+    if (feed) showRenderedTranscript();
 
     markSessionSeenForKind(providerKind, id);
     const initialLines = shouldReduceNetworkActivity() ? INITIAL_LINES : FULL_LINES;
@@ -107,6 +128,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       if (cancelled) return;
       if (type === 'content') {
         dispatch({ type: 'content_pushed', data });
+        followTranscript();
         if (data.state && document.visibilityState === 'visible') markSessionTurnSeen(providerKind, { id, state: data.state });
         if (data.attention) markSessionAttentionSeen(providerKind, data);
       }
@@ -124,6 +146,8 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
 
     return () => {
       cancelled = true;
+      clearTimeout(transcriptTimer.current);
+      transcriptTimer.current = null;
       document.removeEventListener('visibilitychange', markViewed);
       unsub();
       stopReopenRefetch();
@@ -155,16 +179,33 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     if (!embedded) loadSiblingSessions();
   }, [id, providerKind, embedded]);
 
-  async function loadRawTranscript(sessionId, activeDescriptor = descriptor) {
+  function showRenderedTranscript() {
+    dispatch({ type: 'rendered_view_toggled' });
+    if (!state.value.renderedTranscript) return;
     dispatch({ type: 'transcript_requested' });
+    loadRawTranscript(id);
+  }
+
+  async function loadRawTranscript(sessionId, activeDescriptor = descriptor) {
+    const limit = Math.max(TRANSCRIPT_PAGE_MESSAGES, state.value.transcriptRaw.messages?.length || 0);
     try {
-      const data = await api.get(`${activeDescriptor.apiBase}/sessions/${sessionId}/transcript?limit=${TRANSCRIPT_PAGE_MESSAGES}`);
+      const data = await api.get(`${activeDescriptor.apiBase}/sessions/${sessionId}/transcript?limit=${limit}`);
       if (sessionId !== id) return;
       dispatch({ type: 'transcript_loaded', data });
     } catch (error) {
-      if (sessionId !== id) return;
+      // A failed reread keeps the messages already shown.
+      if (sessionId !== id || state.value.transcriptRaw.status === 'ok') return;
       dispatch({ type: 'transcript_failed', error });
     }
+  }
+
+  // The session log grows with the pane: a visible rendered view rereads it, at most once per interval.
+  function followTranscript() {
+    if (!state.value.renderedTranscript || transcriptTimer.current) return;
+    transcriptTimer.current = setTimeout(() => {
+      transcriptTimer.current = null;
+      loadRawTranscript(id);
+    }, getAdaptivePollMs({ activeMs: 1000, reducedMs: 10000, hiddenMs: 30000 }));
   }
 
   async function loadEarlierTranscript(sessionId, activeDescriptor = descriptor) {
@@ -186,6 +227,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       if (!shouldApply()) return;
       const fresh = state.value.contentRevision === requestRevision;
       dispatch({ type: 'content_loaded', data, lines, requestRevision, kind: activeDescriptor.kind });
+      followTranscript();
       if (fresh && data.state && document.visibilityState === 'visible') markSessionTurnSeen(providerKind, { id, state: data.state });
       if (fresh && data.attention) markSessionAttentionSeen(activeDescriptor.kind, data);
     } catch (e) {
@@ -593,6 +635,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     return resolved;
   }
 
+  const follow = useFollowScroll(id, transcriptRaw, sessionState.status);
   const displayName = sessionInfo.displayName || null;
   const threadTitle = linkedThreads.filter((thread) => !thread.metadata?.dm).map((thread) => thread.title).join(', ') || null;
   const fallbackTitle = sessionInfo.sessionName || `${descriptor.kind}-${id}`;
@@ -606,7 +649,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   const startLoop = () => route(`/loop-sessions?kind=${encodeURIComponent(descriptor.kind)}&session_id=${encodeURIComponent(id)}`);
 
   return h('div', { class: `claude-session-page${embedded ? ' agent-session-page-embedded' : ''}` },
-    h('div', { class: 'claude-session-header' },
+    feed ? null : h('div', { class: 'claude-session-header' },
       h('div', { class: 'session-header-primary' },
         !embedded ? h('a', { href: '/agents', class: 'btn btn-icon', 'aria-label': 'Back to agents' }, '\u2190') : null,
         h('button', {
@@ -660,10 +703,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
             h('button', {
               class: 'btn',
               'aria-pressed': String(renderedTranscript),
-              onClick: () => {
-                dispatch({ type: 'rendered_view_toggled' });
-                if (state.value.renderedTranscript) loadRawTranscript(id);
-              },
+              onClick: showRenderedTranscript,
               title: 'Toggle a rendered Markdown and math view built from the model session log. Raw terminal content remains unchanged.',
             }, 'Rendered transcript'),
             !isRustManagedReadOnly && ['claude', 'codex', 'pi', 'agy'].includes(descriptor.kind)
@@ -705,20 +745,21 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         h('button', { class: 'btn btn-primary', type: 'submit', disabled: handingOff }, handingOff ? 'Handing off…' : 'Hand off'),
         modelCatalogLoading ? h('span', { class: 'new-agent-hint' }, 'Loading models...') : null))) : null,
     renderedTranscript
-      ? h('div', { class: 'rendered-transcript-wrap', style: 'flex:1; min-height:0; overflow:auto' },
+      ? h('div', { class: 'rendered-transcript-wrap', style: 'flex:1; min-height:0; overflow:auto', ...follow },
         transcriptRaw.status === 'loading'
           ? h('div', { style: 'padding:12px; color:var(--text-muted); font-size:var(--fs-xs)' }, 'Loading session log...')
           : null,
         transcriptRaw.status === 'error'
           ? h('div', { style: 'padding:8px 12px; color:var(--text-muted); font-size:var(--fs-xs); border-bottom:1px solid rgba(255,255,255,0.08)' },
-            `Session log unavailable (${transcriptRaw.error}). Falling back to terminal capture — the CLI strips LaTeX delimiters, so math may not render.`)
+            `Session log unavailable (${transcriptRaw.error}).${feed ? '' : ' Falling back to terminal capture — the CLI strips LaTeX delimiters, so math may not render.'}`)
           : null,
-        h(RenderedTranscript, {
+        feed && transcriptRaw.status !== 'ok' ? null : h(RenderedTranscript, {
           content: transcriptRaw.status === 'ok'
             ? transcriptRaw.text
             : stripAnsi(content).replace(/\r/g, ''),
           messages: transcriptRaw.status === 'ok' ? transcriptRaw.messages : null,
           start: transcriptRaw.start,
+          feed,
           onLoadEarlier: () => loadEarlierTranscript(id),
         }))
       : h(Terminal, {
@@ -737,6 +778,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         onLoadMore: loadMoreHistory,
         resetKey: id,
       }),
+    children,
     renderedTranscript || answering ? null : h(CliStatus, { lines: footer.status, onRestart: canRestart ? restartSession : null, restarting: restarting }),
     isRustManagedReadOnly
       ? h('div', { class: 'claude-control-bar', style: 'border-top:1px solid rgba(255,255,255,0.08); color:var(--text-muted); font-size:var(--fs-xs)' }, 'Rust-managed session. View only from Cadre.')
@@ -763,7 +805,8 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       imagePreviewUrl: imageDraft.imageDataUrl,
       imageNote: `Attached. This compatibility transport will visibly disclose that it wrote a safe workspace reference for ${descriptor.label}.`,
       inputText,
-      keys: h(TerminalKeys, { onKey: sendTerminalKey, tray: true }),
+      keys: feed ? null : h(TerminalKeys, { onKey: sendTerminalKey, tray: true }),
+      answersOnly: Boolean(feed),
     }) : null,
   );
 }

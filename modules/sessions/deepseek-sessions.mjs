@@ -28,6 +28,7 @@ import {
   removeDeepSeekAttemptCordis,
   writeDeepSeekAttemptCordis,
 } from './deepseek-mcp.mjs';
+import { conversationMessages } from './claude-stream-json-sessions.mjs';
 import { defaultModelForProvider, isCatalogModel } from './models.mjs';
 import { withCadreEnv } from '../platform/cadre-env.mjs';
 
@@ -463,7 +464,7 @@ export async function deepseekSessionsPlugin(app, {
     try {
       const session = requireSession(req.params.id);
       if (req.query?.cursor !== undefined) return { ino: 0, ...(await service.repliesSince(session.id, req.query.cursor)) };
-      return { text: contentFromTranscript(session), entries: session.transcript, source: 'acp_committed_text', transcriptGrade: 'committed_text' };
+      return { text: contentFromTranscript(session), entries: session.transcript, messages: conversationMessages(session), source: 'acp_committed_text', transcriptGrade: 'committed_text' };
     } catch (error) { return errorReply(reply, error); }
   });
   app.get('/api/deepseek/sessions/:id/events', async (req, reply) => {

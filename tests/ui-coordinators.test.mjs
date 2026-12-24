@@ -11,7 +11,7 @@ test('coordinators overview scans on one screen and drills into one coordinator'
   let modelCalls = 0;
   let sends = 0;
   let failDm = false;
-  const { app, items, origin } = await startCoordinatorsFixture({
+  const { app, items, inputs, say, origin } = await startCoordinatorsFixture({
     model: async (prompt) => {
       modelCalls++;
       assert.match(prompt, /Coordinating Payments migration/);
@@ -37,7 +37,13 @@ test('coordinators overview scans on one screen and drills into one coordinator'
   const row = (name) => page.getByRole('link', { name });
   const button = (name) => page.getByRole('button', { name, exact: true });
   const heading = (name) => page.getByRole('heading', { name });
-  const back = page.getByRole('link', { name: '← All coordinators' });
+  const back = page.getByRole('link', { name: 'All coordinators' });
+  const detail = page.getByRole('article');
+  const feed = detail.locator('.rendered-transcript');
+  const composer = page.getByLabel('Session prompt');
+  const draft = async () => (await composer.innerText()).trim();
+  const fold = (name) => detail.getByRole('button', { name });
+  const until = async (check, label) => { const end = Date.now() + 5000; while (!await check()) { assert.ok(Date.now() < end, label); await new Promise((done) => setTimeout(done, 25)); } };
   const pageHeight = () => page.evaluate(() => document.documentElement.scrollHeight);
   const noOverflow = async (label) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `no overflow: ${label}`);
 
@@ -74,43 +80,127 @@ test('coordinators overview scans on one screen and drills into one coordinator'
     assert.equal(modelCalls + sends, 0);
   });
 
-  await t.test('opens beside the list, keeping scroll position, and caps long sections', async () => {
+  await t.test('opens beside the list, keeping scroll position, with a readable feed', async () => {
     await page.setViewportSize({ width: 1280, height: 500 });
     await row(/^Benchmark sweep/).scrollIntoViewIfNeeded();
     const before = await row(/^Benchmark sweep/).boundingBox();
     await row(/^Benchmark sweep/).click();
     await heading('Benchmark sweep').waitFor();
-    assert.equal(await page.getByText('No activity in the last 48h.').count(), 1);
     // Reduced motion still runs one-frame transitions, so wait for the settled position.
     await page.waitForFunction((y) => Math.abs(document.querySelector('.coordinator-row[aria-current]').getBoundingClientRect().y - y) < 24, before.y);
     await page.setViewportSize({ width: 1280, height: 800 });
     await row(/^Notes API/).click();
-    const detail = page.getByRole('article');
-    await detail.getByRole('heading', { name: 'Notes API' }).waitFor();
-    await detail.getByText(/both in review/).waitFor();
+    await feed.getByText('I need one decision from you', { exact: false }).waitFor();
     assert.deepEqual(await clipped(), [], 'beside the detail');
-    const done = detail.locator('section', { has: heading(/^Done/) });
-    assert.equal(await done.getByRole('link').filter({ visible: true }).count(), 4);
-    await done.getByText(/^Show \d+ more$/).click();
-    assert.ok(await done.getByRole('link').filter({ visible: true }).count() > 4);
-    const now = detail.locator('section', { has: heading(/^Now/) });
-    assert.match(await now.innerText(), /Implementer \(\w+ \/ [\w.-]+ \/ \w+\)/);
-    assert.match(await now.getByRole('listitem').first().innerText(), /Needs attention/, 'blocked work leads');
-    const room = now.getByRole('listitem').filter({ hasText: 'Bounded retries for sync workers' });
-    assert.match(await room.innerText(), /Latest from Reviewer: Two blocking findings[\s\S]*\d+m ago/);
-    assert.match(await room.getByRole('link').getAttribute('href'), /^\/collab\//);
-    assert.match(await now.innerText(), /Task: Update the onboarding guide\s+Latest: Rewrote the install section/);
-    await row(/^Billing cleanup/).click();
-    assert.match(await detail.getByRole('listitem').filter({ hasText: 'Audit invoice rounding' }).innerText(), /Latest: No recent activity/);
+    assert.equal(await feed.getByRole('table').count(), 1, 'the report is rendered, not raw text');
+    assert.equal(await page.locator('.terminal').count(), 0, 'no terminal here');
+    assert.doesNotMatch(await feed.innerText(), /pasted_content|environment_context|No response requested|Reply: room_send/);
+    const delivered = feed.locator('details').filter({ hasText: 'Reviewer · Bounded retries for sync workers' });
+    assert.ok((await delivered.boundingBox()).height < 48, 'a room result is one line');
+    await delivered.locator('summary').click();
+    assert.match(await delivered.getByRole('link', { name: 'Open' }).getAttribute('href'), /^\/collab\/room-/);
+  });
+
+  await t.test('the feed follows new messages live', async () => {
+    await page.locator('.rendered-transcript-wrap').evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    say('claude', 'c1', 'assistant', 'Merged pagination behind the flag.');
+    await feed.getByText('Merged pagination behind the flag.').waitFor();
+    assert.equal(await page.locator('.rendered-transcript-wrap').evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight < 2), true, 'newest message in view');
+    say('codex', 'c0', 'assistant', 'Not this feed.');
+    say('claude', 'c1', 'assistant', 'Second update.');
+    await feed.getByText('Second update.').waitFor();
+    assert.equal(await feed.getByText('Not this feed.').count(), 0);
+  });
+
+  await t.test('children and rooms open as tiles that link to their sessions', async () => {
+    assert.equal(await detail.locator('.room-tile').count(), 0, 'tiles load only when opened');
+    await fold(/^Children and rooms/).click();
+    assert.match(await detail.locator('.room-tile').first().innerText(), /Needs attention/, 'blocked work leads');
+    const room = detail.getByRole('region', { name: 'Bounded retries for sync workers (implement and review)' });
+    await room.getByText('Reading the diff now').waitFor();
+    assert.equal(await room.locator('.collab-message-card').count(), 3);
+    assert.match(await room.getByRole('link', { name: /^Bounded retries/ }).getAttribute('href'), /^\/collab\/room-/);
+    const reviewer = room.getByRole('link', { name: /^Reviewer/ });
+    assert.match(await reviewer.innerText(), /gpt-6\s+.*Thinking/s);
+    assert.match(await reviewer.getAttribute('href'), /^\/codex\/child-/);
+    const child = detail.getByRole('region', { name: 'Update the onboarding guide' });
+    await child.getByText('Rewrote the install section').waitFor();
+    assert.doesNotMatch(await child.innerText(), /pasted_content|No response requested/);
+    await fold(/^Done/).click();
+    assert.equal(await detail.locator('.room-tile').count(), 0);
+    assert.equal(await detail.getByRole('region', { name: 'Done (48h)' }).getByRole('listitem').count(), 13);
+    await fold(/^Brief/).click();
+    await detail.getByText(/both in review/).waitFor();
+    await fold(/^Brief/).click();
+  });
+
+  await t.test('sends one message through the session input route and keeps drafts apart', async () => {
+    await composer.fill('Merge it.');
+    await row(/^Mobile sync/).click();
+    await heading('Mobile sync').waitFor();
+    assert.equal(await draft(), '');
+    await row(/^Notes API/).click();
+    await heading('Notes API').waitFor();
+    await until(async () => await draft() === 'Merge it.', 'the draft comes back');
+    await page.reload();
+    await until(async () => await draft() === 'Merge it.', 'the draft survives a reload');
+    await button('Send').click();
+    await feed.getByText('Merge it.').waitFor();
+    assert.deepEqual(inputs, [{ session: 'claude:c1', action: 'input', text: 'Merge it.', enter: true, source: 'ui' }]);
+    assert.equal(await draft(), '');
+  });
+
+  await t.test('answers a queue item and a blocking prompt in place', async () => {
+    inputs.length = 0;
+    await detail.getByRole('button', { name: 'Yes, go ahead' }).click();
+    await until(async () => await page.getByRole('heading', { name: /^Waiting on you/ }).count() === 0, 'answered item leaves');
+    assert.deepEqual(inputs, [{ item: 'q1-0', optionId: 'yes' }]);
+    inputs.length = 0;
     await row(/^Incident follow-ups/).click();
-    await detail.getByText('Allow Bash(terraform plan)?', { exact: true }).waitFor();
+    await detail.getByText('Allow Bash(terraform plan)?').waitFor();
+    assert.equal(await composer.count(), 0, 'answers replace the composer');
+    assert.equal(await page.getByRole('heading', { name: /^Waiting on you/ }).count(), 0, 'the prompt is not listed twice');
+    await button('Yes').click();
+    await composer.waitFor();
+    assert.deepEqual(inputs, [{ session: 'claude:c8', action: 'keys', keys: '1', expectedRevision: 7, expectedFingerprint: 'terraform-plan', expectedInteractionKind: 'permission' }]);
+  });
+
+  await t.test('j, k and the arrow keys move between coordinators, but not while typing', async () => {
+    const open = () => page.locator('.coordinator-row[aria-current] .coordinator-name').innerText();
+    await row(/^Search relevance/).click();
+    await heading('Search relevance').waitFor();
+    await page.keyboard.press('j');
+    await heading('Mobile sync').waitFor();
+    await page.keyboard.press('ArrowUp');
+    await heading('Search relevance').waitFor();
+    await composer.click();
+    await page.keyboard.type('jk');
+    assert.equal(await open(), 'Search relevance');
+    assert.equal(await draft(), 'jk');
+    await composer.fill('');
+  });
+
+  await t.test('marks unread activity until the coordinator is viewed', async () => {
+    const dot = (name) => row(name).getByLabel('New activity');
+    await button('Refresh').click();
+    assert.equal(await dot(/Dependency updates/).count(), 0);
+    say('pi', 'c10', 'assistant', 'Bumped the parser.');
+    say('codex', 'c9', 'assistant', 'Reindexed.');
+    await button('Refresh').click();
+    await dot(/Dependency updates/).waitFor();
+    assert.equal(await dot(/Search relevance/).count(), 0, 'the open one is read as it moves');
+    await row(/Dependency updates/).click();
+    await heading('Dependency updates').waitFor();
+    await row(/^Mobile sync/).click();
+    await button('Refresh').click();
+    assert.equal(await dot(/Dependency updates/).count(), 0);
   });
 
   await t.test('phone opens the detail alone and returns to the same row', async () => {
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });
       await page.goto(`${origin}/coordinators`);
-      await heading('Needs you · 6').waitFor();
+      await heading('Needs you · 5').waitFor();
       assert.ok(await pageHeight() <= 844 * 2, `overview within two screens at ${width}px`);
       await noOverflow(`overview ${width}`);
       assert.deepEqual(await clipped(), [], `overview at ${width}px`);
@@ -124,12 +214,17 @@ test('coordinators overview scans on one screen and drills into one coordinator'
       const box = await row(/^Dependency updates/).boundingBox();
       assert.ok(box.y >= 48 && box.y + box.height <= 844, 'the row it came from is in view');
 
-      for (const name of [LONG, /^Mobile sync/, /^Notes API/]) {
+      for (const name of [LONG, /^Mobile sync/, /^Billing cleanup/]) {
         await row(name).click();
         await heading(name).waitFor();
-        for (const summary of await page.getByText(/^Show \d+ more$/).all()) await summary.click();
-        await noOverflow(`${name} ${width}`);
-        assert.deepEqual(await smallTargets(), [], `${name} tap targets at ${width}px`);
+        const box = await page.locator('.composer-send').boundingBox();
+        assert.ok(box.y + box.height <= 844 && await pageHeight() <= 844, `composer pinned on screen at ${width}px`);
+        for (const name of ['', /^Children and rooms/, /^Done/]) {
+          if (name) await fold(name).click();
+          await noOverflow(`${name} ${width}`);
+          assert.deepEqual(await smallTargets(), [], `${name} tap targets at ${width}px`);
+          assert.deepEqual(await detail.locator('.btn').evaluateAll((nodes) => nodes.filter((node) => node.getBoundingClientRect().right > innerWidth).map((node) => node.textContent)), [], `no cut-off button at ${width}px`);
+        }
         await page.goBack();
         await row(/^Notes API/).waitFor();
       }
@@ -162,9 +257,9 @@ test('coordinators overview scans on one screen and drills into one coordinator'
     const answered = items.filter((item) => item.sessionId === 'c5');
     for (const item of answered) Object.assign(item, { status: 'answered', answer: { answeredAt: new Date().toISOString() } });
     await button('Refresh').click();
-    await heading('Needs you · 5').waitFor();
+    await heading('Needs you · 4').waitFor();
     await page.locator('section', { has: heading(/^Active/) }).getByRole('link', { name: LONG }).waitFor();
-    assert.equal(await page.getByRole('heading', { name: 'Waiting on you' }).count(), 0);
+    assert.equal(await page.getByRole('heading', { name: /^Waiting on you/ }).count(), 0);
   });
   assert.deepEqual(errors, []);
 });

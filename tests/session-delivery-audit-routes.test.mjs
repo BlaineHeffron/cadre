@@ -161,19 +161,23 @@ async function runRestartRecoveryScenario(kind, { beyondPublicLimit = false } = 
 }
 
 describe('session input delivery audit route behavior', () => {
-  it('sends Claude UI input directly to the active harness', async () => {
-    const result = await runAuditFailureInputScenario('claude', {
-      source: 'ui',
-      paneText: '• Working (1m 2s • esc to interrupt)\n',
-    });
+  // The composer's payload, on a session's own page and on the Coordinators page: a busy harness gets the
+  // message once, in its own input queue, and its turn is not interrupted.
+  for (const kind of ['claude', 'codex', 'pi', 'agy']) {
+    it(`sends ${kind} UI input directly to the busy harness, once and without an interrupt`, async () => {
+      const result = await runAuditFailureInputScenario(kind, {
+        source: 'ui',
+        paneText: kind === 'pi' ? '⠋ Working... (escape to interrupt)\n' : '• Working (1m 2s • esc to interrupt)\n',
+      });
 
-    assert.equal(result.statusCode, 200, JSON.stringify(result));
-    assert.equal(result.body.ok, true);
-    assert.equal(result.body.state, undefined);
-    assert.match(result.mutationLog, /load-buffer/);
-    assert.match(result.mutationLog, /paste-buffer/);
-    assert.match(result.mutationLog, /send-keys/);
-  });
+      assert.equal(result.statusCode, 200, JSON.stringify(result));
+      assert.equal(result.body.ok, true);
+      assert.equal(result.body.state, undefined);
+      const sent = result.mutationLog.split('\n').filter((line) => /^(load-buffer|paste-buffer|send-keys)/.test(line));
+      assert.deepEqual(sent.map((line) => line.split(' ')[0]), ['load-buffer', 'paste-buffer', 'send-keys'], result.mutationLog);
+      assert.match(sent[2], /Enter$/);
+    });
+  }
 
   for (const kind of ['claude', 'codex', 'pi']) {
     it(`sends ${kind} Telegram input to the provider while the harness is active`, async () => {

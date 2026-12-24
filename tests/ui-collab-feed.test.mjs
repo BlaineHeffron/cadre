@@ -19,6 +19,7 @@ const room = (id, title, count, metadata = {}) => ({
 // The second room carries enough bootstrap status to overflow a short Info panel.
 const bootstrapStatus = Array.from({ length: 12 }, (_, i) => ({ participant: participants[i % 2], status: 'completed', created: true, completedAt: 1 }));
 const rooms = { r1: room('r1', 'Long room', 60), r2: room('r2', 'Other room', 80, { bootstrapStatus }) };
+rooms.r2.messages.at(-1).type = 'result';
 
 test('a long room fills the window with a self-scrolling feed that follows the newest message', { skip: !process.env.CHROMIUM_BIN, timeout: 30000 }, async (t) => {
   const root = fileURLToPath(new URL('../', import.meta.url));
@@ -110,6 +111,15 @@ test('a long room fills the window with a self-scrolling feed that follows the n
     await settle();
     assert.equal((await feed()).atBottom, true, `${to} opens at the bottom`);
   }
+
+  // Only a message that is more than a plain one names its type, and each participant links to its session.
+  await page.evaluate(() => window.openRoom('r2'));
+  const last = page.locator('.collab-message-card', { hasText: 'Other room message 79' });
+  assert.match(await last.innerText(), /^codex:x1\s+result\s/);
+  assert.doesNotMatch(await page.locator('.collab-message-card', { hasText: 'Other room message 78' }).innerText(), /\bmessage\s+\d+\/|result/);
+  await last.getByRole('button', { name: 'Raw' }).click();
+  await last.getByLabel('Raw source collaboration message').waitFor();
+  assert.deepEqual(await page.locator('.room-participants a').evaluateAll((links) => links.map((link) => link.getAttribute('href'))), ['/claude/c1', '/codex/x1']);
 
   // Info is bounded by the room pane on a short window, so all of it can be scrolled to.
   await page.evaluate(() => window.openRoom('r2'));

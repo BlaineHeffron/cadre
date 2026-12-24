@@ -63,7 +63,7 @@ function openInteraction(session) {
 }
 
 // The visible conversation, text only: prompts and committed replies (tool calls and reasoning are not text blocks).
-function conversationMessages(session) {
+export function conversationMessages(session) {
   const textOf = (entry) => (entry.blocks || []).filter((block) => block.type === 'text').map((block) => block.text).join('\n').trim();
   return session.transcript
     .filter((entry) => ['user.message', 'message.committed'].includes(entry.type) && textOf(entry))

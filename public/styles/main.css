@@ -901,6 +901,7 @@ body:has(.tmux-pane-page) {
 .collab-room-header {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -908,7 +909,7 @@ body:has(.tmux-pane-page) {
 }
 
 .collab-room-title {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
 }
 
@@ -925,6 +926,57 @@ body:has(.tmux-pane-page) {
   font-size: var(--fs-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Each participant links to its session; the row wraps under the title and actions. */
+.room-participants {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  min-width: 0;
+}
+
+.room-participant {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+}
+
+a.room-participant:hover .room-participant-name {
+  text-decoration: underline;
+}
+
+.room-participant-name {
+  overflow: hidden;
+  color: var(--accent);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-participant > :not(.room-participant-name) {
+  flex: none;
+}
+
+.room-message-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.room-message-time {
+  margin-left: auto;
+}
+
+/* A lone session's messages need no name, so the age sits beside the text. */
+.room-message-head:not(:has(strong)) {
+  float: right;
+  margin-left: 8px;
 }
 
 .collab-room-back {
@@ -1143,6 +1195,14 @@ body:has(.tmux-pane-page) {
   margin-bottom: 0;
 }
 
+.markdown-math > * + * {
+  margin-top: 8px;
+}
+
+.markdown-math :is(ul, ol) {
+  padding-left: 22px;
+}
+
 .markdown-math pre,
 .markdown-math code {
   font-family: var(--font-mono);
@@ -1254,6 +1314,51 @@ body:has(.tmux-pane-page) {
   color: var(--text-primary);
 }
 
+/* A delivered message or long prompt in a feed: one line that opens to the whole text. */
+.transcript-fold {
+  border-top: 1px solid var(--border);
+}
+
+.transcript-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-h);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.transcript-fold > summary::before {
+  content: '▸';
+  color: var(--text-muted);
+}
+
+.transcript-fold[open] > summary::before {
+  content: '▾';
+}
+
+.transcript-fold strong {
+  overflow: hidden;
+  flex: 0 1 auto;
+  max-width: 45%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transcript-fold-line,
+.coordinator-line {
+  overflow: hidden;
+  flex: 1 1 0;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transcript-fold > .btn {
+  margin-bottom: 8px;
+}
+
 .transcript-speaker-divider {
   height: 0;
   margin: 18px 0;
@@ -1311,10 +1416,6 @@ body:has(.tmux-pane-page) {
   }
 
   /* The title keeps the first row beside the back control; status and actions wrap below. */
-  .collab-room-header {
-    flex-wrap: wrap;
-  }
-
   .collab-room-title {
     flex-basis: calc(100% - 64px);
   }
@@ -4035,7 +4136,7 @@ input[type="checkbox"]:not(.switch) {
   }
 
   /* Full-viewport session page adjustments for mobile nav */
-  .claude-session-page {
+  .claude-session-page:not(.agent-session-page-embedded) {
     height: calc(100dvh - 48px - var(--keyboard-inset, 0px));
     min-height: calc(100vh - 48px);
     margin: -8px; /* match .main padding */
@@ -5019,20 +5120,152 @@ p.new-agent-hint {
   }
 }
 
+/* The opened coordinator: what waits on you, then the live feed, its folds, and the composer pinned last. */
 .coordinator-detail {
-  display: grid;
-  align-content: start;
-  gap: 16px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 
+.coordinator-detail > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.coordinator-detail > header > .card-title {
+  overflow: hidden;
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: var(--fs-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Focus lands here for screen readers when a coordinator opens; it is not a control. */
+#coordinator-detail:focus {
+  outline: none;
+}
+
+.coordinator-actions {
+  display: flex;
+  flex: 1 0 100%;
+  gap: 8px;
+}
+
+/* On the narrowest phones a label takes two lines, broken between words. */
+.coordinator-detail :is(.coordinator-actions, .coordinator-folds) .btn {
+  padding-inline: 10px;
+  overflow-wrap: normal;
+}
+
+.coordinator-detail > p {
+  padding: 8px 12px;
+}
+
 .coordinator-detail h3 {
+  font-size: var(--fs-sm);
+}
+
+.coordinator-waiting {
+  flex: none;
+  max-height: 34%;
+  overflow: auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  box-shadow: inset 3px 0 var(--danger);
+}
+
+.coordinator-waiting .dashboard-row-actions {
+  justify-content: flex-start;
+}
+
+.coordinator-detail > .claude-session-page {
+  flex: 1 1 0;
+}
+
+.coordinator-detail .rendered-transcript {
+  padding: 0 12px;
+  background: none;
+}
+
+.coordinator-detail .transcript-turn {
+  padding: 10px 0;
+}
+
+.coordinator-detail .transcript-speaker {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.coordinator-folds {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.coordinator-folds [aria-expanded='true'] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* As tall as it needs, so a brief leaves the feed in view and tiles take most of its place. */
+.coordinator-fold {
+  max-height: 75%;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 12px 12px;
+}
+
+.room-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  gap: 12px;
+}
+
+.room-tile {
+  container-type: normal;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.room-tile a {
+  color: var(--accent);
+}
+
+.room-tile .collab-room-title .card-title {
   font-size: var(--fs-base);
 }
 
-.coordinator-detail summary {
-  cursor: pointer;
-  color: var(--accent);
+.room-tile .collab-feed {
+  padding: 0 12px;
+}
+
+.room-tile .collab-message-card {
+  padding: 8px 0;
+}
+
+.room-tile .collab-message-card:first-child {
+  border-top: 0;
+}
+
+/* A glance at each message; the tile's title opens the whole feed. */
+.room-tile .collab-message-body {
+  max-height: 4.65em;
+  margin-top: 2px;
+  overflow: hidden;
+  font-size: var(--fs-sm);
 }
 
 .coordinator-items {
@@ -5044,19 +5277,22 @@ p.new-agent-hint {
   border-bottom: 1px solid var(--border);
 }
 
-.coordinator-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+.coordinator-items > li:last-child {
+  border-bottom: 0;
 }
 
-.coordinator-item-head > a {
+.coordinator-items a {
   color: var(--accent);
 }
 
-.coordinator-item-head > span {
-  flex: none;
+.coordinator-fold .coordinator-items > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 8px;
+}
+
+.coordinator-fold .coordinator-items a {
+  grid-column: 1 / -1;
 }
 
 @media (min-width: 769px) {
@@ -5084,9 +5320,8 @@ p.new-agent-hint {
   .coordinators-split > .coordinator-detail {
     position: sticky;
     top: 64px;
-    max-height: calc(100dvh - 80px);
+    height: calc(100dvh - 80px);
     margin: 0;
-    overflow: auto;
   }
 }
 
@@ -5099,7 +5334,33 @@ p.new-agent-hint {
     padding-block: 10px;
   }
 
-  .coordinator-item-head > a {
+  /* The opened coordinator fills the screen. */
+  #app:has(.coordinators-split) {
+    height: calc(100dvh - var(--keyboard-inset, 0px));
+    min-height: 0;
+  }
+
+  .main:has(> .coordinators-split) {
+    min-height: 0;
+    padding: 0;
+  }
+
+  .coordinators-split,
+  .coordinators-split > .coordinator-detail {
+    height: 100%;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .room-tile .card-title a {
+    display: block;
+    overflow: hidden;
+    line-height: var(--control-h);
+    text-overflow: ellipsis;
+  }
+
+  .coordinator-detail :is(.coordinator-items a, .room-participant) {
     display: flex;
     align-items: center;
     min-width: var(--control-h);

@@ -73,6 +73,8 @@ export function AgentControlBar({
   inputText,
   // The raw terminal keys tray, opened by the Keys button in the composer's tool row.
   keys = null,
+  // While the bar offers answers, show only those, not the composer.
+  answersOnly = false,
 }) {
   const descriptor = providerDescriptor(provider);
   const skillInsert = useRef(null);
@@ -215,7 +217,7 @@ export function AgentControlBar({
       ` : null}
       ${keys && showKeys.value ? keys : null}
 
-      <form class="control-row-compose" onSubmit=${handleSubmit}>
+      ${answersOnly && answering ? null : html`<form class="control-row-compose" onSubmit=${handleSubmit}>
         <div class="composer-box">
           <${SkillPromptComposer}
             value=${inputText}
@@ -326,7 +328,7 @@ export function AgentControlBar({
             <button type="button" class="composer-context" title="Permission mode: open composer tools to change it" onclick=${openTools}>${mode}</button>
           ` : null}
         </div>
-      </form>
+      </form>`}
 
     </div>
   `;

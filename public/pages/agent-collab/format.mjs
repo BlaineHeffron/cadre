@@ -9,6 +9,13 @@ export function fmtTime(ts) {
   }
 }
 
+export function age(value) {
+  const timestamp = Number(value) || Date.parse(value);
+  if (!Number.isFinite(timestamp)) return 'unknown age';
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
+  return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1440)}d ago`;
+}
+
 export function agentLabel(ref) {
   if (!ref) return 'unknown';
   if (ref.display_name || ref.displayName) return ref.display_name || ref.displayName;
