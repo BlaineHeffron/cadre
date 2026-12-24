@@ -12,6 +12,7 @@ Ship the feature with the fewest lines. Add a parallel scope, policy layer, wrap
 
 - Work in your assigned worktree. If `node_modules` is a shared symlink, reuse it; do not install dependencies there.
 - Agent-started smoke servers must not run side-effect loops. Loops run when `PORT=4310` or `CADRE_ALLOW_SIDE_EFFECTS=1`, so start smoke/dev servers with `CADRE_DISABLE_SIDE_EFFECTS=1 CADRE_GITHUB_AGENT_POLLER_ENABLED=0 CADRE_GITHUB_AGENTS_ENABLED=0 CADRE_SCHEDULED_AGENT_PUMP_ENABLED=0 TELEGRAM_BRIDGE=0` and unused `PORT` and `AGENT_BUS_MCP_HTTP_PORT` values, never 4310.
+- Never run `tmux kill-server` without an explicit socket. Your pane inherits `$TMUX`, which overrides `TMUX_TMPDIR`, so the command kills production tmux and every agent session. Run test tmux as `env -u TMUX tmux -S <test socket> ...`, including cleanup.
 - Logs, operational controls and production behavior: `docs/production-controls-runbook.md` (logs: `#logs`) and `docs/production-slos.md`.
 
 ## Merge and deployment invariants
