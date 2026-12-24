@@ -222,7 +222,7 @@ describe('telegram relay loop', () => {
     await withTempDir(async (stateDir) => {
       await writeFile(join(stateDir, 'config.env'), 'TELEGRAM_BOT_TOKEN="t"\nTELEGRAM_CHAT_ID=-100123\nMAX_MSG_LENGTH=100\n');
       const sends = [];
-      let failPage = 2;
+      let failsLeft = 3; // page 2 outlasts the sender's own retries once
       const sender = new TelegramSender({
         stateDir,
         sleep: async () => {},
@@ -231,9 +231,9 @@ describe('telegram relay loop', () => {
           const body = JSON.parse(options.body || '{}');
           if (url.endsWith('/createForumTopic')) return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_thread_id: 177, name: body.name } }) };
           const page = Number(/\[(\d+)\/\d+\]/.exec(body.text)?.[1]);
-          if (page === failPage) {
-            failPage = 0;
-            return { ok: false, status: 400, json: async () => ({ ok: false, description: 'Bad Request' }) };
+          if (page === 2 && failsLeft > 0) {
+            failsLeft -= 1;
+            return { ok: false, status: 502, json: async () => ({ ok: false, description: 'Bad Gateway' }) };
           }
           sends.push(page);
           return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 100 + sends.length } }) };
@@ -1086,6 +1086,33 @@ describe('telegram relay loop', () => {
 
       assert.equal(deliveryAttempts, 2);
       assert.deepEqual(deliveries.map((delivery) => delivery.text), ['retry output']);
+    });
+  });
+
+  it('moves past output Telegram permanently rejects instead of retrying it every tick', async () => {
+    await withTempDir(async (stateDir) => {
+      const deliveries = [];
+      const transcriptPath = join(stateDir, 'rollout.jsonl');
+      let deliveryAttempts = 0;
+      const loop = buildLoop({
+        stateDir,
+        sessions: [session({ state: canonicalState('waiting_for_input') })],
+        deliveries,
+        transcriptPaths: { 'codex:/tmp/project': transcriptPath },
+        transcriptDeltas: {
+          [transcriptPath]: { text: 'rejected output', nextOffset: 15, path: transcriptPath },
+        },
+        beforeDeliver: async () => {
+          deliveryAttempts += 1;
+          throw Object.assign(new Error('Telegram sendMessage failed: Bad Request'), { status: 400 });
+        },
+      });
+
+      await loop.step();
+      await loop.step();
+
+      assert.equal(deliveryAttempts, 1);
+      assert.deepEqual(deliveries, []);
     });
   });
 

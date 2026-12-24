@@ -142,10 +142,12 @@ export function pagedMessages(text = '', maxLength = DEFAULT_MAX_MESSAGE_LENGTH)
 // `text_link` entities, so Telegram cannot run a link into markdown like `**`: it re-detects
 // a `url` entity's extent itself, but keeps a `text_link` as sent.
 // Text without a link is sent exactly as before, with no `entities` field.
+// Telegram rejects the whole message when a text_link URL has no real host (e.g. "https://…"),
+// so such text stays plain.
 function linkEntities(text) {
   const entities = urlEntities(text).map(({ offset, length }) => ({
     type: 'text_link', offset, length, url: text.slice(offset, offset + length),
-  }));
+  })).filter(({ url }) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(URL.parse(url)?.hostname || ''));
   return entities.length ? { entities } : {};
 }
 
@@ -474,7 +476,12 @@ export class TelegramSender {
       if (inlineKeyboard && index === pages.length - 1) {
         payload.reply_markup = { inline_keyboard: inlineKeyboard };
       }
-      const result = await this.telegramPost('sendMessage', payload);
+      // Links are only formatting: if Telegram rejects the request, send the page as plain text.
+      const result = await this.telegramPost('sendMessage', payload).catch((error) => {
+        if (error.status !== 400 || !payload.entities) throw error;
+        delete payload.entities;
+        return this.telegramPost('sendMessage', payload);
+      });
       const messageId = Number(result.message_id);
       if (Number.isFinite(messageId)) messageIds.push(messageId);
       await onPage?.(index, messageId);

@@ -749,6 +749,7 @@ describe('telegram sender links', () => {
           '[the docs](https://a.example/docs?q=1#top) and [https://a.example/x](https://a.example/x)',
           'See https://a.example/end. Or https://a.example/b, (https://a.example/c)',
           'Wiki https://en.wikipedia.org/wiki/Foo_(bar) and (https://en.wikipedia.org/wiki/Foo_(bar)).',
+          'Elided https://… and https://localhost:4310/x stay plain.',
           'plain *bold* text',
         ].join('\n'),
       });
@@ -762,6 +763,25 @@ describe('telegram sender links', () => {
         'https://en.wikipedia.org/wiki/Foo_(bar)', 'https://en.wikipedia.org/wiki/Foo_(bar)',
       ]);
       assert.ok(sent.entities.every(({ type, offset, length, url }) => type === 'text_link' && url === sent.text.slice(offset, offset + length)));
+    });
+  });
+
+  it('resends a page as plain text when Telegram rejects its link entities', async () => {
+    await withTempState(async (stateDir) => {
+      await writeFile(join(stateDir, 'config.env'), 'TELEGRAM_BOT_TOKEN="secret-token"\nTELEGRAM_CHAT_ID=-100123\n');
+      const calls = [];
+      const sender = new TelegramSender({ stateDir, fetchImpl: async (url, options = {}) => {
+        const body = JSON.parse(options.body || '{}');
+        calls.push(body);
+        return body.entities
+          ? response({ ok: false, description: 'Bad Request: entity URL is invalid' }, 400)
+          : response({ ok: true, result: { message_id: 901 } });
+      } });
+      const result = await sender.sendMessagePages('See https://a.example/x', { threadId: 5 });
+      assert.equal(calls.length, 2);
+      assert.ok(calls[0].entities && !calls[1].entities);
+      assert.equal(calls[1].text, 'See https://a.example/x');
+      assert.deepEqual(result.messageIds, [901]);
     });
   });
 
