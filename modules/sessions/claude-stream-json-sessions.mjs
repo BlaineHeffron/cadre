@@ -366,7 +366,7 @@ export async function claudeStreamJsonSessionsPlugin(app, {
         for (let tries = 1; ; tries += 1) {
           try {
             const { preflight: _preflight, ...launch } = await prepareAttempt({
-              id: current.id, workDir: current.workDir, generation, resolvedMcp: { serverIds }, permissionMode: current.permissionMode, codexPlugins: current.codexPlugins, hub,
+              id: current.id, workDir: current.workDir, generation, resolvedMcp: { ...session.mcpCapabilities, serverIds }, permissionMode: current.permissionMode, codexPlugins: current.codexPlugins, hub,
               mcpToolScope: current.metadata?.mcpToolScope,
             });
             return launch;

@@ -56,6 +56,7 @@ workspace-global `.mcp.json`, `.codex/config.toml`, or `.claude/settings.local.j
 | `image-gen` | stdio | ChatGPT login (Codex), SuperGrok login (Grok Build), Google login (Antigravity CLI) | Cadre-owned `scripts/image-gen-mcp.mjs` |
 | `filesystem`, `git`, `fetch`, `memory`, `sequential-thinking`, `time` | stdio | none | maintained MCP reference servers |
 | `espocrm`, `invoice-ninja` | http | API key env | self-hosted; endpoint must be supplied |
+| `rkb` | stdio | none | operator-installed `rkb-mcp` behind `scripts/rkb-mcp-launch.mjs`; see [Project-scoped RKB](#project-scoped-rkb) |
 | `seodata` | stdio | none (optional `SEODATA_API_KEY`) | locally built [`seodata-mcp`](https://github.com/BlaineHeffron/seodata-mcp) |
 | `google-ads` | http | separate Google Ads OAuth grant + developer token | locally hosted `google-ads-mcp` |
 
@@ -224,6 +225,95 @@ DM_MCP_INVOICE_NINJA_TOKEN=...
 The redirect URI to register with every provider is
 `<DM_MCP_OAUTH_PUBLIC_BASE_URL>/api/mcp/oauth/callback`. With the base URL unset
 it falls back to `http://<HOST>:<PORT>/api/mcp/oauth/callback`.
+
+## Project-scoped RKB
+
+`rkb` gives a session read-only tools for one RKB project: the one the operator
+mapped to the session's repository. It is off until configured and is only in the
+`papers-rkb` profile ("Papers + RKB": `paper-search` and `rkb`, without Zotero,
+Nodus, or the Codex research plugin that bundles them). Select it like any other
+server, per session or per collab seat:
+
+```json
+{ "mcpProfile": "papers-rkb" }
+{ "mcpServers": { "add": ["rkb"] } }
+{ "mcpServers": { "remove": ["rkb"] } }
+```
+
+### Setup
+
+1. Install an `rkb-mcp` that supports the `rkb/project-scope` version 1
+   handshake. Older adapters ignore `--project`; Cadre refuses them. It needs
+   Python 3.11+ on `/usr/bin`, its `rkb` executable beside it, SQLite with JSON
+   and FTS5, permission to start subprocesses, and `/dev/null`.
+2. Write a project map outside every repository, owned by the Cadre user with
+   mode `0600`. Never commit it. Each key is an RKB project slug
+   (`^[a-z][a-z0-9_-]{0,63}$`); each value lists absolute main checkouts:
+
+   ```json
+   { "version": 1, "projects": { "example-project": ["/path/to/repo-a", "/path/to/repo-b"] } }
+   ```
+
+3. Set absolute paths in the Cadre service environment, then restart Cadre
+   through the normal authorized procedure:
+
+   ```env
+   CADRE_RKB_MCP_PATH=/path/to/rkb-mcp
+   CADRE_RKB_HOME=/path/to/rkb-store
+   CADRE_RKB_PROJECT_MAP_FILE=/path/to/private/rkb-projects.json
+   ```
+
+The map is read at each launch and resume, so edits need no restart. On a worker,
+configure all three on the worker. A resumed session gets the project mapped at
+that moment.
+
+### How a session is bound
+
+Cadre finds the session work dir's main repository from git metadata. A linked
+worktree counts only if that repository registered it. Directory names, room
+project keys, and session settings are never used; a separate clone needs its own
+map entry.
+
+Each time the agent's CLI starts the server, the launcher starts the adapter with
+`--project <slug>` and an environment of only `PATH=/usr/bin`,
+`HOME=/nonexistent` and `RKB_HOME`. It passes traffic only after that process
+confirms exactly that project. Launch and resume run the same check first.
+
+Any problem stops the launch or resume; there is no unscoped fallback:
+
+| Code | Meaning |
+| --- | --- |
+| `mcp_server_unconfigured` | A path is unset or does not exist |
+| `mcp_provider_unsupported` | The runtime is not Claude, Codex or Pi |
+| `sandbox_unsupported` | The `nono` sandbox takes HTTP MCP servers only |
+| `rkb_not_configured` | A path is not absolute |
+| `rkb_store_missing` | `CADRE_RKB_HOME` is not a directory |
+| `rkb_project_map_invalid` | The map is missing, malformed, not private, or maps the repository twice |
+| `rkb_project_unmapped` | The repository is not in the map |
+| `rkb_scope_unverified` | The adapter did not start, could not open the project, or did not confirm the scope |
+
+Adapter output is never shown. To diagnose `rkb_scope_unverified`, run the
+adapter yourself as the Cadre user. A store the adapter cannot open read-only
+(for example an unwritable SQLite WAL store without its `-wal`/`-shm` files) is
+reported this way; do not widen permissions to work around it.
+
+### Trust boundary
+
+This limits what the RKB tools return. It does not isolate the host: a session
+runs as the Cadre user, and its other tools can read files and start processes as
+that user, including the store, the map, its launch config and an unscoped `rkb`. Do not use it to keep a project secret
+from a session, and do not select it for untrusted sessions. The RKB adapter
+enforces read-only access; Cadre verifies the scope it declares. Write access,
+network sharing and privileged actions are out of scope. The server is a local
+stdio child of the agent's CLI, not a background service.
+
+### Rollback
+
+Unset the three variables and restart Cadre, or remove a repository from the map
+to stop new launches and resumes for it. End running sessions that selected
+`rkb`: they keep their server until they exit. A session that recorded `rkb`
+cannot resume while it is unconfigured or unmapped; start a fresh one without it.
+Nothing in the RKB store changes.
 
 ## Google Ads write setup
 

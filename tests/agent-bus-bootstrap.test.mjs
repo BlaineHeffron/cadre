@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { exec } from '../lib/exec.mjs';
 import { defaultModelForProvider } from '../modules/sessions/models.mjs';
 import { waitForStartupPane } from '../modules/agent/startup-input.mjs';
+import { createRkbFixture } from './helpers/rkb-fixture.mjs';
 import { sendTmuxText } from '../modules/platform/tmux-input.mjs';
 
 async function tmuxFixture(t) {
@@ -290,4 +291,33 @@ test('bootstrap rolls back a backend that ignores its reserved session identity'
   assert.deepEqual(h.deletedSessions.claude, ['deadbeef']);
   assert.equal(h.store.listThreads()[0].status, 'closed');
   assert.equal(h.store.getThread(h.store.listThreads()[0].id).deliveries.some((delivery) => delivery.status === 'queued'), false);
+});
+
+test('RKB is selected and removed per collab seat', async (t) => {
+  const h = await createAgentBusHarness(); t.after(() => h.cleanup());
+  const { config } = await import('../config.mjs');
+  const fixture = await createRkbFixture(); t.after(() => fixture.cleanup());
+  await fixture.map({});
+  const { rkb: previous, researchWorkbench } = config;
+  Object.assign(config, { rkb: fixture.rkb, researchWorkbench: { ...researchWorkbench, paperSearchPath: process.execPath } });
+  t.after(() => Object.assign(config, { rkb: previous, researchWorkbench }));
+  const spawn = (payload) => h.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: h.authHeaders, payload });
+  const response = await spawn({ mcpServers: { add: ['rkb'] }, participants: [
+    { kind: 'claude', create: true }, { kind: 'codex', create: true, mcpServers: { remove: ['rkb'] } },
+  ] });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(h.createdSessions.claude[0].mcpServers.add.includes('rkb'), true);
+  assert.equal(h.createdSessions.codex[0].mcpServers.add.includes('rkb'), false);
+
+  const combined = await spawn({ mcpProfile: 'papers-rkb', participants: [
+    { kind: 'claude', create: true }, { kind: 'codex', create: true, mcpServers: { remove: ['rkb'] } },
+  ] });
+  assert.equal(combined.statusCode, 200, combined.body);
+  const seats = [h.createdSessions.claude[1], h.createdSessions.codex[1]];
+  assert.deepEqual(seats.map((seat) => [seat.mcpProfile, seat.mcpServers.remove]), [['papers-rkb', []], ['papers-rkb', ['rkb']]]);
+
+  config.rkb = previous;
+  const unconfigured = await spawn({ participants: [{ kind: 'claude', create: true, mcpServers: { add: ['rkb'] } }, { kind: 'codex', create: true }] });
+  assert.equal(unconfigured.statusCode, 400);
+  assert.match(unconfigured.json().error, /MCP server is not configured: rkb/);
 });

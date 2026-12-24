@@ -13,6 +13,7 @@ import { codexSessionsPlugin, isCodexAppServerEnabled } from '../modules/session
 import { getProtocolSessionProvider } from '../modules/sessions/protocol-session-registry.mjs';
 import { TASK_ADMISSION } from '../modules/sessions/session-service.mjs';
 import { defaultSendSessionInput } from '../modules/telegram/bridge-loop.mjs';
+import { createRkbFixture } from './helpers/rkb-fixture.mjs';
 import { RESEARCH_PROFILE_ID } from '../modules/integrations/research-profile.mjs';
 import { CLAUDE_STREAM_JSON_E2E_VERSION, claudeStreamJsonBusE2eEvidence } from '../modules/sessions/claude-stream-json-mcp.mjs';
 
@@ -639,6 +640,63 @@ describe('Claude stream-json sessions', () => {
     } finally {
       if (previous === undefined) delete process.env.SEMANTIC_SCHOLAR_API_KEY;
       else process.env.SEMANTIC_SCHOLAR_API_KEY = previous;
+    }
+  });
+
+  it('resolves and verifies the RKB project again when a structured session resumes', async () => {
+    const fixture = await createRkbFixture();
+    roots.push(fixture.root);
+    const workDir = await fixture.repo('one');
+    await fixture.map({ alpha: [workDir] });
+    const clients = [];
+    const register = async () => {
+      const app = Fastify({ logger: false });
+      apps.push(app);
+      await app.register(codexSessionsPlugin, {
+        appServerEnabled: true, sessionRoot: join(fixture.root, 'sessions'),
+        sourceConfig: { agentBusMcpHttp: { host: '127.0.0.1', port: 9876, path: '/mcp' }, rkb: fixture.rkb, researchWorkbench: { paperSearchPath: process.execPath } },
+        transportFactory() { const client = new FakeTransport('codex'); clients.push(client); return client; },
+      });
+      return app;
+    };
+    const base = '/api/codex/sessions';
+    const first = await register();
+    const created = await first.inject({ method: 'POST', url: base, payload: { workDir, initialPrompt: 'hello', mcpServers: { add: ['rkb'] } } });
+    assert.equal(created.statusCode, 200, created.body);
+    assert.equal(clients[0].startSpec.args.join(' ').includes(fixture.rkb.home), false);
+    const trimmed = await first.inject({ method: 'POST', url: base, payload: {
+      workDir, initialPrompt: 'hello', mcpProfile: 'papers-rkb', mcpServers: { remove: ['rkb'] },
+    } });
+    assert.equal(trimmed.statusCode, 200, trimmed.body);
+    const [url, trimmedUrl] = [created, trimmed].map((response) => `${base}/${response.json().id}`);
+    for (const each of [url, trimmedUrl]) {
+      await waitFor(async () => (await first.inject({ method: 'GET', url: each })).json().content.includes('Structured reply'));
+    }
+    await first.close();
+    apps.splice(apps.indexOf(first), 1);
+
+    const second = await register();
+    await waitFor(async () => (await second.inject({ method: 'GET', url })).json().canResume);
+    const refusedResume = async (code) => {
+      const response = await second.inject({ method: 'POST', url: `${url}/resume` });
+      assert.deepEqual([response.statusCode, response.json().code], [503, code], response.body);
+      assert.doesNotMatch(response.body, /PRIVATE|private-store|projects\.json|alpha/);
+      assert.equal(clients.some((client) => client.attachSpec), false);
+    };
+    await fixture.map({});
+    await refusedResume('rkb_project_unmapped');
+    await fixture.map({ alpha: [workDir] });
+    await fixture.mode('legacy');
+    await refusedResume('rkb_scope_unverified');
+    await fixture.mode('');
+    const resumed = await second.inject({ method: 'POST', url: `${url}/resume` });
+    assert.equal(resumed.statusCode, 200, resumed.body);
+    // Removing RKB from its profile must not bring in the plugin that bundles Zotero and Nodus, at launch or resume.
+    const trimmedResume = await second.inject({ method: 'POST', url: `${trimmedUrl}/resume` });
+    assert.equal(trimmedResume.statusCode, 200, trimmedResume.body);
+    for (const spec of [clients[1].startSpec, clients.at(-1).attachSpec]) {
+      assert.match(spec.args.join(' '), /mcp_servers\.paper-search\.command/);
+      assert.doesNotMatch(spec.args.join(' '), /research-workbench|mcp_servers\.rkb/);
     }
   });
 
