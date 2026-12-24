@@ -3157,6 +3157,7 @@ async function sessionsPlugin(app, {
       expectedFingerprint: requestedFingerprint,
       expectedInteractionKind: requestedInteractionKind,
       deadlineAt,
+      queue,
     } = req.body || {};
     try {
       const sourceText = text == null ? text : String(text);
@@ -3173,6 +3174,10 @@ async function sessionsPlugin(app, {
       )).canonicalState;
       const liveBlocking = BLOCKING_INTERACTION_KINDS.has(snapshot.interaction.kind)
         && snapshot.interaction.fingerprint;
+      // `queue` marks a message, not an answer, so a prompt that opened since it was written must not take it.
+      if (queue === true && liveBlocking) {
+        throw Object.assign(new Error('A prompt opened before the message was sent; answer it first'), { code: 'interaction_changed', statusCode: 409 });
+      }
       if (!expectedFingerprint && liveBlocking) {
         expectedRevision = snapshot.revision;
         expectedFingerprint = snapshot.interaction.fingerprint;

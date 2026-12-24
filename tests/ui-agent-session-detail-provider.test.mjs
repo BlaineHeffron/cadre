@@ -27,7 +27,7 @@ describe('agent session detail provider switching', () => {
 
     assert.match(body, /dispatch\(\{ type: 'session_opened', providerKind \}\)/);
     assert.match(body, /markSessionSeenForKind\(providerKind,\s*id\)/);
-    assert.match(body, /const initialLines\s*=\s*shouldReduceNetworkActivity\(\)\s*\?\s*INITIAL_LINES\s*:\s*FULL_LINES/);
+    assert.match(body, /const initialLines\s*=\s*(?:feed \|\| )?shouldReduceNetworkActivity\(\)\s*\?\s*INITIAL_LINES\s*:\s*FULL_LINES/);
     assert.match(body, /loadContent\(id,\s*initialLines,\s*descriptor,\s*\(\)\s*=>\s*!cancelled\)/);
     assert.match(body, /subscribe\(`\$\{providerKind\}:session:\$\{id\}`/);
     assert.match(body, /markSessionAttentionSeen\(providerKind,\s*data\)/);

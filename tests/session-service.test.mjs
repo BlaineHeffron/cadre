@@ -367,6 +367,35 @@ describe('SessionService', () => {
     await restarted.close({ interrupt: false });
   });
 
+  it('refuses an empty queued message and keeps the rest in order when one arrives as the turn ends', { timeout: 15000 }, async () => {
+    let transport;
+    const harness = await fixture({ factory: () => { transport = new FakeTransport(); return transport; } });
+    const { id } = await harness.service.start({ workDir: harness.workDir, permissionMode: 'workspace-write' });
+    const send = (text, options = { queue: true }) => harness.service.prompt(id, { blocks: [{ type: 'text', text }], idempotencyKey: text, ...options });
+    const sent = () => transport.promptCalls.map((call) => call.blocks[0].text);
+    await send('first');
+    await assert.rejects(send(' '), { code: 'invalid_prompt_block', statusCode: 400 });
+    assert.deepEqual(await send('second'), { queued: true });
+    const late = new Promise((resolve) => {
+      const stop = harness.service.subscribe((session) => {
+        if (session.lifecycle !== 'ready') return;
+        stop();
+        resolve(Promise.allSettled([send('third'), send('fourth', {})]));
+      });
+    });
+    transport.settle();
+    const [third, fourth] = await late;
+    assert.deepEqual([third.value, fourth.reason?.code], [{ queued: true }, 'session_not_ready'], 'a send that cannot wait does not overtake');
+    await waitFor(() => sent().length === 2);
+    transport.settle();
+    await waitFor(() => sent().length === 3);
+    transport.settle();
+    await waitFor(() => harness.service.get(id).lifecycle === 'ready');
+    assert.deepEqual(sent(), ['first', 'second', 'third']);
+    assert.deepEqual(harness.service.get(id).queuedPrompts, []);
+    await harness.service.close({ interrupt: false });
+  });
+
   it('journals transport interruption and keeps an unreturned prompt outcome unknown', { timeout: 15000 }, async () => {
     let transport;
     const harness = await fixture({ factory: () => { transport = new FakeTransport(); return transport; } });

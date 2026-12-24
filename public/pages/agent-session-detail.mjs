@@ -305,6 +305,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     const raw = state.value.inputText;
     const text = resolveQuickInserts(raw);
     if (text === null) return;
+    const { status, capabilities } = state.value.sessionState;
     if (!text) {
       try {
         await api.post(`${descriptor.apiBase}/sessions/${id}/enter`);
@@ -317,8 +318,8 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     try {
       const result = await api.post(`${descriptor.apiBase}/sessions/${id}/input`, {
         text, enter: true, source: 'ui',
-        // Written with no prompt on screen, so it must never answer one that opens meanwhile.
-        ...(feed || state.value.sessionState.status !== 'blocked' ? { queue: true } : {}),
+        // Answers the question on screen; with none, it is a message and never answers one that opens meanwhile.
+        ...(status === 'blocked' && capabilities?.canAnswerInteraction ? interactionGuards() : { queue: true }),
       });
       if (result?.state === 'queued') addToast('Message queued for delivery', 'success');
       // A socket waiting out a reconnect backoff would leave the reply unseen; its reopen refetches the view.
@@ -349,6 +350,12 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     }
   }
 
+  const interactionGuards = () => ({
+    expectedRevision: state.value.sessionState.revision,
+    expectedFingerprint: state.value.sessionState.interaction?.fingerprint || '',
+    expectedInteractionKind: state.value.sessionState.interaction?.kind || '',
+  });
+
   async function sendDialogAnswer(option) {
     const text = typeof option === 'string'
       ? option
@@ -356,11 +363,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     if (!text) return;
     try {
       const path = `${descriptor.apiBase}/sessions/${id}`;
-      const guards = {
-        expectedRevision: state.value.sessionState.revision,
-        expectedFingerprint: state.value.sessionState.interaction?.fingerprint || '',
-        expectedInteractionKind: state.value.sessionState.interaction?.kind || '',
-      };
+      const guards = interactionGuards();
       if (/^[a-z0-9]$/i.test(text)) {
         await api.post(`${path}/keys`, { keys: text, ...guards });
       } else {

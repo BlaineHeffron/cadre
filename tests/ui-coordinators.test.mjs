@@ -170,7 +170,22 @@ test('coordinators overview scans on one screen and drills into one coordinator'
       await button(label).waitFor();
       assert.equal(await composer.count(), 0, `${kind} without options replaces the composer`);
     }
-    find({ kind: 'claude', id: 'c8' }).state = { status: 'working', revision: 10, capabilities: { canQueueMessage: true } };
+    // A free-text question is answered from the composer, guarded; a message refused on the way comes back as the draft.
+    find({ kind: 'claude', id: 'c8' }).state = { status: 'blocked', revision: 11, capabilities: { canQueueMessage: true, canAnswerInteraction: true }, interaction: { kind: 'unknown_blocking', detail: 'Which region?', options: [], fingerprint: 'region' } };
+    say('claude', 'c8', 'assistant', 'I need the region.');
+    await detail.getByText('Which region?').waitFor();
+    inputs.length = 0;
+    await composer.fill('eu-west');
+    await button('Send').click();
+    await until(() => inputs.length === 1, 'the answer is sent');
+    assert.deepEqual(inputs, [{ session: 'claude:c8', action: 'input', text: 'eu-west', enter: true, source: 'ui', expectedRevision: 11, expectedFingerprint: 'region', expectedInteractionKind: 'unknown_blocking' }]);
+    await page.route('**/sessions/c8/input', (request) => request.fulfill({ status: 409, json: { error: 'A prompt opened before the message was sent' } }), { times: 1 });
+    await composer.fill('Carry on.');
+    await button('Send').click();
+    await page.getByText(/A prompt opened before/).first().waitFor();
+    await until(async () => await draft() === 'Carry on.', 'the refused message is the draft again');
+    await composer.fill('');
+    find({ kind: 'claude', id: 'c8' }).state = { status: 'working', revision: 12, capabilities: { canQueueMessage: true } };
   });
 
   await t.test('j, k and the arrow keys move between coordinators, but not while typing', async () => {

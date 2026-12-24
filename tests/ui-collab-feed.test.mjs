@@ -95,10 +95,13 @@ test('a long room fills the window with a self-scrolling feed that follows the n
     await page.setViewportSize(viewport);
     await page.goto(`${origin}/fixture?id=r3`);
     await page.locator('.collab-message-card', { hasText: 'Conference message 39' }).waitFor();
-    assert.ok((await page.locator('.collab-feed').boundingBox()).height > 200, `feed height at ${viewport.width}px`);
+    assert.ok((await page.locator('.collab-feed').boundingBox()).height > viewport.height / 4, `feed height at ${viewport.width}px`);
     assert.ok(await visible('.collab-composer .btn-primary'), `composer on screen at ${viewport.width}px`);
     const links = page.locator('.room-participants a');
     assert.ok((await links.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)))).every((height) => height >= 40));
+    const small = await page.locator('.collab-composer').locator('input, select, textarea, button').evaluateAll((nodes) => nodes
+      .map((node) => [node.getAttribute('aria-label') || node.textContent.trim(), node.getBoundingClientRect()]).filter(([label, box]) => Math.round(box.height) < 40 || box.width < (/Send/.test(label) ? 40 : 100)).map(([label]) => label));
+    assert.deepEqual(small, [], `composer controls at ${viewport.width}px`);
     await links.last().scrollIntoViewIfNeeded();
     assert.ok(await links.last().isVisible());
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `no overflow at ${viewport.width}px`);

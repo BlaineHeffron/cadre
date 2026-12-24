@@ -1422,6 +1422,15 @@ a.room-participant:hover .room-participant-name {
   .collab-room-title {
     flex-basis: calc(100% - 64px);
   }
+
+  /* Two message controls to a row, each wide enough to read and tap. */
+  .collab-composer-row {
+    flex-wrap: wrap;
+  }
+
+  .collab-composer-row > .input {
+    flex-basis: 120px;
+  }
 }
 
 /* ANSI Color Classes */

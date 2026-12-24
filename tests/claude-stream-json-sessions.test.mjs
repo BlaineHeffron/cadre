@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, it } from 'node:test';
 import Fastify from 'fastify';
-import { AsyncEventQueue, createBaseCapabilities, createTransportEvent } from '../modules/agent/agent-transport.mjs';
+import { AsyncEventQueue, createBaseCapabilities, createTransportEvent, questionInteraction } from '../modules/agent/agent-transport.mjs';
 import { buildSupervisedEnv } from '../modules/agent/process-supervisor.mjs';
 import { AgentBusCredentialStore } from '../modules/agent-bus/mcp-auth.mjs';
 import { buildMcpCapabilityCatalog } from '../modules/integrations/mcp-server-catalog.mjs';
@@ -399,6 +399,7 @@ describe('Claude stream-json sessions', () => {
       const register = async () => {
         const app = Fastify({ logger: false });
         apps.push(app);
+        app.addHook('onRequest', async (request) => { request.duenoAuth = { authenticated: true, principal: { type: 'ui', kind: 'dashboard', sessionId: 'operator' } }; });
         await app.register(kind === 'claude' ? claudeSessionsPlugin : codexSessionsPlugin, {
           streamJsonEnabled: true, appServerEnabled: true, sessionRoot: join(root, 'sessions'), credentialStore,
           sourceConfig: { agentBusMcpHttp: { host: '127.0.0.1', port: 9876, path: '/mcp' } },
@@ -492,6 +493,21 @@ describe('Claude stream-json sessions', () => {
       await second.inject({ method: 'POST', url: `${base}/${id}/escape` });
       await waitFor(async () => clients[2].prompts.length === 4 && (await second.inject({ method: 'GET', url: `${base}/${id}` })).json().state.status === 'ready');
       assert.deepEqual(clients[2].prompts.map(([block]) => block.text), ['what word?', 'wait', 'one', 'two']);
+      // A question without options takes the composer's typed answer, guarded; it does not become a later prompt.
+      await queued('wait');
+      clients[2].emit('interaction.requested', { interactionId: `${clients[2].attemptId}:ask`, turnId: clients[2].activeTurnId, options: [], kind: questionInteraction({ question: 'Which word?' }).kind, toolCall: { title: 'Which word?' } });
+      const current = async () => (await second.inject({ method: 'GET', url: `${base}/${id}` })).json().state;
+      await waitFor(async () => (await current()).status === 'blocked');
+      const { revision, interaction, capabilities } = await current();
+      assert.equal(capabilities.canAnswerInteraction, true);
+      const typed = await second.inject({ method: 'POST', url: `${base}/${id}/input`, payload: { text: 'PELICAN', enter: true, source: 'ui',
+        expectedRevision: revision, expectedFingerprint: interaction.fingerprint, expectedInteractionKind: interaction.kind } });
+      assert.equal(typed.statusCode, 200, typed.body);
+      assert.deepEqual([typed.json().state, clients[2].answers.map((answer) => answer.optionId)], ['sent', ['PELICAN']]);
+      assert.equal((await current()).status, 'working');
+      await second.inject({ method: 'POST', url: `${base}/${id}/escape` });
+      await waitFor(async () => (await current()).status === 'ready');
+      assert.equal(clients[2].prompts.length, 5);
       const again = await second.inject({ method: 'POST', url: `${base}/${id}/resume` });
       assert.equal(again.statusCode, 409);
       assert.equal((await second.inject({ method: 'POST', url: `${base}/missing/resume` })).statusCode, 404);
