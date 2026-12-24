@@ -8,6 +8,8 @@ import Fastify from 'fastify';
 import { buildHandoffPrompt, HANDOFF_CLOSING, readGitSummary, visibleMessages } from '../modules/sessions/handoff.mjs';
 import { extractClaudeConversationMessages, readConversationPage } from '../modules/telegram/transcript.mjs';
 import { agentInterfacePlugin } from '../modules/agent/interface.mjs';
+import { resolveMcpCapabilities } from '../modules/integrations/mcp-capability-resolver.mjs';
+import { buildMcpCapabilityCatalog } from '../modules/integrations/mcp-server-catalog.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
 import { buildAgentBusMcpServer } from '../modules/agent-bus/mcp.mjs';
 import { AGENT_BUS_AGENT_TOOL_SCOPES, AGENT_SPAWN_TOOL_SCOPES } from '../modules/agent-bus/mcp-auth.mjs';
@@ -112,7 +114,7 @@ function writeAgyLog(path) {
   ].map((record) => JSON.stringify(record)).join('\n') + '\n');
 }
 
-async function buildApp({ status = 'ready', refuse = null, sourceKind = 'claude', promptProfile = 'none' } = {}) {
+async function buildApp({ status = 'ready', refuse = null, sourceKind = 'claude', promptProfile = 'none', mcpCapabilities = { profileId: 'dueno', serverIds: ['dueno'] } } = {}) {
   const workDir = join(root, `work-${Math.random().toString(36).slice(2)}`);
   mkdirSync(workDir);
   const log = join(workDir, 'session.jsonl');
@@ -122,7 +124,7 @@ async function buildApp({ status = 'ready', refuse = null, sourceKind = 'claude'
   const puts = [];
   const source = {
     id: 'src1', provider: 'anthropic', model: 'claude-opus-5-5', workDir, displayName: 'Login fix',
-    state: { status }, mcpCapabilities: { profileId: 'dueno', serverIds: ['dueno'] }, promptProfile, skills: [],
+    state: { status }, mcpCapabilities, promptProfile, skills: [],
   };
   for (const kind of ['claude', 'codex', 'pi', 'agy']) {
     app.get(`/api/${kind}/sessions`, async () => ({ sessions: kind === sourceKind ? [{ id: 'src1' }] : [] }));
@@ -163,7 +165,7 @@ describe('POST /api/agents/sessions/:id/handoff', () => {
       assert.equal(body.thinkingLevel, 'high');
       assert.equal(body.displayName, 'Login fix (handoff)');
       assert.equal(body.mcpProfile, 'dueno');
-      assert.deepEqual(body.mcpServers, { add: ['dueno'] });
+      assert.deepEqual(body.mcpServers, { add: [], remove: [] });
       assert.deepEqual(body.metadata.handoffFrom, { sessionId: 'src1', kind: 'claude', provider: 'anthropic', model: 'claude-opus-5-5' });
       assert.match(body.initialPrompt, /^Handoff from Cadre session src1 \(provider anthropic, model claude-opus-5-5\)\./);
       assert.match(body.initialPrompt, /## Original task\n\nFix the flaky login test/);
@@ -213,6 +215,38 @@ describe('POST /api/agents/sessions/:id/handoff', () => {
       assert.equal(res.json().dropped[0].code, 'mcp_server_unsupported_provider');
       assert.equal(puts[0].body.handoffTo.sessionId, 'pi-new');
     } finally { await app.close(); }
+  });
+
+  it('gives the new session exactly the servers the source had, including removals', async () => {
+    const catalog = buildMcpCapabilityCatalog({ availabilityById: Object.fromEntries(['paper-search', 'rkb', 'zotero', 'nodus'].map((id) => [id, true])) });
+    for (const [profileId, serverIds] of [
+      ['papers-rkb', ['paper-search', 'rkb']], ['papers-rkb', ['dueno', 'paper-search']], ['papers-rkb', []],
+      ['research', ['paper-search']], ['dueno', []], ['removed-profile', ['dueno', 'rkb']], [null, ['dueno']],
+    ]) {
+      const { app, created, handoff } = await buildApp({ mcpCapabilities: { profileId, serverIds } });
+      try {
+        assert.equal((await handoff({ provider: 'codex' })).statusCode, 200);
+        const { mcpProfile, mcpServers } = created[0].body;
+        const resolved = resolveMcpCapabilities({ request: { mcpProfile, mcpServers }, provider: 'codex', runtime: 'codex', catalog });
+        assert.deepEqual(resolved.serverIds, serverIds, `${profileId}: ${serverIds}`);
+      } finally { await app.close(); }
+    }
+    const { app, created, handoff } = await buildApp({ mcpCapabilities: null });
+    try {
+      assert.equal((await handoff({ provider: 'codex' })).statusCode, 200);
+      assert.deepEqual([created[0].body.mcpProfile, created[0].body.mcpServers], [undefined, undefined]);
+    } finally { await app.close(); }
+  });
+
+  it('fails instead of continuing without RKB when the new session cannot have it', async () => {
+    for (const refuse of ['mcp_provider_unsupported', 'prompt_profile_unknown']) {
+      const { app, created, puts, handoff } = await buildApp({ refuse, mcpCapabilities: { profileId: 'papers-rkb', serverIds: ['rkb'] } });
+      try {
+        const res = await handoff({ provider: 'openrouter', model: 'some/model' });
+        assert.deepEqual([res.statusCode, res.json().code], [400, refuse]);
+        assert.deepEqual([created.length, puts.length], [1, 0]);
+      } finally { await app.close(); }
+    }
   });
 
   it('refuses a source that is mid-turn and starts nothing', async () => {

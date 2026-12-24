@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { config } from '../../config.mjs';
 import { hashJson, stableStringify } from '../ops/state-utils.mjs';
+import { isTrustedPath } from './rkb-scope.mjs';
 import { canonicalMcpServerId, remoteMcpAvailability, remoteMcpServer } from './mcp-remote-servers.mjs';
 import { configuredOauthProvidersSync, connectedOauthProvidersSync } from './mcp-oauth.mjs';
 
@@ -617,7 +618,7 @@ function configuredServer(id, sourceConfig, availabilityById) {
   if (['paper-search', 'zotero', 'nodus'].includes(id)) return configuredResearchServer(id, sourceConfig);
   if (id === 'rkb') {
     const { mcpPath, home, projectMapFile } = sourceConfig?.rkb || {};
-    return [mcpPath, home, projectMapFile].every((path) => Boolean(text(path)) && existsSync(text(path)));
+    return [mcpPath, home, projectMapFile].every((path) => isTrustedPath(path) && existsSync(path));
   }
   return remoteMcpAvailability(id, oauthAvailabilityOptions(sourceConfig))?.configured === true;
 }

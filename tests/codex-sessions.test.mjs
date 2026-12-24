@@ -10,6 +10,7 @@ import { recordHookPayload } from '../modules/agent/hook-events.mjs';
 import { isTmuxMissingNamedSessionError, isTmuxMissingSessionError } from '../modules/sessions/index.mjs';
 import { resolveMcpCapabilities } from '../modules/integrations/mcp-capability-resolver.mjs';
 import { buildMcpCapabilityCatalog } from '../modules/integrations/mcp-server-catalog.mjs';
+import { createRkbFixture } from './helpers/rkb-fixture.mjs';
 import { sanitizedMcpSnapshot } from '../modules/integrations/mcp-launch-preflight.mjs';
 import { exec } from '../lib/exec.mjs';
 
@@ -1450,6 +1451,7 @@ async function runResumeScenario({
   mcpCredentialProfile = 'agent',
   codexPlugins,
   sandbox = '',
+  extraEnv = async () => ({}),
 } = {}) {
   const tempDir = await mkdtemp(join(tmpdir(), 'dueno-codex-resume-'));
   tempDirs.push(tempDir);
@@ -1606,6 +1608,7 @@ async function runResumeScenario({
         RESEARCH_WORKBENCH_PAPER_SEARCH_PATH: process.execPath,
         RESEARCH_WORKBENCH_NODUS_TOKEN_FILE: process.execPath,
       } : {}),
+      ...(await extraEnv(tempDir)),
     },
   });
   return JSON.parse(stdout.trim());
@@ -1892,6 +1895,24 @@ describe('Codex Sessions module', () => {
     assert.deepEqual(result.newCredential.threadAllowlist, ['*']);
     assert.equal(result.newCredential.toolScopes.includes('monitor_send_to_session'), true);
     assert.equal(result.newCredential.toolScopes.includes('monitor_terminate_session'), true);
+  });
+
+  it('resolves the RKB project again when resuming tmux Codex, and does not relaunch without it', async () => {
+    const fixture = await createRkbFixture();
+    tempDirs.push(fixture.root);
+    const storedMcpCapabilities = { profileId: 'default', serverIds: ['rkb'], catalogVersion: 1 };
+    const resume = (mapped) => runResumeScenario({ storedMcpCapabilities, extraEnv: async (workDir) => {
+      await fixture.map(mapped ? { alpha: [workDir] } : {});
+      return { CADRE_RKB_MCP_PATH: fixture.rkb.mcpPath, CADRE_RKB_HOME: fixture.rkb.home, CADRE_RKB_PROJECT_MAP_FILE: fixture.rkb.projectMapFile };
+    } });
+    const result = await resume(true);
+    assert.equal(result.statusCode, 200, JSON.stringify(result.body));
+    assert.match(result.tmuxArgs, /mcp_servers\.rkb\.args=\["[^"]*rkb-mcp-launch\.mjs", "alpha"\]/);
+    assert.equal(result.tmuxArgs.includes(fixture.rkb.home), false);
+    assert.deepEqual(result.stored.mcpCapabilities.preflight.rkb, { state: 'ready', toolCount: 1 });
+
+    const unmapped = await resume(false);
+    assert.deepEqual([unmapped.statusCode, unmapped.body.code, unmapped.tmuxArgs], [503, 'rkb_project_unmapped', '']);
   });
 
   it('rebuilds selected BusinessOS MCP config when resuming Codex', async () => {

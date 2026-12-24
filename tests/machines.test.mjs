@@ -304,6 +304,40 @@ describe('multi-machine slice 1', () => {
     }
   });
 
+  it('refuses a remote session that would have RKB before contacting the worker, and leaves other selections alone', async (t) => {
+    const { config } = await import('../config.mjs');
+    const previous = config.mcpCapabilities;
+    config.mcpCapabilities = { profiles: { 'custom-rkb': ['dueno', 'rkb'] } };
+    t.after(() => { config.mcpCapabilities = previous; });
+    let spawns = 0; let contacts = 0;
+    const peer = http.createServer((req, res) => {
+      contacts += 1;
+      res.setHeader('content-type', 'application/json');
+      if (req.method === 'POST' && req.url === '/api/claude/sessions') spawns += 1;
+      if (req.url === '/api/machine/descriptor') return res.end(JSON.stringify({ machineId: 'rkb-id', protocol: MACHINE_PROTOCOL }));
+      if (req.url === '/api/agents/providers') return res.end(JSON.stringify({ providers: [{ id: 'claude', backendType: 'claude' }] }));
+      return res.end(JSON.stringify({ sessionName: 'remote' }));
+    }).listen(0, '127.0.0.1');
+    await once(peer, 'listening');
+    t.after(() => { peer.close(); hubStore.update((state) => { delete state.machines.rkbpeer; }); });
+    hubStore.update((state) => { state.machines.rkbpeer = { id: 'rkbpeer', url: `http://127.0.0.1:${peer.address().port}`, envId: 'rkb-id', credential: 'rkb-peer-credential' }; });
+    const spawn = (selection) => hub.app.inject({ method: 'POST', url: '/api/claude/sessions', headers: hub.authHeaders,
+      payload: { machine: 'rkbpeer', workDir: '/srv/repo', ...selection } });
+    for (const selection of [{ mcpServers: { add: ['rkb'] } }, { mcpProfile: 'papers-rkb' }, { mcpProfile: 'custom-rkb' },
+      { mcpProfile: 'papers-rkb', mcpServers: { remove: ['rkb'], add: ['rkb'] } }]) {
+      const res = await spawn(selection);
+      assert.deepEqual([res.statusCode, res.json().code], [400, 'mcp_machine_unsupported'], res.body);
+    }
+    assert.equal(contacts, 0);
+    const allowed = [{ mcpProfile: 'papers-rkb', mcpServers: { remove: ['rkb'] } }, { mcpProfile: 'research' }, { mcpServers: { add: ['zotero'] } }, {}];
+    for (const selection of allowed) {
+      const res = await spawn(selection);
+      assert.equal(res.statusCode, 200, res.body);
+      hubStore.update((state) => { delete state.sessions[`claude:${res.json().id}`]; });
+    }
+    assert.equal(spawns, allowed.length);
+  });
+
   it('the child talks to hub rooms; a room message to it stays queued while the worker is down or mismatched, then injects once', async () => {
     const thread = (await hub.app.inject({ method: 'POST', url: '/api/agent-bus/threads', headers: hub.authHeaders,
       payload: { title: 'cross-machine', participants: [{ kind: 'claude', sessionId: 'claude-1' }, { kind: 'claude', sessionId: remoteId }] } })).json().thread;

@@ -643,6 +643,29 @@ describe('Claude stream-json sessions', () => {
     }
   });
 
+  it('gives structured Claude the mapped RKB project, and refuses an unmapped repository', async () => {
+    const fixture = await createRkbFixture();
+    roots.push(fixture.root);
+    const workDir = await fixture.repo('one');
+    await fixture.map({ alpha: [workDir] });
+    const clients = [];
+    const app = Fastify({ logger: false });
+    apps.push(app);
+    await app.register(claudeSessionsPlugin, {
+      streamJsonEnabled: true, sessionRoot: join(fixture.root, 'sessions'),
+      sourceConfig: { agentBusMcpHttp: { host: '127.0.0.1', port: 9876, path: '/mcp' }, rkb: fixture.rkb },
+      mcpDiscovery: async () => ({ authenticated: true }), e2eEvidence: { proven: true, expectedVersion: 'test' },
+      transportFactory() { const client = new FakeTransport(); clients.push(client); return client; },
+    });
+    const create = (dir) => app.inject({ method: 'POST', url: '/api/claude/sessions', payload: { workDir: dir, mcpServers: { add: ['rkb'] } } });
+    const created = await create(workDir);
+    assert.equal(created.statusCode, 200, created.body);
+    const { rkb } = JSON.parse(await readFile(clients[0].startSpec.mcpConfigPath, 'utf8')).mcpServers;
+    assert.equal(rkb.args.at(-1), 'alpha');
+    const refused = await create(await fixture.repo('two'));
+    assert.deepEqual([refused.statusCode, refused.json().code, clients.length], [503, 'rkb_project_unmapped', 1]);
+  });
+
   it('resolves and verifies the RKB project again when a structured session resumes', async () => {
     const fixture = await createRkbFixture();
     roots.push(fixture.root);

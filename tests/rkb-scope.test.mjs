@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { chmod, cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -164,16 +165,26 @@ describe('project-scoped RKB', () => {
     const workDir = await fixture.repo('one');
     const server = () => rkbServerForWorkDir(fixture.rkb, workDir);
     await refused(server(), 'rkb_project_map_invalid');
-    for (const projects of [{ alpha: [workDir], beta: [workDir] }, { '--all': [workDir] }, { Alpha: [workDir] }, { alpha: ['one'] }, { alpha: workDir }]) {
+    for (const projects of [{ alpha: [workDir], beta: [workDir] }, { '--all': [workDir] }, { Alpha: [workDir] }, { alpha: ['one'] }, { alpha: workDir },
+      { alpha: [` ${workDir}`] }, [], '', 123, true, null]) {
       await fixture.map(projects);
       await refused(server(), 'rkb_project_map_invalid');
     }
-    await writeFile(fixture.rkb.projectMapFile, 'PRIVATE not json');
-    await refused(server(), 'rkb_project_map_invalid');
+    for (const text of ['PRIVATE not json', '[]', '""', '123', 'true', 'null']) {
+      await writeFile(fixture.rkb.projectMapFile, text);
+      await refused(server(), 'rkb_project_map_invalid');
+    }
     await fixture.map({ alpha: [workDir] });
     await chmod(fixture.rkb.projectMapFile, 0o644);
     await refused(server(), 'rkb_project_map_invalid');
-    await refused(rkbServerForWorkDir({ ...fixture.rkb, mcpPath: 'rkb-mcp' }, workDir), 'rkb_not_configured');
+    for (const key of ['mcpPath', 'home', 'projectMapFile']) {
+      for (const path of ['', 'relative', ` ${fixture.rkb[key]}`]) {
+        const rkb = { ...fixture.rkb, [key]: path };
+        await refused(rkbServerForWorkDir(rkb, workDir), 'rkb_not_configured');
+        const { servers } = buildMcpCapabilityCatalog({ sourceConfig: { rkb } });
+        assert.equal(servers.find(({ id }) => id === 'rkb').availability.state, 'unconfigured');
+      }
+    }
     await rm(fixture.rkb.home, { recursive: true });
     await refused(server(), 'rkb_store_missing');
   });
@@ -181,7 +192,7 @@ describe('project-scoped RKB', () => {
   it('refuses an adapter that does not confirm exactly this scope, without showing its output', async () => {
     const workDir = await fixture.repo('one');
     await fixture.map({ alpha: [workDir] });
-    for (const mode of ['legacy', 'mismatch', 'version', 'extra', 'id', 'protocol', 'no-jsonrpc', 'old-jsonrpc', 'false-error', 'error', 'garbage', 'huge', 'silent', 'unopenable-store']) {
+    for (const mode of ['legacy', 'mismatch', 'version', 'extra', 'id', 'protocol', 'no-jsonrpc', 'old-jsonrpc', 'false-error', 'error', 'garbage', 'huge', 'silent', 'unopenable-store', 'id-type', 'exit-after-confirm']) {
       await fixture.mode(mode);
       await refused(launch(workDir), 'rkb_scope_unverified');
     }
@@ -200,5 +211,78 @@ describe('project-scoped RKB', () => {
     assert.equal((await show(server)).note, 'alpha-note');
     await fixture.mode('legacy');
     await assert.rejects(show(server), /Connection closed/);
+  });
+
+  describe('launcher', () => {
+    const initialize = (id, extra) => ({ jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'c', version: '1' } }, ...extra });
+    const list = (id) => ({ jsonrpc: '2.0', id, method: 'tools/list' });
+    /** Writes every line at once, as an eager client may, and returns the replies and what the adapter received. */
+    async function exchange(lines, { replies = 0, env = {}, slug = 'alpha' } = {}) {
+      await rm(join(fixture.rkb.home, 'received'), { force: true });
+      const launcher = spawn(process.execPath, [new URL('../scripts/rkb-mcp-launch.mjs', import.meta.url).pathname, slug], {
+        env: { CADRE_RKB_MCP_PATH: fixture.rkb.mcpPath, CADRE_RKB_HOME: fixture.rkb.home, ...env }, stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let out = ''; let err = '';
+      launcher.stderr.on('data', (chunk) => { err += chunk; });
+      launcher.stdin.on('error', () => {});
+      const closed = new Promise((done) => launcher.on('close', done));
+      launcher.stdout.on('data', (chunk) => {
+        out += chunk;
+        if (replies && out.split('\n').length > replies) launcher.stdin.end();
+      });
+      launcher.stdin.write(lines.map((line) => `${typeof line === 'string' ? line : JSON.stringify(line)}\n`).join(''));
+      const code = await closed;
+      const received = await readFile(join(fixture.rkb.home, 'received'), 'utf8').catch(() => '');
+      return { code, err, replies: out.trim() ? out.trim().split('\n').map((line) => JSON.parse(line)) : [], received: received.trim().split('\n').filter(Boolean) };
+    }
+
+    it('uses only the client\'s request ids, for numbers and strings, and keeps early traffic in order', async () => {
+      for (const [first, second] of [[0, 1], [1, 2], ['0', 0], ['init', 'init-2']]) {
+        const seen = await exchange([initialize(first), { jsonrpc: '2.0', method: 'notifications/initialized' }, list(second)], { replies: 2 });
+        assert.deepEqual(seen.replies.map(({ id }) => id), [first, second]);
+        assert.deepEqual(seen.replies[0].result, { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'rkb', version: '1' } });
+        assert.equal(seen.replies[1].result.tools[0].name, 'rkb_show');
+        assert.deepEqual(seen.received, [`${JSON.stringify(first)} initialize`, 'undefined notifications/initialized', `${JSON.stringify(second)} tools/list`]);
+      }
+    });
+
+    it('sends an unverified adapter nothing but the check', async () => {
+      for (const [mode, id] of [['legacy', 0], ['id-type', 0], ['id-type', '5'], ['false-error', 'init']]) {
+        await fixture.mode(mode);
+        const seen = await exchange([initialize(id), { jsonrpc: '2.0', method: 'notifications/initialized' }, list(1)]);
+        assert.deepEqual([seen.code, seen.replies, seen.received], [1, [], [`${JSON.stringify(id)} initialize`]], mode);
+        assert.equal(seen.err, 'RKB adapter did not confirm its project scope\n');
+      }
+    });
+
+    it('starts no adapter for a malformed first message or an untrusted setting', async () => {
+      const first = ['not json', 'null', '[]', list(0), initialize(null), initialize(undefined), initialize(1.5), initialize({}), initialize(0, { jsonrpc: '1.0' }), 'x'.repeat(70_000)];
+      for (const line of first) {
+        const seen = await exchange([line]);
+        assert.deepEqual([seen.code, seen.replies, seen.received], [1, [], []], String(line).slice(0, 40));
+      }
+      for (const options of [{ slug: '--all' }, { env: { CADRE_RKB_HOME: 'store' } }, { env: { CADRE_RKB_MCP_PATH: ` ${fixture.rkb.mcpPath}` } }]) {
+        const seen = await exchange([initialize(0)], options);
+        assert.deepEqual([seen.code, seen.replies, seen.received], [1, [], []]);
+      }
+    });
+  });
+
+  it('serves the mapped project through the Pi MCP extension', async (t) => {
+    const workDir = await fixture.repo('one');
+    await fixture.map({ alpha: [workDir] });
+    const { prepared } = await launch(workDir, { backendType: 'pi', resolved: select({ mcpServers: { add: ['rkb'] } }, 'pi', 'xai') });
+    const env = { CADRE_PI_MCP_CONFIG: prepared.piConfigPath, RKB_HOME: '/session/override' };
+    const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+    const tools = new Map(); const handlers = {};
+    t.after(async () => {
+      await handlers.session_shutdown?.();
+      for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    });
+    Object.assign(process.env, env);
+    const { default: extension } = await import(prepared.piExtensionPath);
+    await extension({ registerTool: (tool) => tools.set(tool.name, tool), on: (name, handler) => { handlers[name] = handler; } });
+    const result = await tools.get('mcp_call').execute('call', { server: 'rkb', tool: 'rkb_show', args: {} });
+    assert.equal(JSON.parse(result.content[0].text).note, 'alpha-note');
   });
 });

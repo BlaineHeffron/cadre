@@ -3,6 +3,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const RKB_SLUG = /^[a-z][a-z0-9_-]{0,63}$/;
+/** Used as written: absolute, never trimmed or resolved against a cwd. */
+export const isTrustedPath = (path) => typeof path === 'string' && isAbsolute(path);
 const LAUNCHER = fileURLToPath(new URL('../../scripts/rkb-mcp-launch.mjs', import.meta.url));
 
 // Messages reach users and logs: never add a path, a slug or a parser error to them.
@@ -36,9 +38,11 @@ async function readProjectMap(path) {
   const info = await stat(path);
   if (!info.isFile() || info.uid !== process.getuid() || info.mode & 0o077) throw new Error('map is not private');
   const map = JSON.parse(await readFile(path, 'utf8'));
+  const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (!isObject(map) || !isObject(map.projects)) throw new Error('map is malformed');
   const entries = Object.entries(map.projects);
   if (map.version !== 1 || !entries.every(([slug, roots]) => RKB_SLUG.test(slug)
-    && Array.isArray(roots) && roots.every((root) => typeof root === 'string' && isAbsolute(root)))) throw new Error('map is malformed');
+    && Array.isArray(roots) && roots.every(isTrustedPath))) throw new Error('map is malformed');
   return entries;
 }
 
@@ -58,7 +62,7 @@ async function resolveRkbProject(mapFile, workDir) {
 
 /** Stdio server for this workDir's one project. The launcher verifies the adapter's scope each time it starts. */
 export async function rkbServerForWorkDir({ mcpPath, home, projectMapFile } = {}, workDir) {
-  if (![mcpPath, home, projectMapFile].every((path) => path && isAbsolute(path))) {
+  if (![mcpPath, home, projectMapFile].every(isTrustedPath)) {
     throw rkbError('rkb_not_configured', 'RKB needs absolute CADRE_RKB_MCP_PATH, CADRE_RKB_HOME and CADRE_RKB_PROJECT_MAP_FILE');
   }
   if (!await stat(home).then((info) => info.isDirectory(), () => false)) {

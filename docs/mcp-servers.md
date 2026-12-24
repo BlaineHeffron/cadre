@@ -263,9 +263,11 @@ server, per session or per collab seat:
    CADRE_RKB_PROJECT_MAP_FILE=/path/to/private/rkb-projects.json
    ```
 
-The map is read at each launch and resume, so edits need no restart. On a worker,
-configure all three on the worker. A resumed session gets the project mapped at
-that moment.
+The map is read at each launch and resume, so edits need no restart. A resumed
+session gets the project mapped at that moment. RKB runs only on the hub: a hub
+request for a session on a worker machine that includes `rkb` is refused. A
+handoff keeps the source's exact servers, removals included, and fails rather
+than continue without RKB if the new session cannot have it.
 
 ### How a session is bound
 
@@ -277,7 +279,9 @@ map entry.
 Each time the agent's CLI starts the server, the launcher starts the adapter with
 `--project <slug>` and an environment of only `PATH=/usr/bin`,
 `HOME=/nonexistent` and `RKB_HOME`. It passes traffic only after that process
-confirms exactly that project. Launch and resume run the same check first.
+confirms exactly that project. Launch and resume run the same check first. The
+adapter speaks only MCP `2025-06-18`, and the launcher answers with that version
+whatever the client offers; a client that cannot use it disconnects.
 
 Any problem stops the launch or resume; there is no unscoped fallback:
 
@@ -285,6 +289,7 @@ Any problem stops the launch or resume; there is no unscoped fallback:
 | --- | --- |
 | `mcp_server_unconfigured` | A path is unset or does not exist |
 | `mcp_provider_unsupported` | The runtime is not Claude, Codex or Pi |
+| `mcp_machine_unsupported` | The session was requested on a worker machine |
 | `sandbox_unsupported` | The `nono` sandbox takes HTTP MCP servers only |
 | `rkb_not_configured` | A path is not absolute |
 | `rkb_store_missing` | `CADRE_RKB_HOME` is not a directory |
@@ -313,6 +318,9 @@ Unset the three variables and restart Cadre, or remove a repository from the map
 to stop new launches and resumes for it. End running sessions that selected
 `rkb`: they keep their server until they exit. A session that recorded `rkb`
 cannot resume while it is unconfigured or unmapped; start a fresh one without it.
+Restart checks that `rkb` is configured before it stops a session, but checks the
+store, map and adapter only afterwards, so a failure there leaves the session
+stopped.
 Nothing in the RKB store changes.
 
 ## Google Ads write setup

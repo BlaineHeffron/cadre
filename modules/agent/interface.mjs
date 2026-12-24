@@ -7,6 +7,7 @@ import { codeModeWarnings } from './runtime-args.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { legacyRootStatePath, runtimeStatePath } from '../ops/runtime-state.mjs';
 import { getPublicMcpCapabilityCatalog } from '../integrations/mcp-server-catalog.mjs';
+import { mcpRequestForResolvedSelection } from '../integrations/mcp-capability-resolver.mjs';
 import { getPublicPromptProfileCatalog, promptProfileDefaultModels } from '../integrations/prompt-profile-catalog.mjs';
 import { publicLaunchSkills } from '../integrations/launch-skills.mjs';
 import { createAgentSessionWorktree } from '../fleet/git-worktree.mjs';
@@ -642,9 +643,10 @@ export function buildAgentInterface({
       metadata: { handoffFrom, ...(detail.ladder ? { ladder: detail.ladder } : {}) },
       _serverAuthContext: input._serverAuthContext,
     };
+    const sourceServerIds = detail.mcpCapabilities?.serverIds;
     const selection = compactBody({
-      mcpProfile: detail.mcpCapabilities?.profileId,
-      mcpServers: detail.mcpCapabilities?.serverIds?.length ? { add: detail.mcpCapabilities.serverIds } : undefined,
+      // Removals travel too, so a server taken out of the source's profile stays out.
+      ...(Array.isArray(sourceServerIds) ? mcpRequestForResolvedSelection(detail.mcpCapabilities) : {}),
       promptProfile: detail.promptProfile,
       skills: detail.skills?.length ? detail.skills : undefined,
     });
@@ -654,7 +656,8 @@ export function buildAgentInterface({
       created = await createInteractiveSession({ ...base, ...selection });
     } catch (error) {
       const code = String(error.code || error.payload?.code || '');
-      if (!HANDOFF_DROPPABLE_ERROR.test(code) || !Object.keys(selection).length) throw error;
+      // A session that has RKB never continues silently without it.
+      if (!HANDOFF_DROPPABLE_ERROR.test(code) || !Object.keys(selection).length || sourceServerIds?.includes('rkb')) throw error;
       dropped.push({ selection, reason: error.message, code });
       created = await createInteractiveSession(base);
     }
