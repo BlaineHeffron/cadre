@@ -293,7 +293,7 @@ test('bootstrap rolls back a backend that ignores its reserved session identity'
   assert.equal(h.store.getThread(h.store.listThreads()[0].id).deliveries.some((delivery) => delivery.status === 'queued'), false);
 });
 
-test('a room default never gives a seat RKB write access, over REST or the spawn tools', async (t) => {
+test('room MCP defaults never give a seat RKB write access, and otherwise combine as before over REST and the spawn tools', async (t) => {
   const h = await createAgentBusHarness(); t.after(() => h.cleanup());
   const { config } = await import('../config.mjs');
   const fixture = await createRkbFixture(); t.after(() => fixture.cleanup());
@@ -320,18 +320,21 @@ test('a room default never gives a seat RKB write access, over REST or the spawn
   const created = () => [h.createdSessions.claude, h.createdSessions.codex].map((list) => list.length);
   const write = { mcpServers: { add: ['rkb-write'] } };
   const drop = { mcpServers: { remove: ['rkb-write'] } };
+  const consent = /must itself select or remove rkb-write/;
+  const last = () => [h.createdSessions.claude.at(-1), h.createdSessions.codex.at(-1)].map((seat) => {
+    const { serverIds } = resolveMcpCapabilities({ request: { mcpProfile: seat.mcpProfile, mcpServers: seat.mcpServers }, provider: 'codex', runtime: 'codex' });
+    return serverIds.filter((id) => id !== 'dueno');
+  });
   for (const spawn of [viaRest, viaTool('spawn_collab_session'), viaTool('spawn_conference_session')]) {
+    const tool = spawn !== viaRest;
     const before = created();
     for (const room of [write, { mcpProfile: 'papers-rkb-write' }, { mcpProfile: 'custom-write' }]) {
-      await assert.rejects(spawn(room, [{}, drop]), /must itself select or remove rkb-write/);
-      await assert.rejects(spawn(room, [{ mcpServers: { add: ['dueno'] } }, drop]), /must itself select or remove rkb-write/);
+      await assert.rejects(spawn(room, [{}, drop]), consent);
+      if (room.mcpProfile) await assert.rejects(spawn(room, [{ mcpServers: { add: ['dueno'] } }, drop]), consent);
     }
+    await assert.rejects(spawn({ mcpProfile: 'papers-rkb' }, [write, {}]), /not both/);
     assert.deepEqual(created(), before);
 
-    const last = () => [h.createdSessions.claude.at(-1), h.createdSessions.codex.at(-1)].map((seat) => {
-      const { serverIds } = resolveMcpCapabilities({ request: { mcpProfile: seat.mcpProfile, mcpServers: seat.mcpServers }, provider: 'codex', runtime: 'codex' });
-      return serverIds.filter((id) => id !== 'dueno');
-    });
     await spawn({ mcpProfile: 'papers-rkb-write' }, [write, drop]);
     assert.deepEqual(last(), [['paper-search', 'rkb-write'], ['paper-search']]);
     // The room's own removal survives a seat that only adds something else.
@@ -339,7 +342,20 @@ test('a room default never gives a seat RKB write access, over REST or the spawn
     assert.deepEqual(last(), [['paper-search'], ['paper-search']]);
     await spawn({}, [{ mcpProfile: 'papers-rkb-write' }, {}]);
     assert.deepEqual(last(), [['paper-search', 'rkb-write'], []]);
-    await assert.rejects(spawn({ mcpProfile: 'papers-rkb' }, [write, {}]), /not both/);
+    // An unrelated profile is not consent: the tools would add the room's rkb-write to it, REST replaces the room's selection.
+    const unrelated = spawn(write, [{ mcpProfile: 'dueno' }, drop]);
+    if (tool) await assert.rejects(unrelated, consent);
+    else { await unrelated; assert.deepEqual(last(), [[], []]); }
+
+    // Everything else combines as before, with or without rkb-write in the room's removals: a seat's mcpServers
+    // replaces the room's in the tools and adjusts it over REST; a seat's profile keeps the room's mcpServers in the tools only.
+    for (const extra of [[], ['rkb-write']]) {
+      await spawn({ mcpProfile: 'dueno', mcpServers: { add: ['paper-search'], remove: extra } }, [{ mcpServers: { add: ['dueno'] } }, {}]);
+      assert.deepEqual(last(), [tool ? [] : ['paper-search'], ['paper-search']]);
+      const research = spawn({ mcpServers: { remove: ['nodus', 'zotero', ...extra] } }, [{ mcpProfile: 'research' }, {}]);
+      if (tool) { await research; assert.deepEqual(last(), [['paper-search'], []]); }
+      else await assert.rejects(research, /not configured/);
+    }
   }
 });
 

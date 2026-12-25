@@ -1,5 +1,6 @@
 // Synthetic RKB adapter. RKB_HOME/<project>.txt is a project's store; RKB_HOME/mode picks a faulty handshake.
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -55,8 +56,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (!write) { send({ id, error: { code: -32602, message: 'Unknown tool' } }); return; }
     const { request_id: requestId, record, ...rest } = params.arguments;
     if (!/^[A-Za-z0-9._:-]{1,128}$/.test(requestId) || record?.kind !== 'note' || !record.title || !record.text || Object.hasOwn(record, 'project') || Object.keys(rest).length) { send({ id, error: { code: -32602, message: 'Invalid arguments' } }); return; }
+    const uid = createHash('md5').update(requestId).digest('hex');
+    // A reused request id fails here, so each intended write needs its own.
+    writeFileSync(join(home, `${project}-${uid}.json`), JSON.stringify({ uid, revision: 1, ...record }), { flag: 'wx' });
     appendFileSync(join(home, `${project}.txt`), record.text);
-    send({ id, result: { content: [{ type: 'text', text: JSON.stringify([{ uid: '0123456789abcdef0123456789abcdef', revision: 1 }]) }] } });
+    send({ id, result: { content: [{ type: 'text', text: JSON.stringify([{ uid, revision: 1 }]) }] } });
+  } else if (method === 'tools/call' && params.arguments.uid) {
+    send({ id, result: { content: [{ type: 'text', text: readFileSync(join(home, `${project}-${params.arguments.uid}.json`), 'utf8') }] } });
   } else if (method === 'tools/call') {
     send({ id, result: { content: [{ type: 'text', text: JSON.stringify({
       initialized, argv: process.argv.slice(2), env: Object.keys(process.env).sort(), cwd: process.cwd(),

@@ -157,6 +157,14 @@ export function buildMonitorMcpServer({ requestImpl }) {
     // With no provider or model, the bootstrap route picks a rung of the given or inherited ladder.
     const open = defaults.roomSpawn === true && !sessionId && !participant.provider && !participant.kind && !participant.model && (ladder || !defaults.model);
     const kind = open ? '' : selection.backendType;
+    // A room's mcpServers applies to seats without their own, but it never gives write access, and its removal of it stays.
+    let mcpServers = participant.mcpServers === undefined ? defaults.mcpServers : participant.mcpServers;
+    if (!sessionId && participant.mcpServers === undefined && mcpServers?.add?.includes('rkb-write')) {
+      throw new Error('Each participant must itself select or remove rkb-write; a room default does not give a seat write access');
+    }
+    if (defaults.mcpServers?.remove?.includes('rkb-write') && !mcpServers?.add?.includes('rkb-write')) {
+      mcpServers = { ...mcpServers, remove: [...(mcpServers?.remove || []), 'rkb-write'] };
+    }
     return {
       kind,
       sessionId,
@@ -170,9 +178,10 @@ export function buildMonitorMcpServer({ requestImpl }) {
       displayName: String(participant.display_name || participant.displayName || defaults.displayName || '').trim(),
       workDir: String(participant.work_dir || participant.workDir || defaults.workDir || '').trim(),
       ...(participant.machine ? { machine: String(participant.machine) } : {}),
-      // Only the seat's own choice: bootstrap applies the room's selection, so a copied default never passes for one.
-      ...(participant.mcpProfile !== undefined ? { mcpProfile: participant.mcpProfile } : {}),
-      ...(participant.mcpServers !== undefined ? { mcpServers: participant.mcpServers } : {}),
+      ...(participant.mcpProfile !== undefined
+        ? { mcpProfile: participant.mcpProfile }
+        : (defaults.mcpProfile !== undefined ? { mcpProfile: defaults.mcpProfile } : {})),
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
       ...(selection.runtime === 'codex' && participant.codexPlugins !== undefined
         ? { codexPlugins: participant.codexPlugins }
         : (selection.runtime === 'codex' && defaults.codexPlugins !== undefined ? { codexPlugins: defaults.codexPlugins } : {})),
@@ -1168,7 +1177,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
             type: 'array',
             minItems: 2,
             maxItems: 2,
-            description: 'Attach session_id or create from provider/model; fields override top-level ones; mcpServers adjusts them.',
+            description: 'Attach session_id or create from provider/model; fields override top-level ones.',
             items: {
               type: 'object',
               properties: {
@@ -1185,7 +1194,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
       },
       handler: async ({ title, projectKey, workDir, worktree, initialTask, ladder, model, thinkingLevel, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, participants }) => {
         const normalizedParticipants = participants.map((participant) =>
-          normalizeParticipant(participant, { roomSpawn: true, ladder, model, thinkingLevel, displayName: title, workDir, codexPlugins, promptProfile })
+          normalizeParticipant(participant, { roomSpawn: true, ladder, model, thinkingLevel, displayName: title, workDir, mcpProfile, mcpServers, codexPlugins, promptProfile })
         );
         const providerStatus = await getAgentProviderStatus();
         assertParticipantsEnabled(normalizedParticipants, providerStatus);
@@ -1228,7 +1237,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
           participants: {
             type: 'array',
             minItems: 2,
-            description: 'Attach session_id or create from provider/model; fields override top-level ones; mcpServers adjusts them.',
+            description: 'Attach session_id or create from provider/model; fields override top-level ones.',
             items: { type: 'object', properties: PARTICIPANT_PROPERTIES, additionalProperties: false },
           },
         },
@@ -1237,7 +1246,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
       },
       handler: async ({ title, projectKey, workDir, worktree, initialTask, model, thinkingLevel, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, participants }) => {
         const normalizedParticipants = participants.map((participant) =>
-          normalizeParticipant(participant, { roomSpawn: true, model, thinkingLevel, displayName: title, workDir, codexPlugins, promptProfile })
+          normalizeParticipant(participant, { roomSpawn: true, model, thinkingLevel, displayName: title, workDir, mcpProfile, mcpServers, codexPlugins, promptProfile })
         );
         const providerStatus = await getAgentProviderStatus();
         assertParticipantsEnabled(normalizedParticipants, providerStatus);

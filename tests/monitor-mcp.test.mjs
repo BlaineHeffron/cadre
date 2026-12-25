@@ -951,6 +951,7 @@ describe('Monitor MCP server', () => {
         thinkingLevel: '',
         displayName: 'Pair task',
         workDir: '/tmp/project',
+        mcpProfile: 'dueno',
         codexPlugins: { add: ['browser@openai-bundled'] },
       },
       {
@@ -963,9 +964,9 @@ describe('Monitor MCP server', () => {
         thinkingLevel: '',
         displayName: 'Pair task',
         workDir: '/tmp/project',
+        mcpProfile: 'dueno',
       },
     ]);
-    assert.equal(requests[1].opts.body.mcpProfile, 'dueno');
     assert.deepEqual(requests[1].opts.body.codexPlugins, { add: ['browser@openai-bundled'] });
     assert.equal(requests[1].opts.body.structured, true);
     assert.equal(result.thread_id, 'thr_collab');

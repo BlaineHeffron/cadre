@@ -323,7 +323,9 @@ reported this way; do not widen permissions to work around it.
 
 Selecting both variants is refused; to switch, remove one and add the other when
 starting a session. In a room each seat must select or remove `rkb-write` itself:
-a room default that includes it refuses any seat that does neither. A resume or
+a room default that includes it refuses any seat that does neither. A
+seat that repeats the room's profile must also add `rkb-write`. A room's removal of
+`rkb-write` stays for its seats in the spawn tools unless a seat adds it back. A resume or
 handoff keeps the recorded variant and checks the grant again; it never falls
 back to `rkb`, and a read session never becomes a write session.
 
@@ -335,10 +337,20 @@ process confirms `rkb/project-scope` as exactly
 read access to a write session, or write access to a read session, is refused.
 
 The grant is per project, not per session: anyone who can start a session in one
-of the project's repositories can then select `rkb-write`. Tool approval is the runtime's
-own: Codex asks before tools not marked read-only, and Claude follows its
-permission mode. A session that runs with full access, the default for
-automated spawns, is not asked before `rkb_write`.
+of the project's repositories can then select `rkb-write`.
+
+Cadre adds no approval step of its own for `rkb_write`, so do not count on a
+prompt. `rkb_write` is marked as not read-only, and Codex is configured to ask
+before such tools, but only where the session's own approval policy asks at all:
+
+| Session | Prompt before `rkb_write` |
+| --- | --- |
+| Terminal Claude or Codex | None; Cadre starts them with approvals bypassed |
+| Pi | None; its MCP bridge calls the tool directly |
+| Structured Claude or Codex | Set by the session's permission mode; none with full access, the default for automated spawns |
+
+Cadre relies on the adapter's scope marker. It does not check the list of tools
+the adapter offers, what `rkb_write` changes, or where.
 
 To revoke, remove the slug from `writeProjects`, or the repository from
 `projects`. New launches, resumes and server restarts are refused at once, but an

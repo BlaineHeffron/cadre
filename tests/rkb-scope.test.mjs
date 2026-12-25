@@ -63,9 +63,10 @@ async function withClient({ command, args, env }, run) {
     return await run(client);
   } finally { await client.close(); }
 }
-const show = (server) => withClient(server, async (client) => JSON.parse((await client.callTool({ name: 'rkb_show', arguments: {} })).content[0].text));
+const show = (server, args = {}) => withClient(server, async (client) => JSON.parse((await client.callTool({ name: 'rkb_show', arguments: args })).content[0].text));
 
-const writeCall = (text) => ({ name: 'rkb_write', arguments: { request_id: 'fixture-01', record: { kind: 'note', title: 'Synthetic note', text } } });
+let writes = 0;
+const writeCall = (text) => ({ name: 'rkb_write', arguments: { request_id: `fixture-${writes += 1}`, record: { kind: 'note', title: 'Synthetic note', text } } });
 const write = (server, text) => withClient(server, (client) => client.callTool(writeCall(text)));
 const READ_TOOLS = ['rkb_projects', 'rkb_search', 'rkb_list', 'rkb_show', 'rkb_links'];
 const note = (project) => readFile(join(fixture.rkb.home, `${project}.txt`), 'utf8');
@@ -233,7 +234,9 @@ describe('project-scoped RKB', () => {
       assert.deepEqual(seen.env.filter((key) => !['PWD', 'OLDPWD', 'SHLVL', '_'].includes(key)), ['HOME', 'PATH', 'RKB_HOME']);
       const { tools } = await withClient(server, (client) => client.listTools());
       assert.deepEqual(tools.map(({ name, annotations }) => [name, annotations.readOnlyHint]), [...READ_TOOLS.map((name) => [name, true]), ['rkb_write', false]]);
-      assert.deepEqual(JSON.parse((await write(server, ` ${backendType}`)).content[0].text), [{ uid: '0123456789abcdef0123456789abcdef', revision: 1 }]);
+      const [{ uid, revision }] = JSON.parse((await write(server, ` ${backendType}`)).content[0].text);
+      assert.match(uid, /^[0-9a-f]{32}$/);
+      assert.deepEqual([revision, await show(server, { uid })], [1, { uid, revision: 1, kind: 'note', title: 'Synthetic note', text: ` ${backendType}` }]);
     }
     assert.deepEqual([await note('alpha'), await note('beta')], ['alpha-note codex claude pi', 'beta-note']);
 
