@@ -1911,10 +1911,26 @@ describe('Codex Sessions module', () => {
     assert.equal(result.statusCode, 200, JSON.stringify(result.body));
     assert.match(result.tmuxArgs, /mcp_servers\.rkb\.args=\["[^"]*rkb-mcp-launch\.mjs", "alpha"\]/);
     assert.equal(result.tmuxArgs.includes(fixture.rkb.home), false);
-    assert.deepEqual(result.stored.mcpCapabilities.preflight.rkb, { state: 'ready', toolCount: 1 });
+    assert.deepEqual(result.stored.mcpCapabilities.preflight.rkb, { state: 'ready', toolCount: 5 });
 
     const unmapped = await resume(false);
     assert.deepEqual([unmapped.statusCode, unmapped.body.code, unmapped.tmuxArgs], [503, 'rkb_project_unmapped', '']);
+  });
+
+  it('resumes a tmux Codex RKB write session only while its project is granted', async () => {
+    const fixture = await createRkbFixture();
+    tempDirs.push(fixture.root);
+    const storedMcpCapabilities = { profileId: 'default', serverIds: ['rkb-write'], catalogVersion: 1 };
+    const resume = (writeProjects) => runResumeScenario({ storedMcpCapabilities, extraEnv: async (workDir) => {
+      await fixture.map({ alpha: [workDir] }, writeProjects);
+      return { CADRE_RKB_MCP_PATH: fixture.rkb.mcpPath, CADRE_RKB_HOME: fixture.rkb.home, CADRE_RKB_PROJECT_MAP_FILE: fixture.rkb.projectMapFile };
+    } });
+    const granted = await resume(['alpha']);
+    assert.equal(granted.statusCode, 200, JSON.stringify(granted.body));
+    assert.match(granted.tmuxArgs, /mcp_servers\.rkb-write\.args=\["[^"]*rkb-mcp-launch\.mjs", "alpha", "--allow-write"\]/);
+    assert.deepEqual(granted.stored.mcpCapabilities.preflight['rkb-write'], { state: 'ready', toolCount: 6 });
+    const revoked = await resume([]);
+    assert.deepEqual([revoked.statusCode, revoked.body.code, revoked.tmuxArgs], [503, 'rkb_write_not_granted', '']);
   });
 
   it('rebuilds selected BusinessOS MCP config when resuming Codex', async () => {

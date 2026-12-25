@@ -23,7 +23,7 @@ export async function createRkbFixture() {
   return {
     root,
     rkb: { mcpPath, home, projectMapFile },
-    map: (projects) => writeFile(projectMapFile, JSON.stringify({ version: 1, projects }), { mode: 0o600 }),
+    map: (projects, writeProjects) => writeFile(projectMapFile, JSON.stringify({ version: 1, projects, writeProjects }), { mode: 0o600 }),
     mode: (value) => writeFile(join(home, 'mode'), value),
     async repo(name) {
       const dir = join(root, name);

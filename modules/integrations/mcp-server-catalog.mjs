@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { config } from '../../config.mjs';
 import { hashJson, stableStringify } from '../ops/state-utils.mjs';
-import { isTrustedPath } from './rkb-scope.mjs';
+import { isRkbServer, isTrustedPath } from './rkb-scope.mjs';
 import { canonicalMcpServerId, remoteMcpAvailability, remoteMcpServer } from './mcp-remote-servers.mjs';
 import { configuredOauthProvidersSync, connectedOauthProvidersSync } from './mcp-oauth.mjs';
 
@@ -64,6 +64,18 @@ const SERVER_DEFINITIONS = Object.freeze([
     required: false,
     requiresExplicitSelection: true,
     permissions: 'Reads one RKB project. Limits RKB tools only, not the session\'s access to host files.',
+  }),
+  server({
+    id: 'rkb-write',
+    label: 'RKB (project-scoped, write)',
+    description: 'Reads and writes the one RKB project mapped to this repository, if the operator granted it write access. Replaces rkb.',
+    category: 'research',
+    providers: NATIVE_MCP_PROVIDERS,
+    runtimes: NATIVE_MCP_RUNTIMES,
+    transport: 'stdio',
+    required: false,
+    requiresExplicitSelection: true,
+    permissions: 'Reads and writes one RKB project. Limits RKB tools only, not the session\'s access to host files.',
   }),
   server({
     id: 'zotero',
@@ -554,6 +566,12 @@ const BUILTIN_PROFILES = Object.freeze({
     description: 'Federated paper search and this repository\'s RKB project, without Zotero or Nodus.',
     serverIds: ['paper-search', 'rkb'],
   }),
+  'papers-rkb-write': profile({
+    id: 'papers-rkb-write',
+    label: 'Papers + RKB (write)',
+    description: 'Federated paper search and write access to this repository\'s RKB project, without Zotero or Nodus.',
+    serverIds: ['paper-search', 'rkb-write'],
+  }),
 });
 
 function deepFreeze(value) {
@@ -616,7 +634,7 @@ function configuredServer(id, sourceConfig, availabilityById) {
   if (id === 'dueno') return true;
   if (id === 'businessos') return configuredBusinessOs(sourceConfig);
   if (['paper-search', 'zotero', 'nodus'].includes(id)) return configuredResearchServer(id, sourceConfig);
-  if (id === 'rkb') {
+  if (isRkbServer(id)) {
     const { mcpPath, home, projectMapFile } = sourceConfig?.rkb || {};
     return [mcpPath, home, projectMapFile].every((path) => isTrustedPath(path) && existsSync(path));
   }

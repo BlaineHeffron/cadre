@@ -324,6 +324,13 @@ export function createAgentBusParticipants({
       error.details = err.details || {};
       throw error;
     }
+    // Write access is chosen seat by seat: a room default is neither a grant nor silently dropped.
+    if (participantMcp.serverIds.includes('rkb-write') && participant.mcpProfile === undefined
+      && !participant.mcpServers?.add?.includes('rkb-write')) {
+      throw Object.assign(new Error(`Participant ${participant.kind} must itself select or remove rkb-write; a room default does not give a seat write access`), {
+        statusCode: 400, code: 'mcp_write_selection_required',
+      });
+    }
     // DeepSeek always runs with the dueno MCP server alone, and its launch refuses a selection or a thinking level, so it
     // drops the defaults; one the participant asks for still reaches the launch, which refuses it.
     const deepseek = resolvedSelection.backendType === 'deepseek';

@@ -31,7 +31,7 @@ import {
   RESEARCH_PLUGIN_REF,
   researchProfilePaths,
 } from './research-profile.mjs';
-import { rkbServerForWorkDir } from './rkb-scope.mjs';
+import { isRkbServer, rkbServerForWorkDir } from './rkb-scope.mjs';
 import { remoteMcpServer, remoteMcpStdioEnv } from './mcp-remote-servers.mjs';
 import {
   clearRemoteMcpServersForSession,
@@ -558,11 +558,11 @@ export async function prepareMcpCapabilityLaunch({
         continue;
       }
 
-      if (id === 'rkb') {
-        const { command, args, env } = await rkbServerForWorkDir(sourceConfig.rkb, workDir);
+      if (isRkbServer(id)) {
+        const { command, args, env } = await rkbServerForWorkDir(sourceConfig.rkb, workDir, { write: id === 'rkb-write' });
         if (backendType === 'codex') {
           codexArgs.push(...codexStdioServerArgs(id, command, args, env, Object.keys(env)),
-            '-c', 'mcp_servers.rkb.default_tools_approval_mode="writes"');
+            '-c', `mcp_servers.${id}.default_tools_approval_mode="writes"`);
           Object.assign(codexEnv, env);
         }
         if (backendType === 'claude') claudeServers[id] = { command, args, env };
@@ -657,8 +657,8 @@ export async function prepareMcpCapabilityLaunch({
       throw error;
     }
 
-    // The plugin bundles Zotero and Nodus, so paper-search runs without it beside RKB or in the papers-rkb profile.
-    const papersOnly = resolved?.profileId === 'papers-rkb' || serverIds.includes('rkb');
+    // The plugin bundles Zotero and Nodus, so paper-search runs without it beside RKB or in a papers-rkb profile.
+    const papersOnly = ['papers-rkb', 'papers-rkb-write'].includes(resolved?.profileId) || serverIds.some(isRkbServer);
     if (backendType === 'codex' && serverIds.some((id) => RESEARCH_IDS.has(id) && !(papersOnly && id === 'paper-search'))) {
       const pluginRef = text(sourceConfig.researchWorkbench?.pluginRef || RESEARCH_PLUGIN_REF);
       codexArgs.unshift('-c', `plugins.${toml(pluginRef)}.enabled=true`);

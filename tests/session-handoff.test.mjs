@@ -225,10 +225,11 @@ describe('POST /api/agents/sessions/:id/handoff', () => {
   });
 
   it('gives the new session exactly the servers the source had, including removals', async () => {
-    const catalog = buildMcpCapabilityCatalog({ availabilityById: Object.fromEntries(['paper-search', 'rkb', 'zotero', 'nodus'].map((id) => [id, true])) });
+    const catalog = buildMcpCapabilityCatalog({ availabilityById: Object.fromEntries(['paper-search', 'rkb', 'rkb-write', 'zotero', 'nodus'].map((id) => [id, true])) });
     for (const [profileId, serverIds] of [
       ['papers-rkb', ['paper-search', 'rkb']], ['papers-rkb', ['dueno', 'paper-search']], ['papers-rkb', []],
-      ['research', ['paper-search']], ['dueno', []], ['removed-profile', ['dueno', 'rkb']], [null, ['dueno']],
+      ['research', ['paper-search']], ['dueno', []], ['removed-profile', ['dueno', 'rkb']],
+      ['papers-rkb-write', ['paper-search', 'rkb-write']], ['papers-rkb-write', ['paper-search']], ['papers-rkb', ['paper-search', 'rkb-write']], [null, ['dueno']],
     ]) {
       const { app, created, handoff } = await buildApp({ mcpCapabilities: { profileId, serverIds } });
       try {
@@ -257,8 +258,8 @@ describe('POST /api/agents/sessions/:id/handoff', () => {
   });
 
   it('fails instead of continuing without RKB when the new session cannot have it', async () => {
-    for (const refuse of ['mcp_provider_unsupported', 'prompt_profile_unknown']) {
-      const { app, created, puts, handoff } = await buildApp({ refuse, mcpCapabilities: { profileId: 'papers-rkb', serverIds: ['rkb'] } });
+    for (const [refuse, id] of [['mcp_provider_unsupported', 'rkb'], ['prompt_profile_unknown', 'rkb'], ['mcp_provider_unsupported', 'rkb-write']]) {
+      const { app, created, puts, handoff } = await buildApp({ refuse, mcpCapabilities: { profileId: 'papers-rkb', serverIds: [id] } });
       try {
         const res = await handoff({ provider: 'openrouter', model: 'some/model' });
         assert.deepEqual([res.statusCode, res.json().code], [400, refuse]);

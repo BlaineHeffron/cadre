@@ -170,12 +170,9 @@ export function buildMonitorMcpServer({ requestImpl }) {
       displayName: String(participant.display_name || participant.displayName || defaults.displayName || '').trim(),
       workDir: String(participant.work_dir || participant.workDir || defaults.workDir || '').trim(),
       ...(participant.machine ? { machine: String(participant.machine) } : {}),
-      ...(participant.mcpProfile !== undefined
-        ? { mcpProfile: participant.mcpProfile }
-        : (defaults.mcpProfile !== undefined ? { mcpProfile: defaults.mcpProfile } : {})),
-      ...(participant.mcpServers !== undefined
-        ? { mcpServers: participant.mcpServers }
-        : (defaults.mcpServers !== undefined ? { mcpServers: defaults.mcpServers } : {})),
+      // Only the seat's own choice: bootstrap applies the room's selection, so a copied default never passes for one.
+      ...(participant.mcpProfile !== undefined ? { mcpProfile: participant.mcpProfile } : {}),
+      ...(participant.mcpServers !== undefined ? { mcpServers: participant.mcpServers } : {}),
       ...(selection.runtime === 'codex' && participant.codexPlugins !== undefined
         ? { codexPlugins: participant.codexPlugins }
         : (selection.runtime === 'codex' && defaults.codexPlugins !== undefined ? { codexPlugins: defaults.codexPlugins } : {})),
@@ -1171,7 +1168,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
             type: 'array',
             minItems: 2,
             maxItems: 2,
-            description: 'Attach session_id or create from provider/model; fields override top-level ones.',
+            description: 'Attach session_id or create from provider/model; fields override top-level ones; mcpServers adjusts them.',
             items: {
               type: 'object',
               properties: {
@@ -1188,7 +1185,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
       },
       handler: async ({ title, projectKey, workDir, worktree, initialTask, ladder, model, thinkingLevel, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, participants }) => {
         const normalizedParticipants = participants.map((participant) =>
-          normalizeParticipant(participant, { roomSpawn: true, ladder, model, thinkingLevel, displayName: title, workDir, mcpProfile, mcpServers, codexPlugins, promptProfile })
+          normalizeParticipant(participant, { roomSpawn: true, ladder, model, thinkingLevel, displayName: title, workDir, codexPlugins, promptProfile })
         );
         const providerStatus = await getAgentProviderStatus();
         assertParticipantsEnabled(normalizedParticipants, providerStatus);
@@ -1231,7 +1228,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
           participants: {
             type: 'array',
             minItems: 2,
-            description: 'Attach session_id or create from provider/model; fields override top-level ones.',
+            description: 'Attach session_id or create from provider/model; fields override top-level ones; mcpServers adjusts them.',
             items: { type: 'object', properties: PARTICIPANT_PROPERTIES, additionalProperties: false },
           },
         },
@@ -1240,7 +1237,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
       },
       handler: async ({ title, projectKey, workDir, worktree, initialTask, model, thinkingLevel, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, participants }) => {
         const normalizedParticipants = participants.map((participant) =>
-          normalizeParticipant(participant, { roomSpawn: true, model, thinkingLevel, displayName: title, workDir, mcpProfile, mcpServers, codexPlugins, promptProfile })
+          normalizeParticipant(participant, { roomSpawn: true, model, thinkingLevel, displayName: title, workDir, codexPlugins, promptProfile })
         );
         const providerStatus = await getAgentProviderStatus();
         assertParticipantsEnabled(normalizedParticipants, providerStatus);

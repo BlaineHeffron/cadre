@@ -56,7 +56,7 @@ workspace-global `.mcp.json`, `.codex/config.toml`, or `.claude/settings.local.j
 | `image-gen` | stdio | ChatGPT login (Codex), SuperGrok login (Grok Build), Google login (Antigravity CLI) | Cadre-owned `scripts/image-gen-mcp.mjs` |
 | `filesystem`, `git`, `fetch`, `memory`, `sequential-thinking`, `time` | stdio | none | maintained MCP reference servers |
 | `espocrm`, `invoice-ninja` | http | API key env | self-hosted; endpoint must be supplied |
-| `rkb` | stdio | none | operator-installed `rkb-mcp` behind `scripts/rkb-mcp-launch.mjs`; see [Project-scoped RKB](#project-scoped-rkb) |
+| `rkb`, `rkb-write` | stdio | none | operator-installed `rkb-mcp` behind `scripts/rkb-mcp-launch.mjs`; see [Project-scoped RKB](#project-scoped-rkb) |
 | `seodata` | stdio | none (optional `SEODATA_API_KEY`) | locally built [`seodata-mcp`](https://github.com/BlaineHeffron/seodata-mcp) |
 | `google-ads` | http | separate Google Ads OAuth grant + developer token | locally hosted `google-ads-mcp` |
 
@@ -229,7 +229,7 @@ it falls back to `http://<HOST>:<PORT>/api/mcp/oauth/callback`.
 ## Project-scoped RKB
 
 `rkb` gives a session read-only tools for one RKB project: the one the operator
-mapped to the session's repository. It is off until configured and is only in the
+mapped to the session's repository. For writes, see [Write sessions](#write-sessions). It is off until configured and is only in the
 `papers-rkb` profile ("Papers + RKB": `paper-search` and `rkb`, without Zotero,
 Nodus, or the Codex research plugin that bundles them). Select it like any other
 server, per session or per collab seat:
@@ -279,7 +279,7 @@ map entry.
 Each time the agent's CLI starts the server, the launcher starts the adapter with
 `--project <slug>` and an environment of only `PATH=/usr/bin`,
 `HOME=/nonexistent` and `RKB_HOME`. It passes traffic only after that process
-confirms exactly that project. Launch and resume run the same check first. The
+confirms exactly that project and, for `rkb`, the read-only version 1 marker. Launch and resume run the same check first. The
 adapter speaks only MCP `2025-06-18`, and the launcher answers with that version
 whatever the client offers; a client that cannot use it disconnects.
 
@@ -293,8 +293,11 @@ Any problem stops the launch or resume; there is no unscoped fallback:
 | `sandbox_unsupported` | The `nono` sandbox takes HTTP MCP servers only |
 | `rkb_not_configured` | A path is not absolute |
 | `rkb_store_missing` | `CADRE_RKB_HOME` is not a directory |
-| `rkb_project_map_invalid` | The map is missing, malformed, not private, or maps the repository twice |
+| `rkb_project_map_invalid` | The map is missing, malformed (including `writeProjects`), not private, or maps the repository twice |
 | `rkb_project_unmapped` | The repository is not in the map |
+| `rkb_write_not_granted` | `rkb-write` was selected, but `writeProjects` does not list the project |
+| `mcp_server_conflict` | `rkb` and `rkb-write` were both selected |
+| `mcp_write_selection_required` | A room default includes `rkb-write` and a seat neither selected nor removed it |
 | `rkb_scope_unverified` | The adapter did not start, could not open the project, or did not confirm the scope |
 
 Adapter output is never shown. To diagnose `rkb_scope_unverified`, run the
@@ -302,26 +305,71 @@ adapter yourself as the Cadre user. A store the adapter cannot open read-only
 (for example an unwritable SQLite WAL store without its `-wal`/`-shm` files) is
 reported this way; do not widen permissions to work around it.
 
+### Write sessions
+
+`rkb-write` is a separate server for the same project: the read tools plus
+`rkb_write`. A session gets it only when both are true:
+
+- The operator lists the project in the map's optional `writeProjects`, exact
+  slugs that are keys of `projects`. Without it nothing is writable. An unknown,
+  duplicate or malformed entry invalidates the whole map, for `rkb` too.
+
+  ```json
+  { "version": 1, "projects": { "example-project": ["/path/to/repo-a"] }, "writeProjects": ["example-project"] }
+  ```
+
+- The session selects it, with `{ "mcpServers": { "add": ["rkb-write"] } }` or
+  the `papers-rkb-write` profile (`paper-search` and `rkb-write`).
+
+Selecting both variants is refused; to switch, remove one and add the other when
+starting a session. In a room each seat must select or remove `rkb-write` itself:
+a room default that includes it refuses any seat that does neither. A resume or
+handoff keeps the recorded variant and checks the grant again; it never falls
+back to `rkb`, and a read session never becomes a write session.
+
+Each time it starts, the launcher reads the map again and resolves the session's
+original work dir. Only if that repository still maps to the same, still granted
+project does it run the adapter with `--project <slug> --allow-write`. It passes traffic only after that
+process confirms `rkb/project-scope` as exactly
+`{"version":2,"project":"<slug>","access":"write"}`. An adapter that confirms
+read access to a write session, or write access to a read session, is refused.
+
+The grant is per project, not per session: anyone who can start a session in one
+of the project's repositories can then select `rkb-write`. Tool approval is the runtime's
+own: Codex asks before tools not marked read-only, and Claude follows its
+permission mode. A session that runs with full access, the default for
+automated spawns, is not asked before `rkb_write`.
+
+To revoke, remove the slug from `writeProjects`, or the repository from
+`projects`. New launches, resumes and server restarts are refused at once, but an
+adapter that is already running keeps write access. Then end each running session
+whose selected servers include `rkb-write` (`DELETE /api/<kind>/sessions/<id>` or
+the dashboard): that stops the agent CLI, and the adapter with it. Stopping only
+the current turn is not enough. Revoking undoes nothing already written.
+
 ### Trust boundary
 
 This limits what the RKB tools return. It does not isolate the host: a session
 runs as the Cadre user, and its other tools can read files and start processes as
 that user, including the store, the map, its launch config and an unscoped `rkb`. Do not use it to keep a project secret
 from a session, and do not select it for untrusted sessions. The RKB adapter
-enforces read-only access; Cadre verifies the scope it declares. Write access,
-network sharing and privileged actions are out of scope. The server is a local
+enforces the project and the read-only or write access; Cadre verifies only what
+it declares. `writeProjects` controls what Cadre launches, not what a process on
+the host can do. Network sharing and privileged actions are out of scope. The server is a local
 stdio child of the agent's CLI, not a background service.
 
 ### Rollback
 
 Unset the three variables and restart Cadre, or remove a repository from the map
 to stop new launches and resumes for it. End running sessions that selected
-`rkb`: they keep their server until they exit. A session that recorded `rkb`
-cannot resume while it is unconfigured or unmapped; start a fresh one without it.
-Restart checks that `rkb` is configured before it stops a session, but checks the
+`rkb` or `rkb-write`: they keep their server until they exit. To turn off writes
+alone, empty `writeProjects`. Before rolling Cadre back to a version without
+`rkb-write`, end those sessions and remove `writeProjects`; older versions ignore
+it and cannot resume such a session. A session that recorded either server cannot resume while it is unconfigured or unmapped; start a fresh one without it.
+Restart checks that RKB is configured before it stops a session, but checks the
 store, map and adapter only afterwards, so a failure there leaves the session
 stopped.
-Nothing in the RKB store changes.
+Rollback changes nothing in the RKB store; notes already written stay.
 
 ## Google Ads write setup
 

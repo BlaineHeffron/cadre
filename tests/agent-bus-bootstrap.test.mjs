@@ -293,6 +293,56 @@ test('bootstrap rolls back a backend that ignores its reserved session identity'
   assert.equal(h.store.getThread(h.store.listThreads()[0].id).deliveries.some((delivery) => delivery.status === 'queued'), false);
 });
 
+test('a room default never gives a seat RKB write access, over REST or the spawn tools', async (t) => {
+  const h = await createAgentBusHarness(); t.after(() => h.cleanup());
+  const { config } = await import('../config.mjs');
+  const fixture = await createRkbFixture(); t.after(() => fixture.cleanup());
+  await fixture.map({});
+  const { resolveMcpCapabilities } = await import('../modules/integrations/mcp-capability-resolver.mjs');
+  const { buildMonitorMcpServer } = await import('../modules/platform/monitor-mcp.mjs');
+  const { rkb, researchWorkbench, mcpCapabilities } = config;
+  Object.assign(config, { rkb: fixture.rkb, researchWorkbench: { ...researchWorkbench, paperSearchPath: process.execPath },
+    mcpCapabilities: { profiles: { 'custom-write': ['rkb-write'] } } });
+  t.after(() => Object.assign(config, { rkb, researchWorkbench, mcpCapabilities }));
+  const post = (payload) => h.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: h.authHeaders, payload });
+  const server = buildMonitorMcpServer({ async requestImpl(path, { body } = {}) {
+    if (path !== '/api/agent-bus/bootstrap') return {};
+    const response = await post(body);
+    if (response.statusCode !== 200) throw Object.assign(new Error(response.json().error), { statusCode: response.statusCode });
+    return response.json();
+  } });
+  const viaTool = (name) => async (room, seats) => server.handleToolCall(name, { title: 'Writes', workDir: fixture.root, ...room,
+    participants: seats.map((seat, index) => ({ provider: ['claude', 'codex'][index], ...seat })) });
+  const viaRest = async (room, seats) => {
+    const response = await post({ ...room, participants: seats.map((seat, index) => ({ kind: ['claude', 'codex'][index], create: true, ...seat })) });
+    if (response.statusCode !== 200) throw new Error(response.json().error);
+  };
+  const created = () => [h.createdSessions.claude, h.createdSessions.codex].map((list) => list.length);
+  const write = { mcpServers: { add: ['rkb-write'] } };
+  const drop = { mcpServers: { remove: ['rkb-write'] } };
+  for (const spawn of [viaRest, viaTool('spawn_collab_session'), viaTool('spawn_conference_session')]) {
+    const before = created();
+    for (const room of [write, { mcpProfile: 'papers-rkb-write' }, { mcpProfile: 'custom-write' }]) {
+      await assert.rejects(spawn(room, [{}, drop]), /must itself select or remove rkb-write/);
+      await assert.rejects(spawn(room, [{ mcpServers: { add: ['dueno'] } }, drop]), /must itself select or remove rkb-write/);
+    }
+    assert.deepEqual(created(), before);
+
+    const last = () => [h.createdSessions.claude.at(-1), h.createdSessions.codex.at(-1)].map((seat) => {
+      const { serverIds } = resolveMcpCapabilities({ request: { mcpProfile: seat.mcpProfile, mcpServers: seat.mcpServers }, provider: 'codex', runtime: 'codex' });
+      return serverIds.filter((id) => id !== 'dueno');
+    });
+    await spawn({ mcpProfile: 'papers-rkb-write' }, [write, drop]);
+    assert.deepEqual(last(), [['paper-search', 'rkb-write'], ['paper-search']]);
+    // The room's own removal survives a seat that only adds something else.
+    await spawn({ mcpProfile: 'papers-rkb-write', ...drop }, [{ mcpServers: { add: ['dueno'] } }, {}]);
+    assert.deepEqual(last(), [['paper-search'], ['paper-search']]);
+    await spawn({}, [{ mcpProfile: 'papers-rkb-write' }, {}]);
+    assert.deepEqual(last(), [['paper-search', 'rkb-write'], []]);
+    await assert.rejects(spawn({ mcpProfile: 'papers-rkb' }, [write, {}]), /not both/);
+  }
+});
+
 test('RKB is selected and removed per collab seat', async (t) => {
   const h = await createAgentBusHarness(); t.after(() => h.cleanup());
   const { config } = await import('../config.mjs');

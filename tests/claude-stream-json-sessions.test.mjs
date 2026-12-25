@@ -748,6 +748,58 @@ describe('Claude stream-json sessions', () => {
     }
   });
 
+  it('checks the RKB write grant again when a structured session resumes, and never turns a read session into a write one', async () => {
+    const fixture = await createRkbFixture();
+    roots.push(fixture.root);
+    const workDir = await fixture.repo('one');
+    const grant = (writeProjects) => fixture.map({ alpha: [workDir] }, writeProjects);
+    await grant(['alpha']);
+    const clients = [];
+    const register = async () => {
+      const app = Fastify({ logger: false });
+      apps.push(app);
+      await app.register(codexSessionsPlugin, {
+        appServerEnabled: true, sessionRoot: join(fixture.root, 'sessions'),
+        sourceConfig: { agentBusMcpHttp: { host: '127.0.0.1', port: 9876, path: '/mcp' }, rkb: fixture.rkb },
+        transportFactory() { const client = new FakeTransport('codex'); clients.push(client); return client; },
+      });
+      return app;
+    };
+    const base = '/api/codex/sessions';
+    const first = await register();
+    const urls = [];
+    for (const id of ['rkb-write', 'rkb']) {
+      const created = await first.inject({ method: 'POST', url: base, payload: { workDir, initialPrompt: 'hello', mcpServers: { add: [id] } } });
+      assert.equal(created.statusCode, 200, created.body);
+      urls.push(`${base}/${created.json().id}`);
+      await waitFor(async () => (await first.inject({ method: 'GET', url: urls.at(-1) })).json().content.includes('Structured reply'));
+    }
+    const { startSpec } = clients[0];
+    assert.match(startSpec.args.join(' '), /mcp_servers\.rkb-write\.args=\["[^"]*rkb-mcp-launch\.mjs", "alpha", "--allow-write"\]/);
+    assert.equal(startSpec.allowedEnvKeys.includes('CADRE_RKB_PROJECT_MAP_FILE'), true);
+    assert.equal(startSpec.args.join(' ').includes(fixture.rkb.projectMapFile), false);
+    await first.close();
+    apps.splice(apps.indexOf(first), 1);
+
+    const second = await register();
+    const [writer, reader] = urls;
+    await waitFor(async () => (await second.inject({ method: 'GET', url: writer })).json().canResume);
+    const resume = (url, payload) => second.inject({ method: 'POST', url: `${url}/resume`, payload });
+    await grant([]);
+    const revoked = await resume(writer);
+    assert.deepEqual([revoked.statusCode, revoked.json().code], [503, 'rkb_write_not_granted'], revoked.body);
+    assert.doesNotMatch(revoked.body, /PRIVATE|private-store|projects\.json|alpha/);
+    assert.equal(clients.some((client) => client.attachSpec), false);
+    await grant(['alpha']);
+    const read = await resume(reader, { mcpServers: { add: ['rkb-write'], remove: ['rkb'] } });
+    assert.equal(read.statusCode, 200, read.body);
+    assert.match(clients.at(-1).attachSpec.args.join(' '), /mcp_servers\.rkb\.args=\["[^"]*rkb-mcp-launch\.mjs", "alpha"\]/);
+    assert.doesNotMatch(clients.at(-1).attachSpec.args.join(' '), /rkb-write|allow-write/);
+    const resumed = await resume(writer);
+    assert.equal(resumed.statusCode, 200, resumed.body);
+    assert.match(clients.at(-1).attachSpec.args.join(' '), /"--allow-write"/);
+  });
+
   it('keeps interactive Codex on the tmux provider unless opted in', () => {
     assert.equal(isCodexAppServerEnabled(''), false);
     assert.equal(isCodexAppServerEnabled('0'), false);

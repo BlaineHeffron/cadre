@@ -45,12 +45,12 @@ const launch = (workDir, { backendType = 'codex', resolved = select({ mcpServers
 });
 
 /** The rkb server exactly as the rendered launch hands it to the agent. */
-async function renderedServer(backendType, { prepared, codexEnv }) {
+async function renderedServer(backendType, { prepared, codexEnv }, id = 'rkb') {
   if (backendType !== 'codex') {
     const path = backendType === 'claude' ? prepared.claudeConfigPath : prepared.piConfigPath;
-    return JSON.parse(await readFile(path, 'utf8')).mcpServers.rkb;
+    return JSON.parse(await readFile(path, 'utf8')).mcpServers[id];
   }
-  const value = (key) => JSON.parse(prepared.codexArgs.find((arg) => arg.startsWith(`mcp_servers.rkb.${key}=`)).split('=').slice(1).join('='));
+  const value = (key) => JSON.parse(prepared.codexArgs.find((arg) => arg.startsWith(`mcp_servers.${id}.${key}=`)).split('=').slice(1).join('='));
   return { command: value('command'), args: value('args'), env: Object.fromEntries(value('env_vars').map((key) => [key, codexEnv[key]])) };
 }
 
@@ -64,6 +64,11 @@ async function withClient({ command, args, env }, run) {
   } finally { await client.close(); }
 }
 const show = (server) => withClient(server, async (client) => JSON.parse((await client.callTool({ name: 'rkb_show', arguments: {} })).content[0].text));
+
+const writeCall = (text) => ({ name: 'rkb_write', arguments: { request_id: 'fixture-01', record: { kind: 'note', title: 'Synthetic note', text } } });
+const write = (server, text) => withClient(server, (client) => client.callTool(writeCall(text)));
+const READ_TOOLS = ['rkb_projects', 'rkb_search', 'rkb_list', 'rkb_show', 'rkb_links'];
+const note = (project) => readFile(join(fixture.rkb.home, `${project}.txt`), 'utf8');
 
 const PRIVATE = /PRIVATE|private-store|projects\.json|cadre-rkb-|alpha|beta/;
 async function refused(promise, code) {
@@ -82,7 +87,7 @@ describe('project-scoped RKB', () => {
       const resolved = select({ mcpProfile: 'papers-rkb' }, backendType, provider);
       assert.deepEqual(resolved.serverIds, ['paper-search', 'rkb']);
       const result = await launch(workDir, { backendType, resolved });
-      assert.deepEqual(result.preflight, { 'paper-search': { state: 'ready' }, rkb: { state: 'ready', toolCount: 1 } });
+      assert.deepEqual(result.preflight, { 'paper-search': { state: 'ready' }, rkb: { state: 'ready', toolCount: 5 } });
       assert.doesNotMatch(JSON.stringify(sanitizedMcpSnapshot(resolved, result.preflight)), PRIVATE);
       const args = result.prepared.codexArgs.join(' ');
       assert.doesNotMatch(args, /zotero|nodus|plugins\.|private-store|projects\.json/);
@@ -204,6 +209,126 @@ describe('project-scoped RKB', () => {
     await refused(launch(workDir), 'rkb_scope_unverified');
   });
 
+  it('gives write access to a granted project only, on every supported runtime and through aliases and linked worktrees', async () => {
+    const workDir = await fixture.repo('one');
+    const other = await fixture.repo('two');
+    const alias = join(fixture.root, 'alias');
+    const linked = join(fixture.root, 'linked');
+    await symlink(workDir, alias);
+    await git(workDir, 'worktree', 'add', '-q', linked);
+    await fixture.map({ alpha: [workDir], beta: [other] }, ['alpha']);
+    for (const [index, [backendType, provider]] of RUNTIMES.entries()) {
+      const resolved = select({ mcpProfile: 'papers-rkb-write' }, backendType, provider);
+      assert.deepEqual(resolved.serverIds, ['paper-search', 'rkb-write']);
+      const result = await launch([workDir, alias, linked][index], { backendType, resolved });
+      assert.deepEqual(result.preflight['rkb-write'], { state: 'ready', toolCount: 6 });
+      assert.doesNotMatch(JSON.stringify(sanitizedMcpSnapshot(resolved, result.preflight)), PRIVATE);
+      const args = result.prepared.codexArgs.join(' ');
+      assert.doesNotMatch(args, /zotero|nodus|plugins\.|private-store|projects\.json/);
+      if (backendType === 'codex') assert.match(args, /mcp_servers\.rkb-write\.default_tools_approval_mode="writes"/);
+
+      const server = await renderedServer(backendType, result, 'rkb-write');
+      const seen = await show(server);
+      assert.deepEqual(seen.argv, ['--project', 'alpha', '--allow-write']);
+      assert.deepEqual(seen.env.filter((key) => !['PWD', 'OLDPWD', 'SHLVL', '_'].includes(key)), ['HOME', 'PATH', 'RKB_HOME']);
+      const { tools } = await withClient(server, (client) => client.listTools());
+      assert.deepEqual(tools.map(({ name, annotations }) => [name, annotations.readOnlyHint]), [...READ_TOOLS.map((name) => [name, true]), ['rkb_write', false]]);
+      assert.deepEqual(JSON.parse((await write(server, ` ${backendType}`)).content[0].text), [{ uid: '0123456789abcdef0123456789abcdef', revision: 1 }]);
+    }
+    assert.deepEqual([await note('alpha'), await note('beta')], ['alpha-note codex claude pi', 'beta-note']);
+
+    const writer = select({ mcpServers: { add: ['rkb-write'] } });
+    await refused(launch(other, { resolved: writer }), 'rkb_write_not_granted');
+    await refused(launch(await fixture.repo('three'), { resolved: writer }), 'rkb_project_unmapped');
+    // A grant changes nothing for a read-only session.
+    const reader = await renderedServer('codex', await launch(workDir));
+    assert.deepEqual([(await show(reader)).argv, Object.keys(reader.env)], [['--project', 'alpha'], ['CADRE_RKB_MCP_PATH', 'CADRE_RKB_HOME']]);
+    await assert.rejects(write(reader, 'no'), /Unknown tool/);
+  });
+
+  it('refuses both variants together, implicit upgrades and unsupported runtimes', () => fixture.map({}).then(() => {
+    const both = { code: 'mcp_server_conflict', statusCode: 400 };
+    assert.throws(() => select({ mcpServers: { add: ['rkb', 'rkb-write'] } }), both);
+    assert.throws(() => select({ mcpProfile: 'papers-rkb', mcpServers: { add: ['rkb-write'] } }), both);
+    assert.throws(() => select({ mcpProfile: 'papers-rkb-write', mcpServers: { add: ['rkb'] } }), both);
+    const catalog = buildMcpCapabilityCatalog({ sourceConfig: { ...sourceConfig(), mcpCapabilities: { profiles: { custom: ['rkb', 'rkb-write'] } } } });
+    const custom = (mcpServers) => resolveMcpCapabilities({ request: { mcpProfile: 'custom', mcpServers }, runtime: 'codex', provider: 'codex', catalog });
+    assert.throws(() => custom({}), both);
+    assert.deepEqual(custom({ remove: ['rkb-write'] }).serverIds, ['rkb']);
+    assert.deepEqual(select({ mcpProfile: 'papers-rkb-write', mcpServers: { remove: ['rkb-write'] } }).serverIds, ['paper-search']);
+    assert.deepEqual(select({ mcpProfile: 'papers-rkb-write', mcpServers: { remove: ['rkb'] } }).serverIds, ['paper-search', 'rkb-write']);
+    for (const runtime of ['deepseek', 'agy']) {
+      assert.throws(() => select({ mcpServers: { add: ['rkb-write'] } }, runtime), { code: 'mcp_provider_unsupported' });
+    }
+    const { profiles } = buildMcpCapabilityCatalog({ sourceConfig: {} });
+    assert.deepEqual(profiles.filter(({ serverIds }) => serverIds.includes('rkb-write')).map(({ id }) => id), ['papers-rkb-write']);
+  }));
+
+  it('refuses a malformed write grant for every RKB session', async () => {
+    const workDir = await fixture.repo('one');
+    for (const grant of [null, 'alpha', { alpha: true }, [null], [['alpha']], ['unknown'], ['Alpha'], [' alpha'], ['*'], ['alpha', 'alpha']]) {
+      await fixture.map({ alpha: [workDir] }, grant);
+      for (const write of [false, true]) await refused(rkbServerForWorkDir(fixture.rkb, workDir, { write }), 'rkb_project_map_invalid');
+    }
+    await fixture.map({ alpha: [workDir] }, []);
+    await refused(rkbServerForWorkDir(fixture.rkb, workDir, { write: true }), 'rkb_write_not_granted');
+  });
+
+  it('refuses an adapter that confirms the other access mode, or write access inexactly', async () => {
+    const workDir = await fixture.repo('one');
+    await fixture.map({ alpha: [workDir] }, ['alpha']);
+    const writer = select({ mcpServers: { add: ['rkb-write'] } });
+    for (const mode of ['legacy', 'mismatch', 'version', 'extra', 'other-access', 'no-access', 'read-access', 'protocol', 'id-type']) {
+      await fixture.mode(mode);
+      await refused(launch(workDir, { resolved: writer }), 'rkb_scope_unverified');
+    }
+    await fixture.mode('other-access');
+    await refused(launch(workDir), 'rkb_scope_unverified');
+  });
+
+  it('starts no write adapter from a cached config once the grant or the repository mapping has changed', async () => {
+    const one = await fixture.repo('one');
+    const two = await fixture.repo('two');
+    const linked = join(fixture.root, 'linked');
+    await git(one, 'worktree', 'add', '-q', linked);
+    const good = async () => { await rm(fixture.rkb.projectMapFile, { force: true }); await fixture.map({ alpha: [one, two] }, ['alpha']); };
+    await good();
+    const resolved = select({ mcpServers: { add: ['rkb-write'] } });
+    const startedFile = join(fixture.rkb.home, 'started');
+    const startsNothing = async (server) => {
+      await rm(startedFile, { force: true });
+      await assert.rejects(show(server), /Connection closed/);
+      await assert.rejects(readFile(startedFile), { code: 'ENOENT' });
+    };
+    const changes = [
+      () => fixture.map({ alpha: [one, two] }),
+      () => fixture.map({ alpha: [one, two] }, ['alpha', 'alpha']),
+      () => fixture.map({ alpha: [two] }, ['alpha']),
+      () => fixture.map({ alpha: [two], beta: [one] }, ['alpha']),
+      () => fixture.map({ alpha: [two], beta: [one] }, ['alpha', 'beta']),
+      () => fixture.map({ alpha: [one], beta: [one] }, ['alpha', 'beta']),
+      () => chmod(fixture.rkb.projectMapFile, 0o644),
+      () => rm(fixture.rkb.projectMapFile),
+    ];
+    let server;
+    for (const workDir of [one, linked]) {
+      server = await renderedServer('codex', await launch(workDir, { resolved }), 'rkb-write');
+      for (const change of changes) {
+        await change();
+        await startsNothing(server);
+        await good();
+        const seen = await show(server);
+        assert.deepEqual([seen.note, seen.argv], ['alpha-note', ['--project', 'alpha', '--allow-write']]);
+      }
+    }
+    await rm(join(one, '.git', 'worktrees', 'linked'), { recursive: true });
+    await startsNothing(server);
+    // A fresh launch follows the new mapping instead.
+    await fixture.map({ alpha: [two], beta: [one] }, ['alpha', 'beta']);
+    const moved = await show(await renderedServer('codex', await launch(one, { resolved }), 'rkb-write'));
+    assert.deepEqual([moved.note, moved.argv], ['beta-note', ['--project', 'beta', '--allow-write']]);
+  });
+
   it('verifies the serving process again after a passing preflight', async () => {
     const workDir = await fixture.repo('one');
     await fixture.map({ alpha: [workDir] });
@@ -217,9 +342,9 @@ describe('project-scoped RKB', () => {
     const initialize = (id, extra) => ({ jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'c', version: '1' } }, ...extra });
     const list = (id) => ({ jsonrpc: '2.0', id, method: 'tools/list' });
     /** Writes every line at once, as an eager client may, and returns the replies and what the adapter received. */
-    async function exchange(lines, { replies = 0, env = {}, slug = 'alpha' } = {}) {
+    async function exchange(lines, { replies = 0, env = {}, slug = 'alpha', flags = [] } = {}) {
       await rm(join(fixture.rkb.home, 'received'), { force: true });
-      const launcher = spawn(process.execPath, [new URL('../scripts/rkb-mcp-launch.mjs', import.meta.url).pathname, slug], {
+      const launcher = spawn(process.execPath, [new URL('../scripts/rkb-mcp-launch.mjs', import.meta.url).pathname, slug, ...flags], {
         env: { CADRE_RKB_MCP_PATH: fixture.rkb.mcpPath, CADRE_RKB_HOME: fixture.rkb.home, ...env }, stdio: ['pipe', 'pipe', 'pipe'],
       });
       let out = ''; let err = '';
@@ -241,7 +366,7 @@ describe('project-scoped RKB', () => {
         const seen = await exchange([initialize(first), { jsonrpc: '2.0', method: 'notifications/initialized' }, list(second)], { replies: 2 });
         assert.deepEqual(seen.replies.map(({ id }) => id), [first, second]);
         assert.deepEqual(seen.replies[0].result, { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'rkb', version: '1' } });
-        assert.equal(seen.replies[1].result.tools[0].name, 'rkb_show');
+        assert.deepEqual(seen.replies[1].result.tools.map(({ name }) => name), READ_TOOLS);
         assert.deepEqual(seen.received, [`${JSON.stringify(first)} initialize`, 'undefined notifications/initialized', `${JSON.stringify(second)} tools/list`]);
       }
     });
@@ -255,13 +380,36 @@ describe('project-scoped RKB', () => {
       }
     });
 
+    it('forwards an eager write only to an adapter that confirmed write access', async () => {
+      const workDir = await fixture.repo('one');
+      await fixture.map({ alpha: [workDir] }, ['alpha']);
+      const options = { flags: ['--allow-write'], env: { CADRE_RKB_PROJECT_MAP_FILE: fixture.rkb.projectMapFile, CADRE_RKB_WORK_DIR: workDir } };
+      const lines = [initialize(1), { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: writeCall(' eager') }];
+      for (const mode of ['other-access', 'legacy', 'id-type']) {
+        await fixture.mode(mode);
+        const seen = await exchange(lines, options);
+        assert.deepEqual([seen.code, seen.replies, seen.received], [1, [], ['1 initialize']], mode);
+        assert.equal(seen.err, 'RKB adapter did not confirm its project scope\n');
+      }
+      assert.equal(await note('alpha'), 'alpha-note');
+      await fixture.mode('');
+      const seen = await exchange(lines, { ...options, replies: 2 });
+      assert.deepEqual(seen.replies[0].result.serverInfo, { name: 'rkb-write', version: '1' });
+      assert.deepEqual([seen.replies.length, seen.received.at(-1), await note('alpha')], [2, '2 tools/call', 'alpha-note eager']);
+    });
+
     it('starts no adapter for a malformed first message or an untrusted setting', async () => {
       const first = ['not json', 'null', '[]', list(0), initialize(null), initialize(undefined), initialize(1.5), initialize({}), initialize(0, { jsonrpc: '1.0' }), 'x'.repeat(70_000)];
       for (const line of first) {
         const seen = await exchange([line]);
         assert.deepEqual([seen.code, seen.replies, seen.received], [1, [], []], String(line).slice(0, 40));
       }
-      for (const options of [{ slug: '--all' }, { env: { CADRE_RKB_HOME: 'store' } }, { env: { CADRE_RKB_MCP_PATH: ` ${fixture.rkb.mcpPath}` } }]) {
+      const workDir = await fixture.repo('one');
+      await fixture.map({ alpha: [workDir] }, ['alpha']);
+      const grant = { CADRE_RKB_PROJECT_MAP_FILE: fixture.rkb.projectMapFile, CADRE_RKB_WORK_DIR: workDir };
+      for (const options of [{ flags: ['--allow-write'] }, { flags: ['--allow-write'], slug: 'beta', env: grant },
+        { flags: ['--allow-write'], env: { ...grant, CADRE_RKB_WORK_DIR: 'one' } },
+        { flags: ['--allow-write', '--all'], env: grant }, { flags: ['--write'], env: grant }, { slug: '--all' }, { env: { CADRE_RKB_HOME: 'store' } }, { env: { CADRE_RKB_MCP_PATH: ` ${fixture.rkb.mcpPath}` } }]) {
         const seen = await exchange([initialize(0)], options);
         assert.deepEqual([seen.code, seen.replies, seen.received], [1, [], []]);
       }
