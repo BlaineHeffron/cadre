@@ -199,6 +199,9 @@ export function resolveMcpCapabilities({
   const forcedIds = requiredIds.filter((id) => !selected.has(id));
   for (const id of requiredIds) selected.add(id);
   const serverIds = catalog.servers.map((entry) => entry.id).filter((id) => selected.has(id));
+  if (selected.has('rkb') && selected.has('rkb-write')) {
+    throw new McpCapabilityError('mcp_server_conflict', 'Select either rkb (read-only) or rkb-write, not both; remove the other one explicitly');
+  }
   if (serverIds.length > 0 && (!String(provider || '').trim() || !String(runtime || '').trim())) {
     throw new McpCapabilityError(
       'mcp_resolver_missing_context',

@@ -16,6 +16,7 @@ export async function createRkbFixture() {
   const home = join(root, 'private-store');
   const mcpPath = join(root, 'rkb-mcp');
   const projectMapFile = join(root, 'projects.json');
+  const socket = join(home, 'queue.sock');
   await mkdir(home);
   await writeFile(join(home, 'alpha.txt'), 'alpha-note');
   await writeFile(join(home, 'beta.txt'), 'beta-note');
@@ -23,7 +24,10 @@ export async function createRkbFixture() {
   return {
     root,
     rkb: { mcpPath, home, projectMapFile },
+    socket,
     map: (projects) => writeFile(projectMapFile, JSON.stringify({ version: 1, projects }), { mode: 0o600 }),
+    /** What the RKB queue allows, such as { alpha: 'write', beta: 'read' }. Unlisted projects are held. */
+    serve: (access) => writeFile(socket, JSON.stringify(access)),
     mode: (value) => writeFile(join(home, 'mode'), value),
     async repo(name) {
       const dir = join(root, name);

@@ -157,6 +157,17 @@ export function buildMonitorMcpServer({ requestImpl }) {
     // With no provider or model, the bootstrap route picks a rung of the given or inherited ladder.
     const open = defaults.roomSpawn === true && !sessionId && !participant.provider && !participant.kind && !participant.model && (ladder || !defaults.model);
     const kind = open ? '' : selection.backendType;
+    // A room's mcpServers applies to seats without their own. If it adds rkb-write (an add wins over a removal), neither is
+    // copied: the bootstrap route requires each seat's own choice. If it only removes rkb-write, that stays for every seat.
+    const roomAddsWrite = defaults.mcpServers?.add?.includes('rkb-write');
+    let mcpServers = participant.mcpServers === undefined ? defaults.mcpServers : participant.mcpServers;
+    if (roomAddsWrite && participant.mcpServers === undefined) {
+      const others = (ids = []) => ids.filter((id) => id !== 'rkb-write');
+      mcpServers = { ...mcpServers, add: others(mcpServers.add), remove: others(mcpServers.remove) };
+    }
+    if (!roomAddsWrite && defaults.mcpServers?.remove?.includes('rkb-write') && ![...(mcpServers?.add || []), ...(mcpServers?.remove || [])].includes('rkb-write')) {
+      mcpServers = { ...mcpServers, remove: [...(mcpServers?.remove || []), 'rkb-write'] };
+    }
     return {
       kind,
       sessionId,
@@ -173,9 +184,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
       ...(participant.mcpProfile !== undefined
         ? { mcpProfile: participant.mcpProfile }
         : (defaults.mcpProfile !== undefined ? { mcpProfile: defaults.mcpProfile } : {})),
-      ...(participant.mcpServers !== undefined
-        ? { mcpServers: participant.mcpServers }
-        : (defaults.mcpServers !== undefined ? { mcpServers: defaults.mcpServers } : {})),
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
       ...(selection.runtime === 'codex' && participant.codexPlugins !== undefined
         ? { codexPlugins: participant.codexPlugins }
         : (selection.runtime === 'codex' && defaults.codexPlugins !== undefined ? { codexPlugins: defaults.codexPlugins } : {})),

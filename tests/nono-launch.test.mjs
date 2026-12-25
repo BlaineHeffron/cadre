@@ -10,6 +10,8 @@ import { createAgentSessionsProvider, renderAgentSessionLaunch } from '../module
 import { RESEARCH_PROFILE_ID } from '../modules/integrations/research-profile.mjs';
 import { seedClaudeWorkspaceTrust } from '../modules/platform/mcp-seed.mjs';
 import { CODEX_NOTIFY_ARGS } from '../modules/agent/hook-events.mjs';
+import { config } from '../config.mjs';
+import { createRkbFixture } from './helpers/rkb-fixture.mjs';
 
 const run = promisify(execFile);
 const git = (cwd, ...args) => run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args]);
@@ -170,6 +172,17 @@ test('seedClaudeWorkspaceTrust writes to an explicit config path', async (t) => 
   await writeFile(configPath, '{"hasCompletedOnboarding":true}');
   await seedClaudeWorkspaceTrust(wt, { configPath });
   assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), { hasCompletedOnboarding: true, projects: { [wt]: { hasTrustDialogAccepted: true } } });
+});
+
+test('createSession rejects nono for RKB write sessions before launch', async (t) => {
+  const rkb = await createRkbFixture(); t.after(() => rkb.cleanup());
+  await rkb.map({});
+  const previous = config.rkb;
+  config.rkb = rkb.rkb;
+  process.env.CADRE_SANDBOX = 'nono';
+  t.after(() => { config.rkb = previous; delete process.env.CADRE_SANDBOX; });
+  await assert.rejects(createAgentSessionsProvider('claude').createSession({ workDir: tmpdir(), sandbox: 'nono',
+    mcpServers: { add: ['rkb-write'] } }), { code: 'sandbox_unsupported', statusCode: 400 });
 });
 
 test('createSession rejects nono for Pi, the Codex research safe runtime, added plugins and stdio/research MCP before launch', async (t) => {

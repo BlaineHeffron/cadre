@@ -8,6 +8,7 @@ import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { legacyRootStatePath, runtimeStatePath } from '../ops/runtime-state.mjs';
 import { getPublicMcpCapabilityCatalog } from '../integrations/mcp-server-catalog.mjs';
 import { mcpRequestForResolvedSelection } from '../integrations/mcp-capability-resolver.mjs';
+import { isRkbServer } from '../integrations/rkb-scope.mjs';
 import { getPublicPromptProfileCatalog, promptProfileDefaultModels } from '../integrations/prompt-profile-catalog.mjs';
 import { publicLaunchSkills } from '../integrations/launch-skills.mjs';
 import { createAgentSessionWorktree } from '../fleet/git-worktree.mjs';
@@ -659,7 +660,7 @@ export function buildAgentInterface({
     } catch (error) {
       const code = String(error.code || error.payload?.code || '');
       // A session that has RKB never continues silently without it.
-      if (!HANDOFF_DROPPABLE_ERROR.test(code) || !Object.keys(selection).length || sourceServerIds?.includes('rkb')) throw error;
+      if (!HANDOFF_DROPPABLE_ERROR.test(code) || !Object.keys(selection).length || sourceServerIds?.some(isRkbServer)) throw error;
       dropped.push({ selection, reason: error.message, code });
       created = await createInteractiveSession(base);
     }

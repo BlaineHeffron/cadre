@@ -293,6 +293,91 @@ test('bootstrap rolls back a backend that ignores its reserved session identity'
   assert.equal(h.store.getThread(h.store.listThreads()[0].id).deliveries.some((delivery) => delivery.status === 'queued'), false);
 });
 
+test('room MCP defaults never give a seat RKB write access, and otherwise combine as before over REST and the spawn tools', async (t) => {
+  const h = await createAgentBusHarness(); t.after(() => h.cleanup());
+  const { config } = await import('../config.mjs');
+  const fixture = await createRkbFixture(); t.after(() => fixture.cleanup());
+  await fixture.map({});
+  const { resolveMcpCapabilities } = await import('../modules/integrations/mcp-capability-resolver.mjs');
+  const { buildMonitorMcpServer } = await import('../modules/platform/monitor-mcp.mjs');
+  const { rkb, researchWorkbench, mcpCapabilities } = config;
+  Object.assign(config, { rkb: fixture.rkb, researchWorkbench: { ...researchWorkbench, paperSearchPath: process.execPath },
+    mcpCapabilities: { profiles: { 'custom-write': ['rkb-write'] } } });
+  t.after(() => Object.assign(config, { rkb, researchWorkbench, mcpCapabilities }));
+  const post = (payload) => h.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: h.authHeaders, payload });
+  const ok = (response) => {
+    if (response.statusCode !== 200) throw Object.assign(new Error(response.json().error), { statusCode: response.statusCode, code: response.json().code });
+    return response.json();
+  };
+  let wire;
+  const server = buildMonitorMcpServer({ async requestImpl(path, { body } = {}) {
+    if (path !== '/api/agent-bus/bootstrap') return {};
+    wire = body;
+    return ok(await post(body));
+  } });
+  const viaTool = (name) => async (room, seats) => server.handleToolCall(name, { title: 'Writes', workDir: fixture.root, ...room,
+    participants: seats.map((seat, index) => ({ provider: ['claude', 'codex'][index], ...seat })) });
+  const viaRest = async (room, seats) => ok(await post({ ...room,
+    participants: seats.map((seat, index) => ({ kind: ['claude', 'codex'][index], create: true, ...seat })) }));
+  const created = () => [h.createdSessions.claude, h.createdSessions.codex].map((list) => list.length);
+  const write = { mcpServers: { add: ['rkb-write'] } };
+  const drop = { mcpServers: { remove: ['rkb-write'] } };
+  const both = { mcpServers: { add: ['rkb-write'], remove: ['rkb-write'] } }; // The add wins.
+  const consent = { code: 'mcp_write_selection_required', statusCode: 400 };
+  const last = () => [h.createdSessions.claude.at(-1), h.createdSessions.codex.at(-1)].map((seat) => {
+    const { serverIds } = resolveMcpCapabilities({ request: { mcpProfile: seat.mcpProfile, mcpServers: seat.mcpServers }, provider: 'codex', runtime: 'codex' });
+    return serverIds.filter((id) => id !== 'dueno');
+  });
+  for (const spawn of [viaRest, viaTool('spawn_collab_session'), viaTool('spawn_conference_session')]) {
+    const tool = spawn !== viaRest;
+    const before = created();
+    for (const room of [write, both, { mcpProfile: 'papers-rkb-write' }, { mcpProfile: 'custom-write' }]) {
+      // Neither silence, another server, an unrelated profile nor the room's own profile is a choice, in either seat.
+      for (const seat of [{}, { mcpServers: { add: ['dueno'] } }, { mcpServers: { add: ['paper-search'] } }, { mcpProfile: 'dueno' },
+        ...(room.mcpProfile ? [{ mcpProfile: room.mcpProfile }] : [])]) {
+        await assert.rejects(spawn(room, [seat, drop]), consent);
+        await assert.rejects(spawn(room, [drop, seat]), consent);
+      }
+    }
+    await assert.rejects(spawn({ mcpProfile: 'papers-rkb' }, [write, {}]), /not both/);
+    assert.deepEqual(created(), before);
+
+    await spawn({ mcpProfile: 'papers-rkb-write' }, [write, drop]);
+    assert.deepEqual(last(), [['paper-search', 'rkb-write'], ['paper-search']]);
+    // The room's own removal survives a seat that only adds something else.
+    await spawn({ mcpProfile: 'papers-rkb-write', ...drop }, [{ mcpServers: { add: ['dueno'] } }, {}]);
+    assert.deepEqual(last(), [['paper-search'], ['paper-search']]);
+    await spawn({}, [{ mcpProfile: 'papers-rkb-write' }, {}]);
+    assert.deepEqual(last(), [['paper-search', 'rkb-write'], []]);
+    await spawn(both, [write, drop]);
+    assert.deepEqual(last(), [['rkb-write'], []]);
+    // A seat's own, different write profile is a choice, whether the room selects rkb-write by adding it or by profile.
+    for (const [room, mcpProfile, servers] of [[write, 'papers-rkb-write', ['paper-search', 'rkb-write']], [write, 'custom-write', ['rkb-write']],
+      [both, 'custom-write', ['rkb-write']],
+      [{ mcpProfile: 'papers-rkb-write' }, 'custom-write', ['rkb-write']]]) {
+      await spawn(room, [drop, { mcpProfile }]);
+      assert.deepEqual(last()[1], servers);
+      assert.equal(last()[0].includes('rkb-write'), false);
+    }
+    if (tool) {
+      for (const seat of [{}, drop, { mcpServers: { add: ['paper-search'] } }]) {
+        await spawn(drop, [seat, {}]);
+        assert.deepEqual(wire.participants.map(({ mcpServers }) => mcpServers.remove), [['rkb-write'], ['rkb-write']]);
+      }
+    }
+
+    // Everything else combines as before, with or without rkb-write in the room's removals: a seat's mcpServers
+    // replaces the room's in the tools and adjusts it over REST; a seat's profile keeps the room's mcpServers in the tools only.
+    for (const extra of [[], ['rkb-write']]) {
+      await spawn({ mcpProfile: 'dueno', mcpServers: { add: ['paper-search'], remove: extra } }, [{ mcpServers: { add: ['dueno'] } }, {}]);
+      assert.deepEqual(last(), [tool ? [] : ['paper-search'], ['paper-search']]);
+      const research = spawn({ mcpServers: { remove: ['nodus', 'zotero', ...extra] } }, [{ mcpProfile: 'research' }, {}]);
+      if (tool) { await research; assert.deepEqual(last(), [['paper-search'], []]); }
+      else await assert.rejects(research, /not configured/);
+    }
+  }
+});
+
 test('RKB is selected and removed per collab seat', async (t) => {
   const h = await createAgentBusHarness(); t.after(() => h.cleanup());
   const { config } = await import('../config.mjs');

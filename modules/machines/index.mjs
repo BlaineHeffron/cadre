@@ -13,6 +13,7 @@ import { queueSessionInteraction } from '../platform/push.mjs';
 import { resolveBinding } from '../telegram/binding.mjs';
 import { cleanupAgentBusCredentialLaunch, launchMcpToolScope, mcpToolScopesFor, prepareAgentBusCredentialLaunch } from '../integrations/mcp-launch-preflight.mjs';
 import { buildMcpCapabilityCatalog } from '../integrations/mcp-server-catalog.mjs';
+import { isRkbServer } from '../integrations/rkb-scope.mjs';
 import { cleanupManagedWorktree, createManagedWorktree, managedWorktreeBase } from '../agent-bus/managed-worktrees.mjs';
 import { createAgentSessionWorktree } from '../fleet/git-worktree.mjs';
 import { expandHomePath } from '../sessions/workdir.mjs';
@@ -570,9 +571,9 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     const row = store.read().machines?.[machine];
     if (!row) return reply.code(400).send({ error: `Unknown machine: ${machine}`, code: 'machine_unknown' });
     // A worker session gets the dueno server alone; a request for RKB fails instead of losing it unnoticed.
-    const picks = (list) => Array.isArray(list) && list.includes('rkb');
+    const rkbIn = (list) => (Array.isArray(list) ? list.filter(isRkbServer) : []);
     const profile = buildMcpCapabilityCatalog().profiles.find((entry) => entry.id === body.mcpProfile);
-    if (picks(mcpServers?.add) || (picks(profile?.serverIds) && !picks(mcpServers?.remove))) {
+    if (rkbIn(mcpServers?.add).length || rkbIn(profile?.serverIds).some((id) => !rkbIn(mcpServers?.remove).includes(id))) {
       return reply.code(400).send({ error: `RKB runs only on the hub, not on machine ${machine}`, code: 'mcp_machine_unsupported' });
     }
     if (!KINDS.includes(kind)) return reply.code(400).send({ error: `${kind} sessions run only on the hub, not on machine ${machine}`, code: 'machine_kind_unsupported' });

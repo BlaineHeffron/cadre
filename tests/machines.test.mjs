@@ -324,12 +324,13 @@ describe('multi-machine slice 1', () => {
     const spawn = (selection) => hub.app.inject({ method: 'POST', url: '/api/claude/sessions', headers: hub.authHeaders,
       payload: { machine: 'rkbpeer', workDir: '/srv/repo', ...selection } });
     for (const selection of [{ mcpServers: { add: ['rkb'] } }, { mcpProfile: 'papers-rkb' }, { mcpProfile: 'custom-rkb' },
-      { mcpProfile: 'papers-rkb', mcpServers: { remove: ['rkb'], add: ['rkb'] } }]) {
+      { mcpProfile: 'papers-rkb', mcpServers: { remove: ['rkb'], add: ['rkb'] } },
+      { mcpServers: { add: ['rkb-write'] } }, { mcpProfile: 'papers-rkb-write' }, { mcpProfile: 'papers-rkb-write', mcpServers: { remove: ['rkb'] } }]) {
       const res = await spawn(selection);
       assert.deepEqual([res.statusCode, res.json().code], [400, 'mcp_machine_unsupported'], res.body);
     }
     assert.equal(contacts, 0);
-    const allowed = [{ mcpProfile: 'papers-rkb', mcpServers: { remove: ['rkb'] } }, { mcpProfile: 'research' }, { mcpServers: { add: ['zotero'] } }, {}];
+    const allowed = [{ mcpProfile: 'papers-rkb', mcpServers: { remove: ['rkb'] } }, { mcpProfile: 'papers-rkb-write', mcpServers: { remove: ['rkb-write'] } }, { mcpProfile: 'research' }, { mcpServers: { add: ['zotero'] } }, {}];
     for (const selection of allowed) {
       const res = await spawn(selection);
       assert.equal(res.statusCode, 200, res.body);
