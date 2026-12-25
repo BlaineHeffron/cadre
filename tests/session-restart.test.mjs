@@ -11,13 +11,14 @@ import { pathToFileURL } from 'node:url';
 import { resolveMcpCapabilities } from '../modules/integrations/mcp-capability-resolver.mjs';
 import { buildMcpCapabilityCatalog } from '../modules/integrations/mcp-server-catalog.mjs';
 import { sanitizedMcpSnapshot } from '../modules/integrations/mcp-launch-preflight.mjs';
+import { createRkbFixture } from './helpers/rkb-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
 const coverageEnv = process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {};
 const tempDirs = [];
 afterEach(async () => { while (tempDirs.length) await rm(tempDirs.pop(), { recursive: true, force: true }); });
 
-async function restart({ cliSessionId = 'cli-uuid-1234', requests = 1, meta = {}, route = 'restart' } = {}) {
+async function restart({ cliSessionId = 'cli-uuid-1234', requests = 1, meta = {}, route = 'restart', extraEnv = async () => ({}) } = {}) {
   const tempDir = await mkdtemp(join(tmpdir(), 'cadre-restart-'));
   tempDirs.push(tempDir);
   await mkdir(join(tempDir, '.git'));
@@ -68,6 +69,7 @@ exit 0
       CADRE_AGENT_CGROUP_ISOLATION: '0', CADRE_DISABLE_SIDE_EFFECTS: '1',
       // No agent bus listens here, so the launch check settles on the local credential store.
       AGENT_BUS_MCP_HTTP_HOST: '127.0.0.1', AGENT_BUS_MCP_HTTP_PORT: '1', AGENT_BUS_MCP_HTTP_PATH: '/mcp',
+      ...await extraEnv(tempDir),
     },
   });
   const read = (name) => readFile(join(tempDir, name), 'utf8').catch(() => '');
@@ -140,3 +142,60 @@ it('a recorded MCP server that no longer exists is refused before the kill, sayi
   assert.match(result.body.error, /can't be reused: Unknown MCP server: retired-server\. Start a fresh session/);
   assert.ok(!result.calls.includes('kill-session'), result.calls.join(','));
 });
+
+/** Restarts a session recorded with this RKB server. The entry function gets its checkouts and gives alpha's map entry. */
+async function restartWithRkb(id, { entry, serve, home }) {
+  const fixture = await createRkbFixture();
+  tempDirs.push(fixture.root);
+  if (serve) await fixture.serve(serve);
+  const result = await restart({
+    meta: { mcpCapabilities: { profileId: 'default', serverIds: [id], catalogVersion: 1 } },
+    extraEnv: async (workDir) => {
+      await fixture.map({ alpha: entry([workDir], fixture.socket) });
+      return { CADRE_RKB_MCP_PATH: fixture.rkb.mcpPath, CADRE_RKB_HOME: home ?? fixture.rkb.home, CADRE_RKB_PROJECT_MAP_FILE: fixture.rkb.projectMapFile };
+    },
+  });
+  const starts = (await readFile(join(fixture.rkb.home, 'started'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  return { ...result, starts, socket: fixture.socket };
+}
+const direct = (checkouts) => checkouts;
+const queued = (checkouts, socket) => ({ checkouts, socket });
+
+for (const [name, id, code, options] of [
+  ['a missing direct store', 'rkb', 'rkb_store_missing', { entry: direct, home: '/nonexistent/rkb-store' }],
+  ['an unset direct store', 'rkb', 'rkb_not_configured', { entry: direct, home: '' }],
+  ['a relative direct store', 'rkb', 'rkb_not_configured', { entry: direct, home: 'rkb-store' }],
+  ['a write session whose project no longer has a queue', 'rkb-write', 'rkb_write_needs_queue', { entry: direct, serve: { alpha: 'write' } }],
+  ['a queue that is down, for reads', 'rkb', 'rkb_scope_unverified', { entry: queued }],
+  ['a queue that is down, for writes', 'rkb-write', 'rkb_scope_unverified', { entry: queued }],
+  ['a held project, for reads', 'rkb', 'rkb_scope_unverified', { entry: queued, serve: {} }],
+  ['a held project, for writes', 'rkb-write', 'rkb_scope_unverified', { entry: queued, serve: {} }],
+  ['a queue that now only allows reads', 'rkb-write', 'rkb_scope_unverified', { entry: queued, serve: { alpha: 'read' } }],
+]) {
+  it(`restart refuses ${name} before the kill`, async () => {
+    const result = await restartWithRkb(id, options);
+    assert.deepEqual([result.statusCode, result.body.code, result.body.stopped], [503, code, false], JSON.stringify(result.body));
+    assert.ok(!result.calls.includes('kill-session'), result.calls.join(','));
+    assert.deepEqual([result.args, result.mcpConfig], ['', null]);
+    // Only a queue is ever asked, once, and never the store instead.
+    const flags = id === 'rkb-write' ? ['--allow-write'] : [];
+    assert.deepEqual(result.starts, code === 'rkb_scope_unverified' ? [['--socket', result.socket, '--project', 'alpha', ...flags]] : []);
+  });
+}
+
+for (const [name, id, options, viaQueue] of [
+  ['a direct read session', 'rkb', { entry: direct }, false],
+  ['a queued read session while the direct store is missing', 'rkb', { entry: queued, serve: { alpha: 'read' }, home: '/nonexistent/rkb-store' }, true],
+  ['a queued write session while the direct store is missing', 'rkb-write', { entry: queued, serve: { alpha: 'write' }, home: '/nonexistent/rkb-store' }, true],
+]) {
+  it(`restart brings back ${name} with the same RKB access`, async () => {
+    const result = await restartWithRkb(id, options);
+    assert.equal(result.statusCode, 200, JSON.stringify(result.body));
+    assert.deepEqual(result.calls.filter((call) => ['kill-session', 'new-session'].includes(call)), ['kill-session', 'new-session']);
+    const flags = id === 'rkb-write' ? ['--allow-write'] : [];
+    assert.deepEqual(result.mcpConfig.mcpServers[id].args.slice(1), ['alpha', ...flags]);
+    // Once before the kill, once by the resume.
+    const start = [...(viaQueue ? ['--socket', result.socket] : []), '--project', 'alpha', ...flags];
+    assert.deepEqual(result.starts, [start, start]);
+  });
+}

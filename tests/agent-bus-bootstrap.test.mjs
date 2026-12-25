@@ -305,22 +305,25 @@ test('room MCP defaults never give a seat RKB write access, and otherwise combin
     mcpCapabilities: { profiles: { 'custom-write': ['rkb-write'] } } });
   t.after(() => Object.assign(config, { rkb, researchWorkbench, mcpCapabilities }));
   const post = (payload) => h.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: h.authHeaders, payload });
+  const ok = (response) => {
+    if (response.statusCode !== 200) throw Object.assign(new Error(response.json().error), { statusCode: response.statusCode, code: response.json().code });
+    return response.json();
+  };
+  let wire;
   const server = buildMonitorMcpServer({ async requestImpl(path, { body } = {}) {
     if (path !== '/api/agent-bus/bootstrap') return {};
-    const response = await post(body);
-    if (response.statusCode !== 200) throw Object.assign(new Error(response.json().error), { statusCode: response.statusCode });
-    return response.json();
+    wire = body;
+    return ok(await post(body));
   } });
   const viaTool = (name) => async (room, seats) => server.handleToolCall(name, { title: 'Writes', workDir: fixture.root, ...room,
     participants: seats.map((seat, index) => ({ provider: ['claude', 'codex'][index], ...seat })) });
-  const viaRest = async (room, seats) => {
-    const response = await post({ ...room, participants: seats.map((seat, index) => ({ kind: ['claude', 'codex'][index], create: true, ...seat })) });
-    if (response.statusCode !== 200) throw new Error(response.json().error);
-  };
+  const viaRest = async (room, seats) => ok(await post({ ...room,
+    participants: seats.map((seat, index) => ({ kind: ['claude', 'codex'][index], create: true, ...seat })) }));
   const created = () => [h.createdSessions.claude, h.createdSessions.codex].map((list) => list.length);
   const write = { mcpServers: { add: ['rkb-write'] } };
   const drop = { mcpServers: { remove: ['rkb-write'] } };
-  const consent = /must itself select or remove rkb-write/;
+  const both = { mcpServers: { add: ['rkb-write'], remove: ['rkb-write'] } }; // The add wins.
+  const consent = { code: 'mcp_write_selection_required', statusCode: 400 };
   const last = () => [h.createdSessions.claude.at(-1), h.createdSessions.codex.at(-1)].map((seat) => {
     const { serverIds } = resolveMcpCapabilities({ request: { mcpProfile: seat.mcpProfile, mcpServers: seat.mcpServers }, provider: 'codex', runtime: 'codex' });
     return serverIds.filter((id) => id !== 'dueno');
@@ -328,9 +331,13 @@ test('room MCP defaults never give a seat RKB write access, and otherwise combin
   for (const spawn of [viaRest, viaTool('spawn_collab_session'), viaTool('spawn_conference_session')]) {
     const tool = spawn !== viaRest;
     const before = created();
-    for (const room of [write, { mcpProfile: 'papers-rkb-write' }, { mcpProfile: 'custom-write' }]) {
-      await assert.rejects(spawn(room, [{}, drop]), consent);
-      if (room.mcpProfile) await assert.rejects(spawn(room, [{ mcpServers: { add: ['dueno'] } }, drop]), consent);
+    for (const room of [write, both, { mcpProfile: 'papers-rkb-write' }, { mcpProfile: 'custom-write' }]) {
+      // Neither silence, another server, an unrelated profile nor the room's own profile is a choice, in either seat.
+      for (const seat of [{}, { mcpServers: { add: ['dueno'] } }, { mcpServers: { add: ['paper-search'] } }, { mcpProfile: 'dueno' },
+        ...(room.mcpProfile ? [{ mcpProfile: room.mcpProfile }] : [])]) {
+        await assert.rejects(spawn(room, [seat, drop]), consent);
+        await assert.rejects(spawn(room, [drop, seat]), consent);
+      }
     }
     await assert.rejects(spawn({ mcpProfile: 'papers-rkb' }, [write, {}]), /not both/);
     assert.deepEqual(created(), before);
@@ -342,10 +349,22 @@ test('room MCP defaults never give a seat RKB write access, and otherwise combin
     assert.deepEqual(last(), [['paper-search'], ['paper-search']]);
     await spawn({}, [{ mcpProfile: 'papers-rkb-write' }, {}]);
     assert.deepEqual(last(), [['paper-search', 'rkb-write'], []]);
-    // An unrelated profile is not consent: the tools would add the room's rkb-write to it, REST replaces the room's selection.
-    const unrelated = spawn(write, [{ mcpProfile: 'dueno' }, drop]);
-    if (tool) await assert.rejects(unrelated, consent);
-    else { await unrelated; assert.deepEqual(last(), [[], []]); }
+    await spawn(both, [write, drop]);
+    assert.deepEqual(last(), [['rkb-write'], []]);
+    // A seat's own, different write profile is a choice, whether the room selects rkb-write by adding it or by profile.
+    for (const [room, mcpProfile, servers] of [[write, 'papers-rkb-write', ['paper-search', 'rkb-write']], [write, 'custom-write', ['rkb-write']],
+      [both, 'custom-write', ['rkb-write']],
+      [{ mcpProfile: 'papers-rkb-write' }, 'custom-write', ['rkb-write']]]) {
+      await spawn(room, [drop, { mcpProfile }]);
+      assert.deepEqual(last()[1], servers);
+      assert.equal(last()[0].includes('rkb-write'), false);
+    }
+    if (tool) {
+      for (const seat of [{}, drop, { mcpServers: { add: ['paper-search'] } }]) {
+        await spawn(drop, [seat, {}]);
+        assert.deepEqual(wire.participants.map(({ mcpServers }) => mcpServers.remove), [['rkb-write'], ['rkb-write']]);
+      }
+    }
 
     // Everything else combines as before, with or without rkb-write in the room's removals: a seat's mcpServers
     // replaces the room's in the tools and adjusts it over REST; a seat's profile keeps the room's mcpServers in the tools only.

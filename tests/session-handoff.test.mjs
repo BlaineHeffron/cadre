@@ -258,7 +258,8 @@ describe('POST /api/agents/sessions/:id/handoff', () => {
   });
 
   it('fails instead of continuing without RKB when the new session cannot have it', async () => {
-    for (const [refuse, id] of [['mcp_provider_unsupported', 'rkb'], ['prompt_profile_unknown', 'rkb'], ['mcp_provider_unsupported', 'rkb-write']]) {
+    for (const [refuse, id] of [['mcp_provider_unsupported', 'rkb'], ['prompt_profile_unknown', 'rkb'], ['mcp_provider_unsupported', 'rkb-write'],
+      ['prompt_profile_unknown', 'rkb-write'], ['rkb_write_needs_queue', 'rkb-write']]) {
       const { app, created, puts, handoff } = await buildApp({ refuse, mcpCapabilities: { profileId: 'papers-rkb', serverIds: [id] } });
       try {
         const res = await handoff({ provider: 'openrouter', model: 'some/model' });

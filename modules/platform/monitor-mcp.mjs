@@ -157,12 +157,15 @@ export function buildMonitorMcpServer({ requestImpl }) {
     // With no provider or model, the bootstrap route picks a rung of the given or inherited ladder.
     const open = defaults.roomSpawn === true && !sessionId && !participant.provider && !participant.kind && !participant.model && (ladder || !defaults.model);
     const kind = open ? '' : selection.backendType;
-    // A room's mcpServers applies to seats without their own, but it never gives write access, and its removal of it stays.
+    // A room's mcpServers applies to seats without their own. If it adds rkb-write (an add wins over a removal), neither is
+    // copied: the bootstrap route requires each seat's own choice. If it only removes rkb-write, that stays for every seat.
+    const roomAddsWrite = defaults.mcpServers?.add?.includes('rkb-write');
     let mcpServers = participant.mcpServers === undefined ? defaults.mcpServers : participant.mcpServers;
-    if (!sessionId && participant.mcpServers === undefined && mcpServers?.add?.includes('rkb-write')) {
-      throw new Error('Each participant must itself select or remove rkb-write; a room default does not give a seat write access');
+    if (roomAddsWrite && participant.mcpServers === undefined) {
+      const others = (ids = []) => ids.filter((id) => id !== 'rkb-write');
+      mcpServers = { ...mcpServers, add: others(mcpServers.add), remove: others(mcpServers.remove) };
     }
-    if (defaults.mcpServers?.remove?.includes('rkb-write') && !mcpServers?.add?.includes('rkb-write')) {
+    if (!roomAddsWrite && defaults.mcpServers?.remove?.includes('rkb-write') && ![...(mcpServers?.add || []), ...(mcpServers?.remove || [])].includes('rkb-write')) {
       mcpServers = { ...mcpServers, remove: [...(mcpServers?.remove || []), 'rkb-write'] };
     }
     return {

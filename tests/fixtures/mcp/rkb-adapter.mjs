@@ -1,19 +1,27 @@
-// Synthetic RKB adapter. RKB_HOME/<project>.txt is a project's store; RKB_HOME/mode picks a faulty handshake.
+// Synthetic RKB adapter. <home>/<project>.txt is a project's store; <home>/mode picks a faulty handshake. The home is
+// RKB_HOME, or with --socket the directory of that path. A file there stands in for the queue: it lists the access of each
+// open project, a project it does not list is held, and without the file the service is down.
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const home = process.env.RKB_HOME;
+const argv = process.argv.slice(2);
+const socket = argv[0] === '--socket' ? argv[1] : '';
+const [scopeFlag, slug, writeFlag] = socket ? argv.slice(2) : argv;
+const home = socket ? dirname(socket) : process.env.RKB_HOME;
 const mode = existsSync(join(home, 'mode')) ? readFileSync(join(home, 'mode'), 'utf8') : '';
-const project = process.argv[2] === '--project' ? process.argv[3] : '';
-const write = process.argv[4] === '--allow-write';
-appendFileSync(join(home, 'started'), `${JSON.stringify(process.argv.slice(2))}\n`);
+const project = scopeFlag === '--project' ? slug : '';
+const write = writeFlag === '--allow-write';
+appendFileSync(join(home, 'started'), `${JSON.stringify(argv)}\n`);
 const envelope = { 'no-jsonrpc': { jsonrpc: undefined }, 'old-jsonrpc': { jsonrpc: '1.0' }, 'false-error': { error: false } }[mode];
 const send = (value) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...value, ...envelope })}\n`);
 process.stderr.write(`PRIVATE-STDERR ${home}\n`);
 // A missing project, or a store that cannot be opened read-only, ends core before any stdout.
 if (mode === 'unopenable-store' || !existsSync(join(home, `${project}.txt`))) process.exit(3);
+
+const access = socket && existsSync(socket) ? JSON.parse(readFileSync(socket, 'utf8'))[project] : '';
+if (socket && access !== 'write' && (write || access !== 'read')) process.exit(3);
 
 const readScope = { version: 1, project };
 const writeScope = { version: 2, project, access: 'write' };
@@ -65,7 +73,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     send({ id, result: { content: [{ type: 'text', text: readFileSync(join(home, `${project}-${params.arguments.uid}.json`), 'utf8') }] } });
   } else if (method === 'tools/call') {
     send({ id, result: { content: [{ type: 'text', text: JSON.stringify({
-      initialized, argv: process.argv.slice(2), env: Object.keys(process.env).sort(), cwd: process.cwd(),
+      initialized, argv, env: Object.keys(process.env).sort(), cwd: process.cwd(),
       note: readFileSync(join(home, `${project}.txt`), 'utf8'),
     }) }] } });
   }

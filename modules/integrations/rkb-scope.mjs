@@ -36,8 +36,8 @@ async function trustedGitDir(workDir) {
 }
 
 /**
- * Map file: {"version":1,"projects":{"<slug>":["/absolute/main/checkout", ...]},"writeProjects":["<slug>", ...]},
- * private to the operator. Without the optional writeProjects no project is writable.
+ * Map file, private to the operator: {"version":1,"projects":{"<slug>":<entry>}}. An entry is ["/absolute/main/checkout", ...]
+ * to read the store directly, or {"checkouts":[...],"socket":"/absolute/queue.sock"} to go through that RKB queue only.
  */
 async function readProjectMap(path) {
   const info = await stat(path);
@@ -45,46 +45,46 @@ async function readProjectMap(path) {
   const map = JSON.parse(await readFile(path, 'utf8'));
   const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
   if (!isObject(map) || !isObject(map.projects)) throw new Error('map is malformed');
-  const entries = Object.entries(map.projects);
-  if (map.version !== 1 || !entries.every(([slug, roots]) => RKB_SLUG.test(slug)
-    && Array.isArray(roots) && roots.every(isTrustedPath))) throw new Error('map is malformed');
-  const { writeProjects = [] } = map;
-  const slugs = entries.map(([slug]) => slug);
-  if (!Array.isArray(writeProjects) || !writeProjects.every((slug) => slugs.includes(slug))
-    || new Set(writeProjects).size !== writeProjects.length) throw new Error('map is malformed');
-  return { entries, writeProjects };
+  const projects = Object.entries(map.projects).map(([slug, entry]) => {
+    const direct = Array.isArray(entry);
+    const { checkouts, socket, ...rest } = direct ? { checkouts: entry } : entry;
+    if (!RKB_SLUG.test(slug) || !Array.isArray(checkouts) || !checkouts.every(isTrustedPath)
+      || !(direct || isTrustedPath(socket)) || Object.keys(rest).length) throw new Error('map is malformed');
+    return { slug, checkouts, socket };
+  });
+  if (map.version !== 1) throw new Error('map is malformed');
+  return projects;
 }
 
-/** The workDir's one project. With write, the same map read must also grant that project write access. */
-export async function resolveRkbProject(mapFile, workDir, write) {
+/** The workDir's one project: its slug and, if it uses a queue, the socket. */
+export async function resolveRkbProject(mapFile, workDir) {
   const invalid = () => rkbError('rkb_project_map_invalid', 'The RKB project map is missing, malformed, ambiguous or not private to the operator');
-  const { entries, writeProjects } = await readProjectMap(mapFile).catch(() => { throw invalid(); });
+  const projects = await readProjectMap(mapFile).catch(() => { throw invalid(); });
   const gitDir = await trustedGitDir(workDir).catch(() => '');
   const matches = [];
-  for (const [slug, roots] of gitDir ? entries : []) {
-    const gitDirs = await Promise.all(roots.map((root) => realpath(root).then((path) => join(path, '.git'), () => '')));
-    if (gitDirs.includes(gitDir)) matches.push(slug);
+  for (const { slug, checkouts, socket } of gitDir ? projects : []) {
+    const gitDirs = await Promise.all(checkouts.map((root) => realpath(root).then((path) => join(path, '.git'), () => '')));
+    if (gitDirs.includes(gitDir)) matches.push({ slug, socket });
   }
   if (matches.length > 1) throw invalid();
   if (!matches.length) throw rkbError('rkb_project_unmapped', 'No RKB project is mapped to this session\'s repository');
-  if (write && !writeProjects.includes(matches[0])) {
-    throw rkbError('rkb_write_not_granted', 'The operator has not granted write access to this repository\'s RKB project');
-  }
   return matches[0];
 }
 
 /** Stdio server for this workDir's one project. The launcher verifies the adapter's scope each time it starts. */
 export async function rkbServerForWorkDir({ mcpPath, home, projectMapFile } = {}, workDir, { write = false } = {}) {
-  if (![mcpPath, home, projectMapFile].every(isTrustedPath)) {
-    throw rkbError('rkb_not_configured', 'RKB needs absolute CADRE_RKB_MCP_PATH, CADRE_RKB_HOME and CADRE_RKB_PROJECT_MAP_FILE');
-  }
-  if (!await stat(home).then((info) => info.isDirectory(), () => false)) {
+  const unconfigured = () => rkbError('rkb_not_configured', 'RKB needs absolute CADRE_RKB_MCP_PATH, CADRE_RKB_PROJECT_MAP_FILE and, without a queue, CADRE_RKB_HOME');
+  if (![mcpPath, projectMapFile].every(isTrustedPath)) throw unconfigured();
+  const { slug, socket } = await resolveRkbProject(projectMapFile, workDir);
+  if (write && !socket) throw rkbError('rkb_write_needs_queue', 'This repository\'s RKB project has no queue, so it is read-only');
+  if (!socket && !isTrustedPath(home)) throw unconfigured();
+  if (!socket && !await stat(home).then((info) => info.isDirectory(), () => false)) {
     throw rkbError('rkb_store_missing', 'The configured RKB store does not exist');
   }
-  const slug = await resolveRkbProject(projectMapFile, workDir, write);
   return {
     command: process.execPath,
     args: [LAUNCHER, slug, ...(write ? ['--allow-write'] : [])],
-    env: { CADRE_RKB_MCP_PATH: mcpPath, CADRE_RKB_HOME: home, ...(write ? { CADRE_RKB_PROJECT_MAP_FILE: projectMapFile, CADRE_RKB_WORK_DIR: resolve(workDir) } : {}) },
+    env: { CADRE_RKB_MCP_PATH: mcpPath, CADRE_RKB_PROJECT_MAP_FILE: projectMapFile, CADRE_RKB_WORK_DIR: resolve(workDir),
+      ...(socket ? { CADRE_RKB_SOCKET: socket } : { CADRE_RKB_HOME: home }) },
   };
 }

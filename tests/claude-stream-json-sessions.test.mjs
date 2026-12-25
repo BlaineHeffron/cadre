@@ -748,12 +748,54 @@ describe('Claude stream-json sessions', () => {
     }
   });
 
-  it('checks the RKB write grant again when a structured session resumes, and never turns a read session into a write one', async () => {
+  it('checks RKB write access again when a structured Claude session resumes', async () => {
     const fixture = await createRkbFixture();
     roots.push(fixture.root);
     const workDir = await fixture.repo('one');
-    const grant = (writeProjects) => fixture.map({ alpha: [workDir] }, writeProjects);
-    await grant(['alpha']);
+    await fixture.map({ alpha: { checkouts: [workDir], socket: fixture.socket } });
+    await fixture.serve({ alpha: 'write' });
+    const clients = [];
+    const register = async () => {
+      const app = Fastify({ logger: false });
+      apps.push(app);
+      await app.register(claudeSessionsPlugin, {
+        streamJsonEnabled: true, sessionRoot: join(fixture.root, 'sessions'),
+        sourceConfig: { agentBusMcpHttp: { host: '127.0.0.1', port: 9876, path: '/mcp' }, rkb: fixture.rkb },
+        mcpDiscovery: async () => ({ authenticated: true }), e2eEvidence: { proven: true, expectedVersion: 'test' },
+        transportFactory() { const client = new FakeTransport(); clients.push(client); return client; },
+      });
+      return app;
+    };
+    const base = '/api/claude/sessions';
+    const first = await register();
+    const created = await first.inject({ method: 'POST', url: base, payload: { workDir, initialPrompt: 'hello', mcpServers: { add: ['rkb-write'] } } });
+    assert.equal(created.statusCode, 200, created.body);
+    const url = `${base}/${created.json().id}`;
+    await waitFor(async () => (await first.inject({ method: 'GET', url })).json().content.includes('Structured reply'));
+    await first.close();
+    apps.splice(apps.indexOf(first), 1);
+
+    // Claude resumes at boot; that attempt fails here, so the resume below is the one under test.
+    FakeTransport.failNextAttach = true;
+    const second = await register();
+    await waitFor(() => clients[1]?.attachSpec);
+    await waitFor(async () => (await second.inject({ method: 'GET', url })).json().canResume);
+    await fixture.serve({ alpha: 'read' });
+    const revoked = await second.inject({ method: 'POST', url: `${url}/resume` });
+    assert.deepEqual([revoked.statusCode, revoked.json().code, clients.length], [503, 'rkb_scope_unverified', 2], revoked.body);
+    await fixture.serve({ alpha: 'write' });
+    const resumed = await second.inject({ method: 'POST', url: `${url}/resume` });
+    assert.equal(resumed.statusCode, 200, resumed.body);
+    const { mcpServers } = JSON.parse(await readFile(clients.at(-1).attachSpec.mcpConfigPath, 'utf8'));
+    assert.deepEqual(mcpServers['rkb-write'].args.slice(1), ['alpha', '--allow-write']);
+  });
+
+  it('checks RKB write access again when a structured session resumes, and never turns a read session into a write one', async () => {
+    const fixture = await createRkbFixture();
+    roots.push(fixture.root);
+    const workDir = await fixture.repo('one');
+    await fixture.map({ alpha: { checkouts: [workDir], socket: fixture.socket } });
+    await fixture.serve({ alpha: 'write' });
     const clients = [];
     const register = async () => {
       const app = Fastify({ logger: false });
@@ -777,7 +819,7 @@ describe('Claude stream-json sessions', () => {
     const { startSpec } = clients[0];
     assert.match(startSpec.args.join(' '), /mcp_servers\.rkb-write\.args=\["[^"]*rkb-mcp-launch\.mjs", "alpha", "--allow-write"\]/);
     assert.equal(startSpec.allowedEnvKeys.includes('CADRE_RKB_PROJECT_MAP_FILE'), true);
-    assert.equal(startSpec.args.join(' ').includes(fixture.rkb.projectMapFile), false);
+    for (const path of [fixture.rkb.projectMapFile, fixture.socket]) assert.equal(startSpec.args.join(' ').includes(path), false);
     await first.close();
     apps.splice(apps.indexOf(first), 1);
 
@@ -785,12 +827,12 @@ describe('Claude stream-json sessions', () => {
     const [writer, reader] = urls;
     await waitFor(async () => (await second.inject({ method: 'GET', url: writer })).json().canResume);
     const resume = (url, payload) => second.inject({ method: 'POST', url: `${url}/resume`, payload });
-    await grant([]);
+    await fixture.serve({ alpha: 'read' });
     const revoked = await resume(writer);
-    assert.deepEqual([revoked.statusCode, revoked.json().code], [503, 'rkb_write_not_granted'], revoked.body);
+    assert.deepEqual([revoked.statusCode, revoked.json().code], [503, 'rkb_scope_unverified'], revoked.body);
     assert.doesNotMatch(revoked.body, /PRIVATE|private-store|projects\.json|alpha/);
     assert.equal(clients.some((client) => client.attachSpec), false);
-    await grant(['alpha']);
+    await fixture.serve({ alpha: 'write' });
     const read = await resume(reader, { mcpServers: { add: ['rkb-write'], remove: ['rkb'] } });
     assert.equal(read.statusCode, 200, read.body);
     assert.match(clients.at(-1).attachSpec.args.join(' '), /mcp_servers\.rkb\.args=\["[^"]*rkb-mcp-launch\.mjs", "alpha"\]/);

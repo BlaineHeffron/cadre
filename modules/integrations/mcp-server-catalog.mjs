@@ -68,7 +68,7 @@ const SERVER_DEFINITIONS = Object.freeze([
   server({
     id: 'rkb-write',
     label: 'RKB (project-scoped, write)',
-    description: 'Reads and writes the one RKB project mapped to this repository, if the operator granted it write access. Replaces rkb.',
+    description: 'Reads and writes the one RKB project mapped to this repository, if its RKB queue allows writes. Replaces rkb.',
     category: 'research',
     providers: NATIVE_MCP_PROVIDERS,
     runtimes: NATIVE_MCP_RUNTIMES,
@@ -635,8 +635,9 @@ function configuredServer(id, sourceConfig, availabilityById) {
   if (id === 'businessos') return configuredBusinessOs(sourceConfig);
   if (['paper-search', 'zotero', 'nodus'].includes(id)) return configuredResearchServer(id, sourceConfig);
   if (isRkbServer(id)) {
-    const { mcpPath, home, projectMapFile } = sourceConfig?.rkb || {};
-    return [mcpPath, home, projectMapFile].every((path) => isTrustedPath(path) && existsSync(path));
+    // The store path matters only to projects without a queue, so the launch checks it.
+    const { mcpPath, projectMapFile } = sourceConfig?.rkb || {};
+    return [mcpPath, projectMapFile].every((path) => isTrustedPath(path) && existsSync(path));
   }
   return remoteMcpAvailability(id, oauthAvailabilityOptions(sourceConfig))?.configured === true;
 }

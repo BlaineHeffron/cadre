@@ -442,6 +442,16 @@ export async function cleanupAgentBusCredentialLaunch({
   ]);
 }
 
+/** The RKB server for this workDir, once it has confirmed its scope. It issues and writes nothing, so Restart also runs it before its kill. */
+export async function verifiedRkbServer(id, workDir, sourceConfig = config) {
+  const server = await rkbServerForWorkDir(sourceConfig.rkb, workDir, { write: id === 'rkb-write' });
+  const ready = await stdioServerReady(server.command, server.args, server.env);
+  if (ready.state !== 'ready') {
+    throw mcpLaunchError('The RKB adapter did not confirm access scoped to this project', 'rkb_scope_unverified');
+  }
+  return { ...server, toolCount: ready.toolCount };
+}
+
 /** Private boundary. Returned prepared material must never be persisted or exposed. */
 export async function prepareMcpCapabilityLaunch({
   resolved,
@@ -559,7 +569,7 @@ export async function prepareMcpCapabilityLaunch({
       }
 
       if (isRkbServer(id)) {
-        const { command, args, env } = await rkbServerForWorkDir(sourceConfig.rkb, workDir, { write: id === 'rkb-write' });
+        const { command, args, env, toolCount } = await verifiedRkbServer(id, workDir, sourceConfig);
         if (backendType === 'codex') {
           codexArgs.push(...codexStdioServerArgs(id, command, args, env, Object.keys(env)),
             '-c', `mcp_servers.${id}.default_tools_approval_mode="writes"`);
@@ -567,11 +577,7 @@ export async function prepareMcpCapabilityLaunch({
         }
         if (backendType === 'claude') claudeServers[id] = { command, args, env };
         if (backendType === 'pi') piServers[id] = { command, args, env };
-        const ready = await stdioServerReady(command, args, env);
-        if (ready.state !== 'ready') {
-          throw mcpLaunchError('The RKB adapter did not confirm access scoped to this project', 'rkb_scope_unverified');
-        }
-        preflight[id] = { state: 'ready', toolCount: ready.toolCount };
+        preflight[id] = { state: 'ready', toolCount };
         continue;
       }
 

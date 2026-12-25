@@ -324,10 +324,12 @@ export function createAgentBusParticipants({
       error.details = err.details || {};
       throw error;
     }
-    // Write access is chosen seat by seat: a room default is neither a grant nor silently dropped. The spawn tools copy
-    // the room's profile onto seats, so a seat with that same profile must name rkb-write itself.
-    if (participantMcp.serverIds.includes('rkb-write') && [undefined, createDefaults.mcpProfile].includes(participant.mcpProfile)
-      && !participant.mcpServers?.add?.includes('rkb-write')) {
+    // Write access is chosen seat by seat: a room default is neither a grant nor silently dropped. A seat chooses by naming
+    // rkb-write or by its own profile that has it; the spawn tools copy the room's profile onto seats, so that one does not count.
+    const seatWrites = participantMcp.serverIds.includes('rkb-write');
+    const choseWrite = [...(participant.mcpServers?.add || []), ...(participant.mcpServers?.remove || [])].includes('rkb-write')
+      || (seatWrites && ![undefined, createDefaults.mcpProfile].includes(participant.mcpProfile));
+    if (!choseWrite && (seatWrites || threadMcp.serverIds.includes('rkb-write'))) {
       throw Object.assign(new Error(`Participant ${participant.kind} must itself select or remove rkb-write; a room default does not give a seat write access`), {
         statusCode: 400, code: 'mcp_write_selection_required',
       });

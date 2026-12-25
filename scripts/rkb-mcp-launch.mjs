@@ -9,7 +9,9 @@ const VERIFY_TIMEOUT_MS = 10_000;
 const PROTOCOL_VERSION = '2025-06-18';
 const [slug = '', ...flags] = process.argv.slice(2);
 const write = isDeepStrictEqual(flags, ['--allow-write']);
-const { CADRE_RKB_MCP_PATH, CADRE_RKB_HOME, CADRE_RKB_PROJECT_MAP_FILE, CADRE_RKB_WORK_DIR } = process.env;
+const { CADRE_RKB_MCP_PATH, CADRE_RKB_HOME, CADRE_RKB_SOCKET, CADRE_RKB_PROJECT_MAP_FILE, CADRE_RKB_WORK_DIR } = process.env;
+// Set only for a project with a queue. Such a session never opens the store directly.
+const queued = CADRE_RKB_SOCKET !== undefined;
 let child = null;
 
 function fail() {
@@ -37,20 +39,21 @@ function readLine(stream) {
   });
 }
 
-if (!RKB_SLUG.test(slug) || (flags.length && !write) || !isTrustedPath(CADRE_RKB_MCP_PATH) || !isTrustedPath(CADRE_RKB_HOME)) fail();
+if (!RKB_SLUG.test(slug) || (flags.length && !write) || (write && !queued)
+  || ![CADRE_RKB_MCP_PATH, CADRE_RKB_PROJECT_MAP_FILE, CADRE_RKB_WORK_DIR, queued ? CADRE_RKB_SOCKET : CADRE_RKB_HOME].every(isTrustedPath)) fail();
 
 // The client's own request id carries the check, so no id is used twice on the adapter's session.
 const request = await readLine(process.stdin).then(JSON.parse).catch(fail);
 const id = request?.id;
 if (request?.jsonrpc !== '2.0' || request.method !== 'initialize' || !(typeof id === 'string' || Number.isSafeInteger(id))) fail();
 
-// Resolved again at every start: the repository must still map to this project, and the project must still be granted.
-if (write && !([CADRE_RKB_PROJECT_MAP_FILE, CADRE_RKB_WORK_DIR].every(isTrustedPath)
-  && await resolveRkbProject(CADRE_RKB_PROJECT_MAP_FILE, CADRE_RKB_WORK_DIR, true).catch(() => '') === slug)) fail();
+// Resolved again at every start: the repository must still map to this project, and the project to this socket, or still to none.
+const project = await resolveRkbProject(CADRE_RKB_PROJECT_MAP_FILE, CADRE_RKB_WORK_DIR).catch(fail);
+if (project.slug !== slug || project.socket !== CADRE_RKB_SOCKET) fail();
 
 // Nothing from the session's environment or cwd reaches the adapter; its stderr may name private paths, so it is dropped.
-child = spawn(CADRE_RKB_MCP_PATH, ['--project', slug, ...flags], {
-  cwd: '/', env: { PATH: '/usr/bin', HOME: '/nonexistent', RKB_HOME: CADRE_RKB_HOME }, stdio: ['pipe', 'pipe', 'ignore'],
+child = spawn(CADRE_RKB_MCP_PATH, [...(queued ? ['--socket', CADRE_RKB_SOCKET] : []), '--project', slug, ...flags], {
+  cwd: '/', env: { PATH: '/usr/bin', HOME: '/nonexistent', ...(queued ? {} : { RKB_HOME: CADRE_RKB_HOME }) }, stdio: ['pipe', 'pipe', 'ignore'],
 });
 child.on('error', fail);
 child.stdin.on('error', () => {});
