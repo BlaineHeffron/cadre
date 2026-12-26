@@ -33,7 +33,7 @@ function memoryLimits(env) {
 export function agentScopeNotice(env = process.env, platform = process.platform) {
   if (!userScopesEnabled(env, platform)) return '';
   const { memoryHigh, memoryMax } = memoryLimits(env);
-  return `Memory cap: you and everything you run share ${memoryHigh} (slowed) / ${memoryMax} (session killed). Keep builds and tests lean.`;
+  return `Memory cap: you and everything you run share ${memoryHigh} (slowed) / ${memoryMax} (session killed).`;
 }
 
 export function buildAgentScopeLaunch(command, {

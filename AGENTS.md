@@ -8,6 +8,10 @@ Use the terms in `CONTEXT.md`; read `docs/adr/` before reversing a recorded deci
 
 Ship the feature with the fewest lines. Add a parallel scope, policy layer, wrapper, or helper only when no existing path can do the job; prefer deleting and reusing over extending.
 
+## Agent-facing text
+
+Prompts, notices and instructions for agents state what is required and its limits, in the fewest words. Leave how to meet them to the agent.
+
 ## Safe local execution
 
 - Work in your assigned worktree. If `node_modules` is a shared symlink, reuse it; do not install dependencies there.
