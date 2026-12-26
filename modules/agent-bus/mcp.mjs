@@ -18,6 +18,7 @@ import {
   loopRegistrationPolicyForContext,
 } from './coordinator-policy.mjs';
 import { readEnv } from '../platform/cadre-env.mjs';
+import { agentScopeNotice } from '../agent/session-scope.mjs';
 
 const LEGACY_PROTOCOL_VERSION = '2025-11-25';
 const STATELESS_PROTOCOL_VERSION = '2026-07-28';
@@ -324,6 +325,7 @@ export function buildAgentBusMcpServer({
   requestImpl = null,
   extraTools = [],
   credentialStore = getAgentBusCredentialStore(),
+  instructions = agentScopeNotice(),
 } = {}) {
   if (!baseUrl && !requestImpl) {
     throw new Error('baseUrl is required');
@@ -795,6 +797,7 @@ export function buildAgentBusMcpServer({
           resources: { subscribe: false, listChanged: false },
         },
         serverInfo,
+        ...(instructions ? { instructions } : {}),
       });
     }
 
