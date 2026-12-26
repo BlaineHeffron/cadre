@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { buildAgentBusMcpRequest, buildAgentBusMcpServer } from '../modules/agent-bus/mcp.mjs';
 import { AGENT_BUS_AGENT_TOOL_SCOPES } from '../modules/agent-bus/mcp-auth.mjs';
+import { agentScopeNotice } from '../modules/agent/session-scope.mjs';
 
 const context = { authenticated: true, principal: { type: 'agent', kind: 'codex', sessionId: 'c1' },
   toolScopes: [...AGENT_BUS_AGENT_TOOL_SCOPES], threadAllowlist: ['@member'] };
@@ -377,4 +378,14 @@ test('agent_directory unifies provider rosters with display name and canonical s
   const result = await server.callTool('agent_directory', {}, context);
   assert.deepEqual(result.structuredContent.agents.map(({ kind, sessionId }) => [kind, sessionId]), [['agy', 'a1'], ['codex', 'c1']]);
   assert.deepEqual(result.structuredContent.agents.find((agent) => agent.kind === 'codex'), { kind: 'codex', sessionId: 'c1', displayName: 'Builder', state: 'ready' });
+});
+
+test('initialize carries the session memory notice only when one is set', async () => {
+  const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } };
+  const notice = agentScopeNotice({ XDG_RUNTIME_DIR: '/run/user/1000', DUENO_AGENT_SCOPE_MEMORY_HIGH: '2G' }, 'linux');
+  const capped = await buildAgentBusMcpServer({ requestImpl: async () => ({}), instructions: notice }).handleRequest(init);
+  assert.equal(capped.result.instructions, notice);
+  assert.match(notice, /2G \(slowed\) \/ 8G \(session killed\)/);
+  const open = await buildAgentBusMcpServer({ requestImpl: async () => ({}), instructions: agentScopeNotice({}, 'darwin') }).handleRequest(init);
+  assert.equal('instructions' in open.result, false);
 });

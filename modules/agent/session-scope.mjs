@@ -22,6 +22,20 @@ export function isAgentScopeUnit(unit) {
   return UNIT_RE.test(String(unit || '').trim());
 }
 
+function memoryLimits(env) {
+  return {
+    memoryHigh: boundedSetting(readEnv('DUENO_AGENT_SCOPE_MEMORY_HIGH', env), '4G', MEMORY_LIMIT_RE),
+    memoryMax: boundedSetting(readEnv('DUENO_AGENT_SCOPE_MEMORY_MAX', env), '8G', MEMORY_LIMIT_RE),
+  };
+}
+
+// One line for agents launched under the scope: builds and tests they run share its limits.
+export function agentScopeNotice(env = process.env, platform = process.platform) {
+  if (!userScopesEnabled(env, platform)) return '';
+  const { memoryHigh, memoryMax } = memoryLimits(env);
+  return `Memory cap: you and everything you run share ${memoryHigh} (slowed) / ${memoryMax} (session killed). Keep builds and tests lean.`;
+}
+
 export function buildAgentScopeLaunch(command, {
   kind,
   sessionId,
@@ -34,8 +48,7 @@ export function buildAgentScopeLaunch(command, {
   }
 
   const tasksMax = boundedSetting(readEnv('DUENO_AGENT_SCOPE_TASKS_MAX', env), '1024', TASK_LIMIT_RE);
-  const memoryHigh = boundedSetting(readEnv('DUENO_AGENT_SCOPE_MEMORY_HIGH', env), '4G', MEMORY_LIMIT_RE);
-  const memoryMax = boundedSetting(readEnv('DUENO_AGENT_SCOPE_MEMORY_MAX', env), '8G', MEMORY_LIMIT_RE);
+  const { memoryHigh, memoryMax } = memoryLimits(env);
   // Structured agents exec `prefix` with their argv directly, keeping their stdio pipes and pid.
   const prefix = [
     'systemd-run',
