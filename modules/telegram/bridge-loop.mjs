@@ -593,6 +593,7 @@ export class TelegramBridgeLoop {
     await writeJsonAtomic(this.processedPath(), processed);
     // Delivery can wait for a busy agent indefinitely; it must not hold up getUpdates.
     const job = (async () => {
+      let stale = Boolean(callback);
       try {
         const queue = await this.requestImpl('/api/command-center/work-queue?status=all');
         const item = queue?.items?.find((entry) => entry.id === itemId);
@@ -601,6 +602,7 @@ export class TelegramBridgeLoop {
         if (item.status !== 'open') throw new Error(item.answer ? 'Already answered' : `Status: ${item.status}`);
         if (item.operatorAction && callback) throw new Error('Answer in the dashboard');
         if (callback ? !option : !item.allowFreeform || !text) throw new Error(callback ? 'Options changed; answer in the dashboard' : 'Choose one of the options');
+        stale = false;
         await this.requestImpl(`/api/command-center/work-queue/${encodeURIComponent(itemId)}/answer`, {
           method: 'POST',
           body: option ? { optionId: option.id } : { answer: text },
@@ -609,6 +611,10 @@ export class TelegramBridgeLoop {
         const note = error.message || String(error);
         this.logger?.warn?.(`telegram queue answer failed for ${itemId}: ${note}`);
         this.ignoreUpdate(updateId, 'queue_answer_failed', { itemId, error: note });
+        // Buttons that can no longer answer anything are removed, so a later tap is not silently refused again.
+        if (stale) await this.sender.clearMessageReplyMarkup(message.message_id).catch((error) => {
+          this.logger?.warn?.(`telegram queue keyboard clear failed: ${error.message || error}`);
+        });
         await this.sender.sendMessage(clip(note, 300), { threadId: message.message_thread_id }).catch((error) => {
           this.logger?.warn?.(`telegram queue reply failed: ${error.message || error}`);
         });
