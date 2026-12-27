@@ -20,7 +20,7 @@ const UNKNOWN_SESSION_STATE = {
 const DEFAULT_TMUX_CAPABILITIES = { canOpenTerminal: false, preferredTerminal: 'terminator' };
 const emptySessionInfo = (providerKind) => ({ sessionName: '', displayName: '', source: '', provider: providerKind, runtime: providerKind });
 
-// Fields a session switch resets; the rest (draft, restarting, handoff, ...) carry over.
+// Fields a session switch resets; the rest (restarting, handoff, ...) carry over. The draft is the new session's own.
 const sessionReset = (providerKind) => ({
   content: '',
   sessionState: UNKNOWN_SESSION_STATE,
@@ -87,7 +87,7 @@ function withContent(state, data) {
 export function reduce(state, action) {
   switch (action.type) {
     case 'session_opened':
-      return { ...state, ...sessionReset(action.providerKind), contentRevision: state.contentRevision + 1 };
+      return { ...state, ...sessionReset(action.providerKind), inputText: action.inputText ?? '', contentRevision: state.contentRevision + 1 };
     case 'content_requested':
       return { ...state, loading: true };
     case 'content_loaded': {

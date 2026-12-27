@@ -83,18 +83,18 @@ async function loadImageDataUrl(file) {
 
 // An embedded panel steps through its host's list (siblings, onNavigate) instead of fetching its own.
 // With `feed` (see RenderedTranscript) the panel is only the live rendered conversation, `children` and the
-// composer, whose unsent draft is kept per session. The host keys it by session.
+// composer. The unsent draft is kept per session on this device.
 export function AgentSessionDetailPage({ id, provider = 'claude', embedded = false, siblings = null, onNavigate = navigateToAgentSession, feed = null, children }) {
   const descriptor = providerDescriptor(provider);
   const providerKind = descriptor.kind;
   const providerApiBase = descriptor.apiBase;
   const providerLabel = descriptor.label;
   const state = useSignal(null);
-  state.value ||= { ...initialState(providerKind), ...(feed ? { inputText: loadDraft(draftKey(providerKind, id)) } : {}) };
+  state.value ||= { ...initialState(providerKind), inputText: loadDraft(draftKey(providerKind, id)) };
   const dispatch = (action) => {
     const draft = state.value.inputText;
     state.value = reduce(state.value, action);
-    if (feed && state.value.inputText !== draft) saveDraft(draftKey(providerKind, id), state.value.inputText);
+    if (state.value.inputText !== draft) saveDraft(draftKey(providerKind, id), state.value.inputText);
   };
   const transcriptTimer = useRef(null);
   // Shared components (the composer, loadModelCatalog) read and write signals; these route their writes through reduce.
@@ -118,7 +118,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
 
   useEffect(() => {
     let cancelled = false;
-    dispatch({ type: 'session_opened', providerKind });
+    dispatch({ type: 'session_opened', providerKind, inputText: loadDraft(draftKey(providerKind, id)) });
     if (feed) showRenderedTranscript();
 
     markSessionSeenForKind(providerKind, id);

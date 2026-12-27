@@ -65,7 +65,7 @@ describe('agent session detail reducer', () => {
       { type: 'handoff_opened', handoff: { provider: 'claude' } },
       { type: 'history_requested' },
     ]);
-    const state = reduce(busy, { type: 'session_opened', providerKind: 'pi' });
+    const state = reduce(busy, { type: 'session_opened', providerKind: 'pi', inputText: 'pi draft' });
     assert.equal(state.content, '');
     assert.equal(state.sessionState.status, 'unknown');
     assert.equal(state.sessionInfo.runtime, 'pi');
@@ -74,7 +74,8 @@ describe('agent session detail reducer', () => {
     assert.equal(state.renderedTranscript, false);
     assert.equal(state.transcriptRaw.status, 'idle');
     assert.equal(state.contentRevision, busy.contentRevision + 1);
-    assert.deepEqual([state.inputText, state.restarting, state.loadingMore, state.handoff], ['hi', true, true, { provider: 'claude' }]);
+    assert.deepEqual([state.inputText, state.restarting, state.loadingMore, state.handoff], ['pi draft', true, true, { provider: 'claude' }]);
+    assert.equal(reduce(busy, { type: 'session_opened', providerKind: 'pi' }).inputText, '');
   });
 
   it('loads full history, or stops loading on failure', () => {
