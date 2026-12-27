@@ -69,7 +69,15 @@ test('live output keeps the reading position while scrolled up and follows at th
         for (const socket of fake.sockets) socket.send(JSON.stringify({ channel: 'claude:session:a1', type: 'content', data: { content: fake.content, state } }));
         await box.getByText(view.newest(end)).first().waitFor({ state: 'attached' });
       };
-      const settle = () => page.waitForTimeout(150);
+      // Longer than the terminal's 80ms pin retry, and until scrolling has stopped and its events have fired.
+      const settle = () => box.evaluate(async (el) => {
+        const frame = () => new Promise(requestAnimationFrame);
+        const until = performance.now() + 150;
+        for (let still = 0, last = el.scrollTop; still < 5 || performance.now() < until; last = el.scrollTop) {
+          await frame();
+          still = el.scrollTop === last ? still + 1 : 0;
+        }
+      });
       const pinned = () => box.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop <= 2);
       // Every numbered line in view, with its offset from the top of the pane.
       const reading = () => box.evaluate((el) => {
@@ -131,4 +139,58 @@ test('live output keeps the reading position while scrolled up and follows at th
       await page.close();
     });
   }
+
+  await t.test('alignment stays quick on repeated fragments and falls back to the oldest lines', async () => {
+    const page = await browser.newPage();
+    await page.goto(`${origin}/session`);
+    const run = (fragments, slide, repeated = false) => page.evaluate(async ([n, by, same]) => {
+      const { holdPlace } = await import('/lib/hold-place.mjs');
+      document.body.innerHTML = '<pre style="overflow:auto; overflow-anchor:none; height:500px; line-height:20px"></pre>';
+      const el = document.querySelector('pre');
+      const show = (from) => { el.innerHTML = Array.from({ length: 2000 }, (_, j) => `${'<span>foo</span><span> bar </span>'.repeat(n)}line ${same ? (from + j) % 3 : from + j}`).join('\n'); };
+      const topLine = () => el.textContent.split('\n')[Math.round(el.scrollTop / 20)].match(/line \d+/)[0];
+      show(0);
+      el.scrollTop = 39000;
+      const line = topLine();
+      const start = performance.now();
+      const restore = holdPlace(el);
+      const held = performance.now();
+      show(by);
+      el.offsetHeight;
+      const shown = performance.now();
+      restore();
+      return { capture: held - start, restore: performance.now() - shown, before: line, after: topLine(), top: el.scrollTop };
+    }, [fragments, slide, repeated]);
+    for (const fragments of [1, 4]) {
+      const result = await run(fragments, 1);
+      t.diagnostic(`${fragments}: capture ${result.capture}ms, restore ${result.restore}ms`);
+      assert.equal(result.after, result.before);
+      assert.ok(result.capture + result.restore < 1000, `took ${result.capture + result.restore}ms`);
+    }
+    const repeated = await run(4, 1, true);
+    assert.equal(repeated.after, repeated.before, 'rows that all repeat stay in step');
+    assert.ok(repeated.capture + repeated.restore < 1000, `took ${repeated.capture + repeated.restore}ms`);
+    assert.equal((await run(1, 1990)).top, 0, 'the view left the window, though later lines remain');
+    assert.equal((await run(0, 5000)).top, 0, 'nothing shown before remains');
+    await page.close();
+  });
+
+  await t.test('a scroll back to the bottom counts before its event arrives', async () => {
+    const page = await browser.newPage();
+    await page.goto(`${origin}/session`);
+    const distance = await page.evaluate(async () => {
+      const [{ h, render }, { Terminal }] = await Promise.all([import('preact'), import('/components/terminal.mjs')]);
+      const host = document.body.appendChild(document.createElement('div'));
+      const show = (n) => render(h(Terminal, { content: Array.from({ length: n }, (_, i) => `line ${i}`).join('\n') }), host);
+      show(200);
+      const el = host.querySelector('.terminal');
+      el.scrollTop = 100;
+      await new Promise((done) => setTimeout(done, 200));
+      el.scrollTop = el.scrollHeight;
+      show(260);
+      return el.scrollHeight - el.clientHeight - el.scrollTop;
+    });
+    assert.ok(distance <= 2, `${distance}px above the newest line`);
+    await page.close();
+  });
 });

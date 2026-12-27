@@ -48,10 +48,10 @@ export function readScrollSnapshot({ scrollTop, scrollHeight, clientHeight }) {
   return { scrollTop, scrollHeight, clientHeight, distanceFromBottom, atBottom: distanceFromBottom <= 2 };
 }
 
-// Whether a view last measured as `snapshot` still follows its newest output. A scroll up counts before
+// Whether a view last measured as `snapshot` still follows its newest output. A scroll counts before
 // its event arrives; output that grew below the view does not end following.
 export function isFollowing(snapshot, el) {
-  return snapshot.atBottom && (el.scrollTop >= snapshot.scrollTop || readScrollSnapshot(el).atBottom);
+  return readScrollSnapshot(el).atBottom || (snapshot.atBottom && el.scrollTop >= snapshot.scrollTop);
 }
 
 export function Terminal({
