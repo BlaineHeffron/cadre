@@ -204,8 +204,8 @@ describe('telegram Command Queue topic', () => {
     }
   });
 
-  it('tells a stale tap the item was already answered', async () => {
-    const { loop, sent } = await bridge();
+  it('tells a stale tap the item was already answered and removes its buttons', async () => {
+    const { loop, calls, sent } = await bridge();
     const item = await addItem();
     await loop.queueSync;
     await app.inject({ method: 'POST', url: `/api/command-center/work-queue/${item.id}/answer`, payload: { optionId: 'yes' } });
@@ -213,11 +213,12 @@ describe('telegram Command Queue topic', () => {
     await loop.drainQueueAnswerJobs();
     assert.equal(sent().at(-1).body.text, 'Already answered');
     assert.equal(sent().at(-1).body.message_thread_id, 77);
+    assert.deepEqual(calls.filter((call) => call.method === 'editMessageReplyMarkup').at(-1).body.message_id, 500);
     loop.stop();
   });
 
   it('posts a visible reply when the answer request fails', async () => {
-    const { loop, sent } = await bridge();
+    const { loop, calls, sent } = await bridge();
     const item = await addItem();
     await loop.queueSync;
     const request = loop.requestImpl;
@@ -229,6 +230,7 @@ describe('telegram Command Queue topic', () => {
     await loop.drainQueueAnswerJobs();
     assert.equal(sent().at(-1).body.text, 'Answer unavailable; try again');
     assert.equal(sent().at(-1).body.message_thread_id, 77);
+    assert.equal(calls.some((call) => call.method === 'editMessageReplyMarkup'), false);
     assert.equal(item.status, 'open');
     loop.stop();
   });
@@ -328,8 +330,8 @@ describe('telegram Command Queue topic', () => {
     assert.equal(sent().at(-1).body.text, 'Options changed; answer in the dashboard');
   });
 
-  it('only accepts a button on the message recorded for its item', async () => {
-    const { loop } = await bridge();
+  it('only accepts a button on the message recorded for its item, and clears the stray buttons', async () => {
+    const { loop, calls } = await bridge();
     const first = await addItem();
     await addItem({ title: 'Second' });
     await loop.queueSync;
@@ -337,6 +339,7 @@ describe('telegram Command Queue topic', () => {
     assert.equal(await loop.handleUpdate(callback(6, `q:${first.id}:yes`, 501)), true);
     await loop.drainQueueAnswerJobs();
     assert.equal(loop.status().lastIgnoredUpdate.reason, 'queue_answer_failed');
+    assert.equal(calls.filter((call) => call.method === 'editMessageReplyMarkup').at(-1).body.message_id, 501);
     loop.stop();
     assert.equal(first.status, 'open');
   });
