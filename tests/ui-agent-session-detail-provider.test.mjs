@@ -25,7 +25,7 @@ describe('agent session detail provider switching', () => {
     const source = await readFile('public/pages/agent-session-detail.mjs', 'utf8');
     const body = effectBody(source, 'markSessionSeenForKind(providerKind, id)');
 
-    assert.match(body, /dispatch\(\{ type: 'session_opened', providerKind \}\)/);
+    assert.match(body, /dispatch\(\{ type: 'session_opened', providerKind[ ,]/);
     assert.match(body, /markSessionSeenForKind\(providerKind,\s*id\)/);
     assert.match(body, /loadContent\(id,\s*initialLines,\s*descriptor,\s*\(\)\s*=>\s*!cancelled\)/);
     assert.match(body, /subscribe\(`\$\{providerKind\}:session:\$\{id\}`/);
