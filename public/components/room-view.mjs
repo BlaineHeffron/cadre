@@ -1,10 +1,12 @@
 import { html } from 'htm/preact';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { isKnownAgentProvider } from '../app/providers.mjs';
 import { sessionStoreForKind } from '../app/state.mjs';
 import { age, agentLabel, agentRefKey, fmtTime } from '../pages/agent-collab/format.mjs';
 import { MarkdownMath } from './markdown-math.mjs';
 import { StatusBadge } from './session-card.mjs';
+import { holdPlace } from '../lib/hold-place.mjs';
+import { isFollowing, readScrollSnapshot } from './terminal.mjs';
 
 // The session as the live list streams it, once that list has arrived.
 export function liveSession({ kind, sessionId }) {
@@ -12,16 +14,29 @@ export function liveSession({ kind, sessionId }) {
 }
 
 // Keeps a scrolling feed on its newest message, but only while the reader is already at the bottom.
-export function useFollowScroll(resetKey, ...changes) {
+// With `hold`, any scroll up counts as leaving the bottom, and the text being read then keeps its place.
+export function useFollowScroll(resetKey, changes, { hold = false } = {}) {
   const ref = useRef(null);
   const stick = useRef(true);
+  const snapshot = useRef({ atBottom: true, scrollTop: 0 });
+  const restorePlace = useMemo(() => {
+    if (!hold || !ref.current) return null;
+    stick.current = isFollowing(snapshot.current, ref.current);
+    return stick.current ? null : holdPlace(ref.current);
+  }, [resetKey, ...changes]);
   // Layout effects scroll before the scroll event or the next commit can measure taller content
   // and wrongly drop following.
   useLayoutEffect(() => { stick.current = true; }, [resetKey]);
   useLayoutEffect(() => {
-    if (ref.current && stick.current) ref.current.scrollTop = ref.current.scrollHeight;
+    if (!ref.current) return;
+    if (stick.current) ref.current.scrollTop = ref.current.scrollHeight;
+    else restorePlace?.();
+    snapshot.current = readScrollSnapshot(ref.current);
   }, [resetKey, ...changes]);
-  return { ref, onScroll: ({ currentTarget: el }) => { stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; } };
+  return { ref, onScroll: ({ currentTarget: el }) => {
+    snapshot.current = readScrollSnapshot(el);
+    stick.current = hold ? snapshot.current.atBottom : snapshot.current.distanceFromBottom < 48;
+  } };
 }
 
 function Participant({ participant }) {
@@ -55,7 +70,7 @@ function Message({ message, name, clipped }) {
 // A room, or a lone session, as a title, its linked participants and their messages. The Rooms page fills
 // it with `back`, `controls`, `notes` and a composer (children); a `clipped` one is a tile showing its last messages.
 export function RoomView({ id, title, href, participants, messages, back, controls, notes, clipped = false, children }) {
-  const follow = useFollowScroll(id, messages);
+  const follow = useFollowScroll(id, [messages]);
   const names = new Map(participants.map((participant) => [agentRefKey(participant), liveSession(participant)?.displayName || participant.displayName]));
   return html`
     <section class="collab-detail ${clipped ? 'room-tile' : ''}" aria-label=${clipped ? title : 'Room feed'}>

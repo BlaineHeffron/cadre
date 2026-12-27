@@ -1,7 +1,8 @@
 import { h, Fragment } from 'preact';
-import { useRef, useEffect, useLayoutEffect } from 'preact/hooks';
+import { useRef, useEffect, useLayoutEffect, useMemo } from 'preact/hooks';
 import { ansiToHtml } from '../lib/ansi-to-html.mjs';
 import { trimUrl } from '../lib/links.mjs';
+import { holdPlace } from '../lib/hold-place.mjs';
 
 export function stripAnsi(text) {
   return text.replace(/\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
@@ -47,6 +48,12 @@ export function readScrollSnapshot({ scrollTop, scrollHeight, clientHeight }) {
   return { scrollTop, scrollHeight, clientHeight, distanceFromBottom, atBottom: distanceFromBottom <= 2 };
 }
 
+// Whether a view last measured as `snapshot` still follows its newest output. A scroll up counts before
+// its event arrives; output that grew below the view does not end following.
+export function isFollowing(snapshot, el) {
+  return snapshot.atBottom && (el.scrollTop >= snapshot.scrollTop || readScrollSnapshot(el).atBottom);
+}
+
 export function Terminal({
   content,
   maxHeight = '500px',
@@ -86,6 +93,12 @@ export function Terminal({
     rememberScrollPosition(el);
   }
 
+  // Taken while the pane still shows the old content, for a reader who has scrolled up.
+  const restorePlace = useMemo(
+    () => (ref.current && !isFollowing(scrollSnapshot.current, ref.current) ? holdPlace(ref.current) : null),
+    [content, resetKey, loadingMore],
+  );
+
   // Pinned to the newest output, the view snaps so a whole line sits at the top edge, never a
   // half-cut one: the body gets just enough bottom space to lift the cut line out of view.
   // The padding is never reset before measuring (that would resize the body, fire the resize
@@ -119,8 +132,9 @@ export function Terminal({
     const cancelFrame = typeof cancelAnimationFrame === 'function'
       ? cancelAnimationFrame
       : clearTimeout;
-    const frame = requestFrame(() => { pinToBottom(el); });
-    const timer = setTimeout(() => { pinToBottom(el); }, 80);
+    const repin = () => { if (isFollowing(scrollSnapshot.current, el)) pinToBottom(el); };
+    const frame = requestFrame(repin);
+    const timer = setTimeout(repin, 80);
     return () => {
       cancelFrame(frame);
       clearTimeout(timer);
@@ -144,7 +158,7 @@ export function Terminal({
 
     // A tap's request ends on the render where loadingMore drops; if it added output, show it
     // with the join mid-view. Live output during the request is handled as usual.
-    if (pendingPrepend.current === 'tap' && loadEnded) {
+    if (pendingPrepend.current && loadEnded) {
       pendingPrepend.current = false;
       const added = el.scrollHeight - snapshot.scrollHeight;
       if (added > 0) {
@@ -153,21 +167,15 @@ export function Terminal({
       }
     }
 
-    if (snapshot.atBottom && pendingPrepend.current !== true) {
+    if (!restorePlace) {
       return scrollToBottomWithRetries();
     }
 
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     suppressLoadMoreUntil.current = now + 250;
-    if (pendingPrepend.current === true) {
-      // A scroll-triggered load keeps the reader's rows in place.
-      setScrollTop(el, snapshot.scrollTop + (el.scrollHeight - snapshot.scrollHeight));
-      pendingPrepend.current = false;
-    } else {
-      // New output is appended below the viewport. Keep the same visible rows;
-      // anchoring to the old bottom distance makes the viewport drift downward.
-      setScrollTop(el, snapshot.scrollTop);
-    }
+    // The capture is a sliding window: rows leave its top as output arrives, and loads add them there.
+    restorePlace();
+    rememberScrollPosition(el);
     return undefined;
   }, [content, resetKey, loadingMore]);
 
@@ -177,7 +185,7 @@ export function Terminal({
 
     let frame;
     const keepBottomPinned = () => {
-      if (!scrollSnapshot.current.atBottom) return;
+      if (!isFollowing(scrollSnapshot.current, el)) return;
       if (frame !== undefined && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(frame);
       }
@@ -186,7 +194,7 @@ export function Terminal({
         : (callback) => setTimeout(callback, 0);
       frame = requestFrame(() => {
         frame = undefined;
-        if (scrollSnapshot.current.atBottom && ref.current) {
+        if (ref.current && isFollowing(scrollSnapshot.current, ref.current)) {
           pinToBottom(ref.current);
         }
       });
@@ -229,7 +237,6 @@ export function Terminal({
       now >= suppressLoadMoreUntil.current &&
       el.scrollTop < 60
     ) {
-      pendingPrepend.current = true;
       onLoadMore();
     }
   }
@@ -258,7 +265,7 @@ export function Terminal({
   }
 
   function loadMoreFromClick() {
-    pendingPrepend.current = 'tap';
+    pendingPrepend.current = true;
     rememberScrollPosition();
     onLoadMore?.();
   }
