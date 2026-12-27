@@ -303,6 +303,7 @@ export function AgentsPage({ focus = '' } = {}) {
   const showFolderPicker = useMemo(() => signal(false), []);
   const desktopLayout = useMemo(() => signal(isDesktopAgentsLayout()), []);
   const desktopSessionKey = useMemo(() => signal(focus), []);
+  const createError = useMemo(() => signal(''), []);
   // The new-session form is a native modal dialog: focus moves in, Tab stays in, and it returns on close.
   const newDialog = useRef(null);
   useEffect(() => {
@@ -381,6 +382,7 @@ export function AgentsPage({ focus = '' } = {}) {
   function openNewModal(provider = 'codex') {
     const normalized = normalizeProvider(provider);
     showNewModal.value = true;
+    createError.value = '';
     showFolderPicker.value = false;
     newProvider.value = normalized;
     newModel.value = defaultModelForProvider(normalized, modelCatalogState.value);
@@ -430,6 +432,7 @@ export function AgentsPage({ focus = '' } = {}) {
     }
 
     creatingSession.value = true;
+    createError.value = '';
     try {
       const data = await api.post('/agents/sessions', body);
       addToast(`Session created: ${data.sessionName || data.session?.sessionName || data.id}`, 'success');
@@ -447,7 +450,9 @@ export function AgentsPage({ focus = '' } = {}) {
       await loadAgentSessions(loading, loadError);
       route(`/${data.backendType || kind}/${data.id}`);
     } catch (e) {
-      addToast(`Failed to create session: ${e.message}`, 'error');
+      createError.value = `Failed to create session: ${e.message}`;
+      // The open form's backdrop covers toasts.
+      if (!showNewModal.value) addToast(createError.value, 'error');
     } finally {
       creatingSession.value = false;
     }
@@ -955,6 +960,7 @@ export function AgentsPage({ focus = '' } = {}) {
           </details>
 
           <div class="new-agent-footer">
+            ${createError.value ? html`<p role="alert" class="new-agent-error">${createError.value}</p>` : null}
             <button class="btn btn-primary" type="submit" disabled=${creatingSession.value}>
               ${creatingSession.value ? 'Creating...' : 'Create session'}
             </button>

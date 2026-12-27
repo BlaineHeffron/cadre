@@ -229,10 +229,16 @@ it falls back to `http://<HOST>:<PORT>/api/mcp/oauth/callback`.
 ## Project-scoped RKB
 
 `rkb` gives a session read-only tools for one RKB project: the one the operator
-mapped to the session's repository. For writes, see [Write sessions](#write-sessions). It is off until configured and is only in the
-`papers-rkb` profile ("Papers + RKB": `paper-search` and `rkb`, without Zotero,
-Nodus, or the Codex research plugin that bundles them). Select it like any other
-server, per session or per collab seat:
+mapped to the session's repository; `rkb-write` also writes to it
+([Write sessions](#write-sessions)). Both are off until configured.
+
+The capability selector has one RKB checkbox, **RKB (read and write)**. It selects
+`rkb-write`; unchecking it removes RKB. For read-only access pick the
+`papers-rkb` profile ("Papers + RKB (read-only)": `paper-search` and `rkb`,
+without Zotero, Nodus, or the Codex research plugin that bundles them), or name
+`rkb` in the API. A profile or saved selection that has `rkb` shows **RKB
+(read-only)** instead and keeps it; to switch, uncheck it, then check **RKB (read
+and write)**. In the API, per session or per collab seat:
 
 ```json
 { "mcpProfile": "papers-rkb" }
@@ -332,7 +338,7 @@ reported this way; do not widen permissions to work around it.
 
 `rkb-write` is a separate server for the same project: the read tools plus
 `rkb_write`. It works only for a project with a socket, and only if the session
-selects it, with `{ "mcpServers": { "add": ["rkb-write"] } }` or the
+selects it, with the RKB checkbox, `{ "mcpServers": { "add": ["rkb-write"] } }` or the
 `papers-rkb-write` profile (`paper-search` and `rkb-write`). Whether the project
 may be written is decided by the RKB queue alone (`rkb-queue --write <slug>`);
 Cadre keeps no list of its own.

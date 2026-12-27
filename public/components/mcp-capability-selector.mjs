@@ -137,7 +137,10 @@ export function McpCapabilitySelector({
   const currentProfile = profileFor(catalog.value, profileId.value);
   const servers = Array.isArray(catalog.value?.servers) ? catalog.value.servers : [];
   const effectiveServers = servers.filter((server) => selectedIds.value.has(server.id));
+  // One RKB row, read and write; the read-only server takes its place only while it is the one selected.
+  const hiddenRkb = selectedIds.value.has('rkb') && !selectedIds.value.has('rkb-write') ? 'rkb-write' : 'rkb';
   const filteredServers = servers.filter((server) => {
+    if (server.id === hiddenRkb) return false;
     const needle = text(search.value).toLowerCase();
     if (!needle) return true;
     return [server.id, server.label, server.description, server.category]
@@ -173,6 +176,8 @@ export function McpCapabilitySelector({
     const next = new Set(selectedIds.value);
     if (checked) next.add(server.id);
     else next.delete(server.id);
+    // A profile can hold both, which the launch refuses; the one row clears both.
+    if (server.id === 'rkb-write') next.delete('rkb');
     selectedIds.value = next;
     emitSelection(currentProfile, next);
   }
