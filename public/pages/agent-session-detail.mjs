@@ -642,7 +642,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     return resolved;
   }
 
-  const follow = useFollowScroll(id, transcriptRaw, sessionState.status);
+  const follow = useFollowScroll(id, [transcriptRaw, transcriptRaw.status === 'ok' ? '' : content, sessionState.status], { hold: true });
   const displayName = sessionInfo.displayName || null;
   const threadTitle = linkedThreads.filter((thread) => !thread.metadata?.dm).map((thread) => thread.title).join(', ') || null;
   const fallbackTitle = sessionInfo.sessionName || `${descriptor.kind}-${id}`;
@@ -752,7 +752,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         h('button', { class: 'btn btn-primary', type: 'submit', disabled: handingOff }, handingOff ? 'Handing off…' : 'Hand off'),
         modelCatalogLoading ? h('span', { class: 'new-agent-hint' }, 'Loading models...') : null))) : null,
     renderedTranscript
-      ? h('div', { class: 'rendered-transcript-wrap', style: 'flex:1; min-height:0; overflow:auto', ...follow },
+      ? h('div', { class: 'rendered-transcript-wrap', style: 'flex:1; min-height:0; overflow:auto; overflow-anchor:none', ...follow },
         transcriptRaw.status === 'loading'
           ? h('div', { style: 'padding:12px; color:var(--text-muted); font-size:var(--fs-xs)' }, 'Loading session log...')
           : null,
