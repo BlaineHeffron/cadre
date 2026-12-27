@@ -4697,6 +4697,12 @@ p.new-agent-hint {
   bottom: -16px;
 }
 
+.new-agent-error {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--danger);
+}
+
 /* New session opens as a modal over a dimmed page, so the list underneath stays put. */
 .new-agent-dialog {
   width: min(860px, calc(100% - 32px));

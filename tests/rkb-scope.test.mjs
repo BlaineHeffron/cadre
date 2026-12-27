@@ -3,8 +3,12 @@ import { spawn } from 'node:child_process';
 import { chmod, cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import fastifyStatic from '@fastify/static';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import Fastify from 'fastify';
+import { chromium } from 'playwright-core';
 import { AgentBusCredentialStore } from '../modules/agent-bus/mcp-auth.mjs';
 import { resolveMcpCapabilities } from '../modules/integrations/mcp-capability-resolver.mjs';
 import { prepareMcpCapabilityLaunch, sanitizedMcpSnapshot } from '../modules/integrations/mcp-launch-preflight.mjs';
@@ -496,6 +500,169 @@ describe('project-scoped RKB', () => {
       for (const options of [{}, { flags: ['--allow-write'] }, { slug: 'beta', env }, { flags: ['--allow-write', '--all'], env }, { flags: ['--write'], env },
         { env: { CADRE_RKB_SOCKET: '' } }, { env: { CADRE_RKB_SOCKET: 'queue.sock' } }]) await refuses(options);
     });
+  });
+
+  it('selects reads and writes with one checkbox in the New session form, and says why a project cannot have them', { skip: !process.env.CHROMIUM_BIN, timeout: 60000 }, async (t) => {
+    const workDir = await fixture.repo('one');
+    const root = fileURLToPath(new URL('../', import.meta.url));
+    const app = Fastify();
+    let browser;
+    t.after(async () => { await browser?.close(); await app.close(); });
+    await app.register(fastifyStatic, { root: `${root}public`, prefix: '/' });
+    await app.register(fastifyStatic, { root: `${root}node_modules`, prefix: '/vendor/npm/', decorateReply: false });
+    const index = await readFile(`${root}public/index.html`, 'utf8');
+    app.get('/fixture', (_req, reply) => reply.type('text/html').send(index.replace('<script type="module" src="/app/app.mjs"></script>', `<script type="module">
+      import { h, render } from 'preact';
+      import { isAuthenticated } from '/app/state.mjs';
+      import { AgentsPage } from '/pages/agents.mjs';
+      import { McpCapabilitySelector } from '/components/mcp-capability-selector.mjs';
+      isAuthenticated.value = true;
+      window.changes = [];
+      const saved = new URLSearchParams(location.search).get('saved');
+      render(saved
+        ? h(McpCapabilitySelector, { runtime: 'claude', provider: 'claude', value: JSON.parse(saved), onChange: (next) => window.changes.push(next) })
+        : h(AgentsPage, {}), document.getElementById('app'));
+    </script>`)));
+    const catalog = () => buildMcpCapabilityCatalog({ sourceConfig: { ...sourceConfig(), mcpCapabilities: { profiles: { custom: ['rkb', 'rkb-write'] } } } });
+    app.get('/api/agents/mcp-servers', catalog);
+    app.get('/api/*', () => ({ sessions: [] }));
+    let launched;
+    app.post('/api/agents/sessions', async ({ body }, reply) => {
+      launched = { sent: { mcpProfile: body.mcpProfile, mcpServers: body.mcpServers } };
+      try {
+        const resolved = resolveMcpCapabilities({ request: launched.sent, runtime: body.provider, provider: body.provider, catalog: catalog() });
+        launched.ids = resolved.serverIds;
+        launched.result = await launch(body.workDir, { backendType: body.provider, resolved });
+        return { id: 's1', backendType: body.provider, sessionName: 's1' };
+      } catch (error) { return reply.code(error.statusCode || 500).send({ error: error.message, code: error.code }); }
+    });
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN, headless: true, args: ['--no-sandbox'] });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    const dialog = page.getByRole('dialog', { name: 'New Agent Session' });
+    const boxes = page.getByRole('checkbox', { name: /RKB/ });
+    const box = (access) => page.getByRole('checkbox', { name: `Select RKB (${access})`, exact: true });
+    // The one RKB row shown, and whether it is checked.
+    const only = async (access, checked) => {
+      await box(access).waitFor();
+      assert.deepEqual(await boxes.evaluateAll((all) => all.map((el) => [el.getAttribute('aria-label'), el.checked])), [[`Select RKB (${access})`, checked]]);
+    };
+    const open = async (profile) => {
+      await page.locator('.empty-state').getByRole('button', { name: 'New session' }).click();
+      await page.locator('#agents-workdir-input').fill(workDir);
+      await page.locator('.new-agent-advanced > summary').click();
+      await box('read and write').waitFor();
+      if (profile) await page.locator('.mcp-selector-control select').selectOption(profile);
+    };
+    const create = () => page.getByRole('button', { name: 'Create session', exact: true }).click();
+    const created = async (mcpProfile, add, remove, ids) => {
+      await create();
+      await dialog.waitFor({ state: 'detached' });
+      assert.deepEqual([launched.sent, launched.ids], [{ mcpProfile, mcpServers: { add, remove } }, ids]);
+    };
+    const toolsOf = async (id) => {
+      const { tools } = await withClient(await renderedServer('codex', launched.result, id), (client) => client.listTools());
+      return tools.map(({ name }) => name);
+    };
+
+    await fixture.map({ alpha: queued([workDir]) });
+    await fixture.serve({ alpha: 'write' });
+    await page.goto(`${origin}/fixture`);
+    await open();
+    await only('read and write', false);
+    await box('read and write').check();
+    await only('read and write', true);
+    await created('default', ['rkb-write'], [], ['rkb-write']);
+    assert.deepEqual(await toolsOf('rkb-write'), [...READ_TOOLS, 'rkb_write']);
+
+    await open();
+    await box('read and write').check();
+    await box('read and write').uncheck();
+    await only('read and write', false);
+    await created('default', [], [], []);
+
+    // A read-only profile stays read-only until its reader is removed; only then is writing offered.
+    await open('papers-rkb');
+    await only('read-only', true);
+    await created('papers-rkb', [], [], ['paper-search', 'rkb']);
+    assert.deepEqual(await toolsOf('rkb'), READ_TOOLS);
+    await open('papers-rkb');
+    await box('read-only').uncheck();
+    await only('read and write', false);
+    await created('papers-rkb', [], ['rkb'], ['paper-search']);
+    await open('papers-rkb');
+    await box('read-only').uncheck();
+    await box('read and write').check();
+    await created('papers-rkb', ['rkb-write'], ['rkb'], ['paper-search', 'rkb-write']);
+
+    // A custom profile can hold both, which the launch refuses: one uncheck clears both, and one check then selects the writer.
+    await open('custom');
+    await only('read and write', true);
+    await create();
+    await dialog.getByRole('alert').filter({ hasText: /Select either rkb \(read-only\) or rkb-write, not both/ }).waitFor();
+    assert.deepEqual([launched.sent, launched.ids], [{ mcpProfile: 'custom', mcpServers: { add: [], remove: [] } }, undefined]);
+    await box('read and write').uncheck();
+    await only('read and write', false);
+    await created('custom', [], ['rkb', 'rkb-write'], []);
+    await open('custom');
+    await box('read and write').uncheck();
+    await box('read and write').check();
+    await created('custom', [], ['rkb'], ['rkb-write']);
+
+    // Every line of the refusal is on screen, with nothing over it.
+    const readable = async () => assert.equal(await dialog.getByRole('alert').evaluate((el) => {
+      const { left, top, width, height } = el.getBoundingClientRect();
+      return [1, height / 2, height - 1].every((y) => document.elementFromPoint(left + width / 2, top + y) === el);
+    }), true);
+    // A refused writer starts nothing, keeps the form and says what to do.
+    await open();
+    await box('read and write').check();
+    const denials = [
+      [() => fixture.serve({ alpha: 'read' }), /did not confirm write access.*Ask the operator to check the queue/],
+      [() => fixture.serve({}), /did not confirm write access.*Ask the operator to check the queue/],
+      [() => fixture.map({ alpha: [workDir] }), /has no queue, so it is read-only; pick a read-only RKB profile/],
+      [() => fixture.map({}), /No RKB project is mapped.*ask the operator to map it/],
+    ];
+    for (const [deny, message] of denials) {
+      await deny();
+      const refusal = page.waitForResponse((response) => response.request().method() === 'POST');
+      await create();
+      assert.equal((await refusal).status(), 503);
+      await dialog.getByRole('alert').filter({ hasText: message }).waitFor();
+      await readable();
+      assert.deepEqual([await dialog.isVisible(), launched.ids, launched.result], [true, ['rkb-write'], undefined]);
+      await only('read and write', true);
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await readable();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await open();
+    assert.equal(await dialog.getByRole('alert').count(), 0, 'reopening clears the refusal');
+
+    // A saved selection shows as it is and changes only when the user changes it.
+    const saved = async (add) => {
+      await page.goto(`${origin}/fixture?saved=${encodeURIComponent(JSON.stringify({ mcpProfile: 'default', mcpServers: { add, remove: [] } }))}`);
+      await boxes.first().waitFor();
+    };
+    const changes = () => page.evaluate(() => window.changes.map(({ mcpServers }) => mcpServers));
+    await saved(['rkb']);
+    await only('read-only', true);
+    assert.deepEqual(await changes(), []);
+    await box('read-only').uncheck();
+    await only('read and write', false);
+    await box('read and write').check();
+    assert.deepEqual(await changes(), [{ add: [], remove: [] }, { add: ['rkb-write'], remove: [] }]);
+
+    fixture.rkb.mcpPath = '';
+    await page.goto(`${origin}/fixture`);
+    await open();
+    assert.equal(await box('read and write').isDisabled(), true);
+    assert.equal(await page.locator('.mcp-selector-row', { has: box('read and write') }).getByText('Not configured').isVisible(), true);
+    assert.deepEqual(errors, []);
   });
 
   it('serves the mapped project through the Pi MCP extension', async (t) => {

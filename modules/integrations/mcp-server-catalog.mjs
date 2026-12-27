@@ -55,7 +55,7 @@ const SERVER_DEFINITIONS = Object.freeze([
   }),
   server({
     id: 'rkb',
-    label: 'RKB (project-scoped)',
+    label: 'RKB (read-only)',
     description: 'Read-only research knowledge base for the one project the operator mapped to this repository.',
     category: 'research',
     providers: NATIVE_MCP_PROVIDERS,
@@ -67,8 +67,8 @@ const SERVER_DEFINITIONS = Object.freeze([
   }),
   server({
     id: 'rkb-write',
-    label: 'RKB (project-scoped, write)',
-    description: 'Reads and writes the one RKB project mapped to this repository, if its RKB queue allows writes. Replaces rkb.',
+    label: 'RKB (read and write)',
+    description: 'Reads and writes the one RKB project mapped to this repository. Needs an RKB queue that allows writes; to only read, pick a read-only profile.',
     category: 'research',
     providers: NATIVE_MCP_PROVIDERS,
     runtimes: NATIVE_MCP_RUNTIMES,
@@ -562,13 +562,13 @@ const BUILTIN_PROFILES = Object.freeze({
   }),
   'papers-rkb': profile({
     id: 'papers-rkb',
-    label: 'Papers + RKB',
+    label: 'Papers + RKB (read-only)',
     description: 'Federated paper search and this repository\'s RKB project, without Zotero or Nodus.',
     serverIds: ['paper-search', 'rkb'],
   }),
   'papers-rkb-write': profile({
     id: 'papers-rkb-write',
-    label: 'Papers + RKB (write)',
+    label: 'Papers + RKB (read and write)',
     description: 'Federated paper search and write access to this repository\'s RKB project, without Zotero or Nodus.',
     serverIds: ['paper-search', 'rkb-write'],
   }),

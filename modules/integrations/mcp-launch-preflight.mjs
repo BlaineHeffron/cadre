@@ -447,7 +447,9 @@ export async function verifiedRkbServer(id, workDir, sourceConfig = config) {
   const server = await rkbServerForWorkDir(sourceConfig.rkb, workDir, { write: id === 'rkb-write' });
   const ready = await stdioServerReady(server.command, server.args, server.env);
   if (ready.state !== 'ready') {
-    throw mcpLaunchError('The RKB adapter did not confirm access scoped to this project', 'rkb_scope_unverified');
+    throw mcpLaunchError(id === 'rkb-write'
+      ? 'RKB did not confirm write access to this project; its queue may be down, hold the project or allow only reads. Ask the operator to check the queue, or pick a read-only RKB profile'
+      : 'The RKB adapter did not confirm access scoped to this project', 'rkb_scope_unverified');
   }
   return { ...server, toolCount: ready.toolCount };
 }

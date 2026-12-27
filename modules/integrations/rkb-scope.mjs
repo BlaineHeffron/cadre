@@ -67,7 +67,7 @@ export async function resolveRkbProject(mapFile, workDir) {
     if (gitDirs.includes(gitDir)) matches.push({ slug, socket });
   }
   if (matches.length > 1) throw invalid();
-  if (!matches.length) throw rkbError('rkb_project_unmapped', 'No RKB project is mapped to this session\'s repository');
+  if (!matches.length) throw rkbError('rkb_project_unmapped', 'No RKB project is mapped to this session\'s repository; ask the operator to map it, or start without RKB');
   return matches[0];
 }
 
@@ -76,7 +76,7 @@ export async function rkbServerForWorkDir({ mcpPath, home, projectMapFile } = {}
   const unconfigured = () => rkbError('rkb_not_configured', 'RKB needs absolute CADRE_RKB_MCP_PATH, CADRE_RKB_PROJECT_MAP_FILE and, without a queue, CADRE_RKB_HOME');
   if (![mcpPath, projectMapFile].every(isTrustedPath)) throw unconfigured();
   const { slug, socket } = await resolveRkbProject(projectMapFile, workDir);
-  if (write && !socket) throw rkbError('rkb_write_needs_queue', 'This repository\'s RKB project has no queue, so it is read-only');
+  if (write && !socket) throw rkbError('rkb_write_needs_queue', 'This repository\'s RKB project has no queue, so it is read-only; pick a read-only RKB profile, or ask the operator to add a queue');
   if (!socket && !isTrustedPath(home)) throw unconfigured();
   if (!socket && !await stat(home).then((info) => info.isDirectory(), () => false)) {
     throw rkbError('rkb_store_missing', 'The configured RKB store does not exist');
