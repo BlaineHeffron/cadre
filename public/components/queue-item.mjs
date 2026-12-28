@@ -1,7 +1,7 @@
 import { html } from 'htm/preact';
 import { useState } from 'preact/hooks';
 import { api } from '../app/api.mjs';
-import { addToast } from '../app/state.mjs';
+import { addToast, openQueueItems } from '../app/state.mjs';
 
 export function QueueQuestion({ item }) {
   return html`
@@ -54,4 +54,20 @@ export function QueueAnswer({ item, onAnswered }) {
         <button class="btn btn-primary" type="submit" disabled=${sending}>Send</button>
       </form>
     ` : null}`;
+}
+
+// A session's open items, oldest first so a new one never moves the buttons above it. While the control bar
+// answers the session's own prompt (promptShown), the item filed for that prompt is left out.
+export function SessionDecisions({ kind, id, promptShown }) {
+  const items = openQueueItems.value.filter((item) => item.sessionKind === kind && item.sessionId === id
+    && !(promptShown && item.sessionInteraction)).reverse();
+  return items.length ? html`
+    <aside class="session-decisions" aria-label="Waiting on you">
+      <h2>Waiting on you <span class="fleet-meta">${items.length}</span></h2>
+      <ul class="coordinator-items">${items.map((item) => html`<li key=${item.id}>
+        <div class="dashboard-action-title">${item.title}</div>
+        <${QueueQuestion} item=${item} />
+        <${QueueAnswer} item=${item} onAnswered=${() => { openQueueItems.value = openQueueItems.value.filter((open) => open.id !== item.id); }} />
+      </li>`)}</ul>
+    </aside>` : null;
 }

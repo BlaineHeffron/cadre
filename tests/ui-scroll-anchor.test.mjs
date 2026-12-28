@@ -53,6 +53,8 @@ test('live output keeps the reading position while scrolled up and follows at th
     await t.test(view.name, async () => {
       const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
       page.setDefaultTimeout(5000);
+      // On a loaded machine Chrome can rate loopback slow-2g, and the feed then polls only every 10s.
+      await page.addInitScript(() => Object.defineProperty(navigator, 'connection', { value: undefined }));
       const errors = [];
       page.on('pageerror', (error) => errors.push(error.message));
       let end = 400;
