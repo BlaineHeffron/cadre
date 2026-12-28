@@ -16,6 +16,7 @@ import {
   unreadAlerts,
   unreadAgentAlerts,
   queueOpenCount,
+  openQueueItems,
   wsOpens,
   setClaudeSessions,
   setCodexSessions,
@@ -222,16 +223,23 @@ subscribe('agent-bus:alerts', (type, data) => {
   }
 });
 
-// Reconnects can miss queue broadcasts, so refetch the open count on every socket open.
+function setQueue(data) {
+  queueOpenCount.value = data.openCount || 0;
+  openQueueItems.value = data.items.filter((item) => item.status === 'open');
+}
+
+// Reconnects can miss queue broadcasts, so refetch the open items on every socket open.
 effect(() => {
   if (!wsOpens.value) return;
-  api.get('/command-center/work-queue').then((data) => { queueOpenCount.value = data?.openCount || 0; }).catch(() => {});
+  const before = openQueueItems.peek();
+  // A broadcast that arrived meanwhile is newer than this response.
+  api.get('/command-center/work-queue').then((data) => { if (data?.items && openQueueItems.peek() === before) setQueue(data); }).catch(() => {});
 });
 
 subscribe('command-center:work-queue', (type, data) => {
   if (!data?.items) return;
-  queueOpenCount.value = data.openCount || 0;
-  const item = data.items.find((entry) => entry.status === 'open');
+  setQueue(data);
+  const item = openQueueItems.value[0];
   if (type === 'item_created' && item) {
     showNotification('Decision needed', item.title || item.question, { tag: item.id, url: '/queue' });
   }

@@ -49,9 +49,11 @@ export function readScrollSnapshot({ scrollTop, scrollHeight, clientHeight }) {
 }
 
 // Whether a view last measured as `snapshot` still follows its newest output. A scroll counts before
-// its event arrives; output that grew below the view does not end following.
+// its event arrives; output that grew below the view does not end following, nor does the browser
+// moving the view up because the content got shorter.
 export function isFollowing(snapshot, el) {
-  return readScrollSnapshot(el).atBottom || (snapshot.atBottom && el.scrollTop >= snapshot.scrollTop);
+  const shrunk = Math.max(0, snapshot.scrollHeight - el.scrollHeight);
+  return readScrollSnapshot(el).atBottom || (snapshot.atBottom && el.scrollTop >= snapshot.scrollTop - shrunk);
 }
 
 export function Terminal({
@@ -221,7 +223,10 @@ export function Terminal({
     if (!ref.current) return;
     const el = ref.current;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // A pane resized since the last pin has not been scrolled by the reader.
+    const following = isFollowing(scrollSnapshot.current, el);
     const snapshot = rememberScrollPosition(el);
+    snapshot.atBottom = following;
     // The top fade only covers rows that have actually scrolled out of view; pinned to the bottom
     // the view is snapped to a whole line (where the browser can locate it), so it needs none.
     el.classList.toggle('terminal-scrolled', el.scrollTop > 0 && (!snapshot.atBottom || !document.caretRangeFromPoint));
@@ -309,7 +314,8 @@ export function Terminal({
     },
     h('div', { class: 'terminal-body', dangerouslySetInnerHTML: { __html: htmlBody } }),
   );
-  return loadMore ? h(Fragment, null, loadMore, pane) : pane;
+  // Always the same shape: a remounted pane would leave the resize observer on the old one.
+  return h(Fragment, null, loadMore, pane);
 }
 
 // The CLI's status lines (see splitCliFooter) as one strip under the transcript. With onRestart,

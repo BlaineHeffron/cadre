@@ -2055,6 +2055,65 @@ input[type="checkbox"]:not(.switch) {
   animation: fadeIn 0.2s ease;
 }
 
+.session-body,
+.session-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Open decisions: above the composer on a phone, a right sidebar beside the terminal on desktop. */
+.session-decisions {
+  flex: none;
+  max-height: 50%;
+  overflow: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  box-shadow: inset 3px 0 var(--danger);
+}
+
+.session-decisions h2 {
+  font-size: var(--fs-sm);
+}
+
+.session-decisions .dashboard-row-actions > * {
+  min-height: 44px;
+}
+
+.session-decisions div.dashboard-row-actions > .btn {
+  flex: 1 0 100%;
+  justify-content: flex-start;
+  padding-block: 8px;
+  border-color: var(--border-strong);
+  font-size: var(--fs-base);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Under the header, so "Decision sent" never covers the next decision's buttons. */
+@media (max-width: 980px) {
+  body:has(.session-decisions) .toast-container {
+    top: 104px;
+    bottom: auto;
+  }
+}
+
+@media (min-width: 981px) {
+  .session-body {
+    flex-direction: row;
+  }
+
+  .session-decisions {
+    width: clamp(240px, 34%, 340px);
+    max-height: none;
+    border-top: 0;
+    border-left: 1px solid var(--border);
+  }
+}
+
 /* On wide screens a single session reads at a comfortable width instead of edge to edge. */
 @media (min-width: 1240px) {
   .claude-session-page:not(.agent-session-page-embedded) {

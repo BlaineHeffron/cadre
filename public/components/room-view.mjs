@@ -18,7 +18,7 @@ export function liveSession({ kind, sessionId }) {
 export function useFollowScroll(resetKey, changes, { hold = false } = {}) {
   const ref = useRef(null);
   const stick = useRef(true);
-  const snapshot = useRef({ atBottom: true, scrollTop: 0 });
+  const snapshot = useRef({ atBottom: true, scrollTop: 0, scrollHeight: 0 });
   const restorePlace = useMemo(() => {
     if (!hold || !ref.current) return null;
     stick.current = isFollowing(snapshot.current, ref.current);

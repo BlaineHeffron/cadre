@@ -27,6 +27,7 @@ import { foldAnsweredMenu, splitCliFooter, permissionMode } from '../lib/ansi-to
 import { AgentControlBar } from '../components/agent-control-bar.mjs';
 import { TerminalKeys } from '../components/terminal-keys.mjs';
 import { RenderedTranscript } from '../components/rendered-transcript.mjs';
+import { SessionDecisions } from '../components/queue-item.mjs';
 import { useFollowScroll } from '../components/room-view.mjs';
 import { MachineChip } from '../components/machines.mjs';
 import { closeMenuOnChoice } from '../components/session-card.mjs';
@@ -751,40 +752,46 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       h('div', { class: 'new-agent-footer' },
         h('button', { class: 'btn btn-primary', type: 'submit', disabled: handingOff }, handingOff ? 'Handing off…' : 'Hand off'),
         modelCatalogLoading ? h('span', { class: 'new-agent-hint' }, 'Loading models...') : null))) : null,
-    renderedTranscript
-      ? h('div', { class: 'rendered-transcript-wrap', style: 'flex:1; min-height:0; overflow:auto; overflow-anchor:none', ...follow },
-        transcriptRaw.status === 'loading'
-          ? h('div', { style: 'padding:12px; color:var(--text-muted); font-size:var(--fs-xs)' }, 'Loading session log...')
-          : null,
-        transcriptRaw.status === 'error'
-          ? h('div', { style: 'padding:8px 12px; color:var(--text-muted); font-size:var(--fs-xs); border-bottom:1px solid rgba(255,255,255,0.08)' },
-            `Session log unavailable (${transcriptRaw.error}).${feed ? '' : ' Falling back to terminal capture — the CLI strips LaTeX delimiters, so math may not render.'}`)
-          : null,
-        feed && transcriptRaw.status !== 'ok' ? null : h(RenderedTranscript, {
-          content: transcriptRaw.status === 'ok'
-            ? transcriptRaw.text
-            : stripAnsi(content).replace(/\r/g, ''),
-          messages: transcriptRaw.status === 'ok' ? transcriptRaw.messages : null,
-          start: transcriptRaw.start,
-          feed,
-          onLoadEarlier: () => loadEarlierTranscript(id),
-        }))
-      : h(Terminal, {
-        // Fold the menu only when the control bar below is showing these choices; otherwise drop the
-        // CLI's empty input box, which the composer below stands in for.
-        content: answering ? foldAnsweredMenu(content, sessionState.interaction) : footer.text,
-        fullHeight: true,
-        ansiColors: true,
-        captureKeyboard: !isRustManagedReadOnly,
-        // Embedded in the agents rail, stealing focus on every selection would
-        // route the next keystroke into a live session. Click to type instead.
-        autoFocusKeyboard: !isRustManagedReadOnly && !embedded,
-        onTerminalKeyDown: handleTerminalKeyDown,
-        hasMore: loadedLines < FULL_LINES,
-        loadingMore: loadingMore,
-        onLoadMore: loadMoreHistory,
-        resetKey: id,
-      }),
+    h('div', { class: 'session-body' },
+      h('div', { class: 'session-pane' },
+        renderedTranscript
+          ? h('div', { class: 'rendered-transcript-wrap', style: 'flex:1; min-height:0; overflow:auto; overflow-anchor:none', ...follow },
+            transcriptRaw.status === 'loading'
+              ? h('div', { style: 'padding:12px; color:var(--text-muted); font-size:var(--fs-xs)' }, 'Loading session log...')
+              : null,
+            transcriptRaw.status === 'error'
+              ? h('div', { style: 'padding:8px 12px; color:var(--text-muted); font-size:var(--fs-xs); border-bottom:1px solid rgba(255,255,255,0.08)' },
+                `Session log unavailable (${transcriptRaw.error}).${feed ? '' : ' Falling back to terminal capture — the CLI strips LaTeX delimiters, so math may not render.'}`)
+              : null,
+            feed && transcriptRaw.status !== 'ok' ? null : h(RenderedTranscript, {
+              content: transcriptRaw.status === 'ok'
+                ? transcriptRaw.text
+                : stripAnsi(content).replace(/\r/g, ''),
+              messages: transcriptRaw.status === 'ok' ? transcriptRaw.messages : null,
+              start: transcriptRaw.start,
+              feed,
+              onLoadEarlier: () => loadEarlierTranscript(id),
+            }))
+          : h(Terminal, {
+            // Fold the menu only when the control bar below is showing these choices; otherwise drop the
+            // CLI's empty input box, which the composer below stands in for.
+            content: answering ? foldAnsweredMenu(content, sessionState.interaction) : footer.text,
+            fullHeight: true,
+            ansiColors: true,
+            captureKeyboard: !isRustManagedReadOnly,
+            // Embedded in the agents rail, stealing focus on every selection would
+            // route the next keystroke into a live session. Click to type instead.
+            autoFocusKeyboard: !isRustManagedReadOnly && !embedded,
+            onTerminalKeyDown: handleTerminalKeyDown,
+            hasMore: loadedLines < FULL_LINES,
+            loadingMore: loadingMore,
+            onLoadMore: loadMoreHistory,
+            resetKey: id,
+          }),
+      ),
+      // The coordinator panel that hosts a feed lists these itself.
+      feed ? null : h(SessionDecisions, { kind: providerKind, id, promptShown: answering }),
+    ),
     children,
     renderedTranscript || answering ? null : h(CliStatus, { lines: footer.status, onRestart: canRestart ? restartSession : null, restarting: restarting }),
     isRustManagedReadOnly
