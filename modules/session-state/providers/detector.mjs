@@ -41,17 +41,25 @@ function interactionFingerprint(interaction = {}) {
   }));
 }
 
-function parseNumberedSelection(content = '', { composerVisible = false } = {}) {
+// `asks` finds the question of a dialog that puts more (a command, its reason) between it and the menu.
+export function parseNumberedSelection(content = '', { composerVisible = false, asks = null } = {}) {
   // A real full-screen selection replaces the normal text composer. Numbered
   // prose above a visible composer is output, even when its first line happens
   // to use the same arrow glyph as the selection cursor.
   if (composerVisible) return null;
-  const lines = String(content || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/).slice(-30);
+  const all = String(content || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/);
+  const lines = all.slice(-30);
   const runs = [];
   let current = null;
   for (let index = 0; index < lines.length; index += 1) {
     const match = lines[index].match(/^\s*([❯>›])?\s*(\d+)[.)]\s+(.+?)\s*$/d);
     if (!match) {
+      // agy wraps a long option to column 0; an approval's option has no description, so what is under it is its own text.
+      if (current && lines[index].trim() && lines[index - 1].trim() && (asks || (/^\S/.test(lines[index]) && lines[index - 1].length >= 60))) {
+        const option = current.options.at(-1);
+        option.label = `${option.label}${/[-/]$/.test(option.label) ? '' : ' '}${lines[index].trim()}`.slice(0, 160);
+        continue;
+      }
       // A line indented to the option label is that option's description.
       const indent = lines[index].length - lines[index].trimStart().length;
       if (lines[index].trim() && !(current && indent >= current.labelColumn)) current = null;
@@ -72,6 +80,12 @@ function parseNumberedSelection(content = '', { composerVisible = false } = {}) 
     && run.options.length >= 2
     && run.options[0]?.key === '1'
   )).reverse()) {
+    if (asks) {
+      const above = all.slice(0, all.length - lines.length + menu.firstOptionIndex);
+      // Output above the dialog starts in column 0.
+      const question = above.slice(above.findLastIndex((line) => /^[•◦›]/.test(line)) + 1).map((line) => line.trim()).findLast((line) => asks.test(line));
+      return question ? { kind: 'permission', detail: question, options: menu.options } : null;
+    }
     let detail = '';
     for (let index = menu.firstOptionIndex - 1; index >= 0; index -= 1) {
       const line = lines[index].trim();

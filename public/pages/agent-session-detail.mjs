@@ -23,6 +23,7 @@ import { FULL_LINES, INITIAL_LINES, initialState, reduce } from '../lib/agent-se
 import { addToast, agentThreads, wsOpens, markSessionSeenForKind, markSessionAttentionSeen, markSessionTurnSeen, removeSessionForKind } from '../app/state.mjs';
 import { isEditableTarget, mapKeyboardEventToTmux } from '../app/terminal-input.mjs';
 import { Terminal, CliStatus, stripAnsi } from '../components/terminal.mjs';
+import { claudeLayout } from '../lib/cli-dialects.mjs';
 import { foldAnsweredMenu, splitCliFooter, permissionMode } from '../lib/ansi-to-html.mjs';
 import { AgentControlBar } from '../components/agent-control-bar.mjs';
 import { TerminalKeys } from '../components/terminal-keys.mjs';
@@ -611,7 +612,8 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
 
   const isRustManagedReadOnly = sessionInfo.readOnly === true && sessionInfo.externalOwner === 'rust-monitor';
   // The CLI's empty input box gives way to the composer below; its status lines become a strip.
-  const footer = isRustManagedReadOnly ? { text: content, status: [] } : splitCliFooter(content);
+  const pane = useMemo(() => claudeLayout(descriptor.kind, content || ''), [descriptor.kind, content]);
+  const footer = isRustManagedReadOnly ? { text: pane, status: [] } : splitCliFooter(pane);
   const answering = !isRustManagedReadOnly && sessionState.status === 'blocked' && sessionState.capabilities?.canAnswerInteraction;
   const activeThreads = agentThreads.value.filter(isActiveThread);
   const linkedThreads = linkedThreadsForSession(descriptor.kind, id, activeThreads);
@@ -766,7 +768,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
             feed && transcriptRaw.status !== 'ok' ? null : h(RenderedTranscript, {
               content: transcriptRaw.status === 'ok'
                 ? transcriptRaw.text
-                : stripAnsi(content).replace(/\r/g, ''),
+                : stripAnsi(footer.text).replace(/\r/g, ''),
               messages: transcriptRaw.status === 'ok' ? transcriptRaw.messages : null,
               start: transcriptRaw.start,
               feed,
@@ -775,7 +777,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
           : h(Terminal, {
             // Fold the menu only when the control bar below is showing these choices; otherwise drop the
             // CLI's empty input box, which the composer below stands in for.
-            content: answering ? foldAnsweredMenu(content, sessionState.interaction) : footer.text,
+            content: answering ? foldAnsweredMenu(pane, sessionState.interaction) : footer.text,
             fullHeight: true,
             ansiColors: true,
             captureKeyboard: !isRustManagedReadOnly,

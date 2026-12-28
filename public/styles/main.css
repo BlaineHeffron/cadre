@@ -1510,6 +1510,15 @@ a.room-participant:hover .room-participant-name {
     line-height: 21px;
   }
 }
+.ansi-tool + .ansi-tool {
+  margin-top: 4px;
+}
+/* A table keeps its columns and scrolls sideways on a narrow screen. */
+.ansi-table {
+  display: block;
+  overflow-x: auto;
+  white-space: pre;
+}
 /* A row in one background colour (a diff line) spans the pane. */
 .ansi-line {
   display: inline-block;

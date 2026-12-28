@@ -29,7 +29,7 @@ export function ansiToHtml(text) {
   text = text.replace(OSC, (seq, body) => (/^8;[^;]*;/.test(body) ? `\x1b]${body}\x1b\\` : ''));
   // The marks below are non-printing control characters (never Nerd Font icons from the
   // private-use area); any already in the pane are dropped first.
-  text = text.replace(/[\x02-\x07\x0e-\x12]/g, '');
+  text = text.replace(/[\x02-\x07\x0e-\x14]/g, '');
   // A whole line of only box-drawing dashes (colour codes aside) is the CLI's divider at its own
   // column count. Its dashes are marked and drawn as a full-width rule in their colour, so it
   // never stops short of the pane edge; the dashes stay in the DOM for copying.
@@ -42,7 +42,7 @@ export function ansiToHtml(text) {
   // the interrupt hint after the verb, so a list item like `* Note… text` keeps its own colours.
   text = text.replace(/^(?:\x1b\[[0-9;]*m)*[✻✶✳✢✽*·](?:\x1b\[[0-9;]*m)* (?:\x1b\[[0-9;]*m)*[A-Z][a-z-]*…(?:\x1b\[[0-9;]*m)* \((?:\d+[sm]\b|esc to interrupt).*$/gm,
     (line) => `\x1b[36m${line.replace(SGR, '')}\x1b[0m`);
-  text = markTools(markProse(text));
+  text = markTables(markTools(markProse(text)));
 
   const parts = [];
   let current = { bold: false, dim: false, italic: false, underline: false, strike: false, fg: null, bg: null };
@@ -189,6 +189,8 @@ const BLOCK_MARKS = {
   '\x12': '<span class="ansi-prose ansi-item ansi-nested">',
   '\x0e': '<span class="ansi-tool">',
   '\x0f': '</span>',
+  '\x13': '<span class="ansi-table">',
+  '\x14': '</span>',
 };
 
 // The CLI's prose replies are a bullet line that is not a Tool(args) call, plus the lines it
@@ -231,7 +233,8 @@ function markProse(text) {
     // The CLI paints a prompt on one background until it resets it, blank lines included: the
     // prompt goes on past a blank line while that background is still on where the next line starts.
     const paint = prompt ? withSgr({ bg: null }, lines[i]) : null;
-    const next = (k) => isProseLine(plain[k]) || (paint?.bg != null && !plain[k] && isProseLine(plain[k + 1] ?? '')
+    // Inside that paint a list or an indented line is still the prompt.
+    const next = (k) => isProseLine(plain[k]) || (paint?.bg != null && /^ {2,}\S/.test(plain[k])) || (paint?.bg != null && !plain[k] && /^ {2,}\S/.test(plain[k + 1] ?? '')
       && withSgr({ ...paint }, lines[k] + lines[k + 1].match(/^(?:[ \t]|\x1b\[[0-9;]*m)*/)[0]).bg != null);
     while (!status && end + 1 < lines.length && next(end + 1)) {
       end++;
@@ -246,15 +249,15 @@ function markProse(text) {
   return lines.join('\n');
 }
 
-// A tool call is its `● Tool(args)` line (Codex: `• Ran cmd`, `• Explored`, `• Edited file`) plus
+// A tool call is its `● Tool(args)` line (Codex: `• Ran cmd`, `• Explored`, `• Edited file`, `• Called`) plus
 // the ⎿ / └ result and deeper-indented lines under it (wrapped arguments, output, diff rows). Each
 // is marked as one card; the text inside is unchanged.
-const isToolStart = (plain) => /^[●⏺] \S+\(|^• (?:Ran|Explored|Edited|Added|Deleted|Called|Waited)\b/.test(plain);
+const isToolStart = (plain) => /^[●⏺] \S+\(|^• /.test(plain);
 const isToolLine = (plain) => /^ {2}[⎿└│]|^ {3,}\S/.test(plain);
 
 function markTools(text) {
   const lines = text.split('\n');
-  const plain = lines.map((line) => line.replace(SGR, '').replace(/[\x02-\x07\x10-\x12]/g, ''));
+  const plain = lines.map((line) => line.replace(SGR, '').replace(/[\x02-\x07\x10-\x14]/g, ''));
   for (let i = 0; i < lines.length; i++) {
     if (!isToolStart(plain[i])) continue;
     let end = i;
@@ -265,6 +268,28 @@ function markTools(text) {
     lines[i] = lines[i].replace(/^[\x03\x0f]*/, '$&\x0e');
     if (end + 1 < lines.length) lines[end + 1] = `\x0f${lines[end + 1]}`;
     else lines[end] += '\x0f';
+    i = end;
+  }
+  return lines.join('\n');
+}
+
+// A table is the rows around a ruled line with column joints or gaps (`├───┼───┤`, `━━━  ━━━`). It scrolls sideways
+// as one block, since wrapping would break its columns.
+const TABLE_RULE = /^\s*[┌├└╞]?[─━═]{3,}(?:(?:[┬┼┴╪]| {1,3})[─━═]{3,})+[┐┤┘╡]?\s*$/;
+const isTableRow = (plain) => TABLE_RULE.test(plain) || /^\s+[^\s│].*│|^\s*│.*│\s*$|^\s+│.*│|^ {3}\S.* {2,}\S/.test(plain);
+
+function markTables(text) {
+  const lines = text.split('\n');
+  const plain = lines.map((line) => line.replace(SGR, '').replace(/[\x02-\x07\x0e-\x14]/g, ''));
+  for (let i = 0; i < lines.length; i++) {
+    if (!isTableRow(plain[i])) continue;
+    let end = i;
+    while (end + 1 < lines.length && isTableRow(plain[end + 1])) end++;
+    if (plain.slice(i, end + 1).some((line) => TABLE_RULE.test(line))) {
+      lines[i] = lines[i].replace(/^[\x03\x0f]*/, '$&\x13');
+      if (end + 1 < lines.length) lines[end + 1] = `\x14${lines[end + 1]}`;
+      else lines[end] += '\x14';
+    }
     i = end;
   }
   return lines.join('\n');
@@ -354,8 +379,9 @@ function applyGrCodes(state, codes) {
 
 /**
  * While the control bar shows an approval's choices, drop the same question and
- * numbered menu from the terminal so the prompt appears once. Lines after the
- * menu are kept; without a matching question and menu the text is unchanged.
+ * numbered menu from the terminal so the prompt appears once. What the CLI shows
+ * between them (a command, its reason) and lines after the menu are kept, bar its
+ * key hints; without a matching question and menu the text is unchanged.
  */
 export function foldAnsweredMenu(text, interaction) {
   const question = interaction?.detail?.trim();
@@ -364,15 +390,21 @@ export function foldAnsweredMenu(text, interaction) {
   const plain = lines.map((line) => line.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, ''));
   const start = plain.findLastIndex((line) => line.trim() === question);
   const choice = /^\s*(?:[❯›>]\s*)?\d+\.\s/;
+  let first = -1;
   let end = -1;
   for (let i = start + 1; start >= 0 && i < plain.length; i++) {
-    // Indented lines after a choice are its wrapped text; a blank line after the menu, or unindented text, ends it.
-    if (choice.test(plain[i]) || (end >= 0 && /^\s+\S/.test(plain[i]))) end = i;
+    // Lines after a choice are its wrapped text (agy wraps to column 0); a blank line ends the menu.
+    if (choice.test(plain[i]) || (end >= 0 && (/^\s+\S/.test(plain[i]) || (plain[i].trim() && plain[i - 1].length >= 60)))) {
+      end = i;
+      if (first < 0) first = i;
+    }
     else if (plain[i].trim() ? !/^\s/.test(plain[i]) : end >= 0) break;
   }
   // Only the newest menu is live; if another follows (say its question wrapped and did not match), fold nothing.
   if (end < 0 || plain.slice(end + 1).some((line) => choice.test(line))) return text;
-  return [...lines.slice(0, start), ...lines.slice(end + 1)].join('\n');
+  // Codex's and agy's; Claude's "Esc to cancel" stays.
+  const hint = /^\s*(?:Press enter to|↑\/↓|esc to cancel)/;
+  return [...lines.slice(0, start), ...lines.slice(start + 1, first), ...lines.slice(end + 1).filter((_, i) => !hint.test(plain[end + 1 + i]))].join('\n');
 }
 
 /**

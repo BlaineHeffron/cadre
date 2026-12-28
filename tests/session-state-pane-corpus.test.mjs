@@ -175,6 +175,12 @@ describe('captured pane corpus', () => {
     );
   });
 
+  it('does not take an answered Codex approval above a picker for its question', async () => {
+    const [approval, picker] = await Promise.all(['codex-0-162-approval.pane', 'codex-0-162-model-picker.pane'].map(async (file) => (await loadPane(file)).toString('utf8')));
+    const interaction = observeCodexPane(`${approval}\n• Ran it.\n\n${picker}`, { observedAt: 100, expiresAt: 0 }).find((item) => item.kind === 'interaction').value;
+    assert.equal(interaction.detail, 'Select Model and Effort');
+  });
+
   it('reads a Codex 0.160 shell command as working and its finished turn as ready', async () => {
     const cases = [
       ['codex-repro-background-terminal-working.pane', 'working', false],
@@ -223,7 +229,7 @@ describe('captured pane corpus', () => {
       fixture.knownDefect === true && fixture.source !== 'reconstructed'
     ));
     // A draft hides Claude's "esc to interrupt", so these panes alone cannot show the running turn.
-    // Shell mode has no ❯. The Codex approval wording is not recognised.
+    // Shell mode has no ❯. The legacy state alone does not know the Codex approval wording.
     assert.deepEqual(liveDefects.map((fixture) => fixture.id), [
       'claude-2-1-333-busy-wrapped-draft',
       'claude-2-1-333-busy-multiline-draft',

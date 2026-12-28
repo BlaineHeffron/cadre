@@ -1,5 +1,5 @@
 import { h } from 'preact';
-import { feedMessages, firstLine, splitDeliveries } from '../lib/feed-text.mjs';
+import { feedMessages, firstLine, INJECTED_CONTEXT, splitDeliveries } from '../lib/feed-text.mjs';
 import { age } from '../pages/agent-collab/format.mjs';
 import { MAX_RENDERED_MARKDOWN_CHARS, MarkdownMath } from './markdown-math.mjs';
 import { stripAnsi } from './terminal.mjs';
@@ -83,7 +83,8 @@ function FoldedMessage({ message, label, href }) {
 export function RenderedTranscript({ content = '', messages = null, start = 0, onLoadEarlier, feed = null }) {
   if (messages) {
     const seen = {};
-    const shown = feed ? splitDeliveries(feedMessages(messages)) : messages;
+    const shown = feed ? splitDeliveries(feedMessages(messages))
+      : messages.filter(({ role, text }) => !(role === 'user' && INJECTED_CONTEXT.test(text)));
     return h('div', {
       class: 'rendered-transcript',
       'aria-label': 'Rendered session transcript',
