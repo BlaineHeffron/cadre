@@ -2846,6 +2846,15 @@ input[type="checkbox"]:not(.switch) {
   padding: 4px 8px;
 }
 
+.approval-context {
+  max-height: 30vh;
+  margin: 0;
+  padding: 8px 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .approval-prompt-title {
   display: flex;
   overflow-wrap: anywhere;

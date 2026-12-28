@@ -382,7 +382,8 @@ const MENU_HINT = /^\s*(?:Press enter to|↑\/↓|esc to cancel)/;
 
 /**
  * The numbered question a CLI is waiting on: nothing but key hints follows its menu. Wrapped choices keep their
- * line breaks, since the pane does not say whether a break replaced a space. `text` is the whole dialog.
+ * line breaks, since the pane does not say whether a break replaced a space. `context` is what is being approved,
+ * `cursor` the highlighted choice and `text` the whole dialog.
  */
 export function liveMenu(content) {
   const plain = String(content || '').replace(OSC, '').replace(SGR, '').split('\n').map((line) => line.trimEnd());
@@ -390,17 +391,24 @@ export function liveMenu(content) {
   let first = end;
   while (first > 0 && plain[first] && !/^\s*(?:[›>❯] )?\s*1\. /.test(plain[first])) first--;
   const options = [];
+  let cursor = -1;
   for (const line of plain.slice(first, end + 1)) {
     const choice = /^\s*(?:[›>❯]\s*)?(\d+)\. (.+)$/.exec(line);
-    if (choice && Number(choice[1]) === options.length + 1) options.push({ key: choice[1], label: choice[2] });
+    if (choice && Number(choice[1]) === options.length + 1) {
+      if (/^\s*[›>❯]/.test(line)) cursor = options.length;
+      options.push({ key: choice[1], label: choice[2] });
+    }
     else if (options.length) options.at(-1).label += `\n${line.trim()}`;
   }
   const above = plain.slice(0, Math.max(first, 0));
   const start = above.findLastIndex((line) => /^[•◦●›❯]/.test(line)) + 1;
   let ask = above.findLastIndex((line, i) => i >= start && /^\s*(?:Would you like to|Do you want to) .+\?$/.test(line));
   if (ask < 0) ask = above.findLastIndex(Boolean);
-  if (options.length < 2 || !plain.slice(first, end + 1).some((line) => /^\s*[›>❯]\s*\d+\. /.test(line)) || !/\?$/.test(above[ask] ?? '')) return null;
-  return { detail: above[ask].trim(), options, text: plain.slice(ask, end + 1).join('\n') };
+  if (options.length < 2 || cursor < 0 || !/\?$/.test(above[ask] ?? '')) return null;
+  // agy names the command above its question, under a rule; Codex below it.
+  const from = above.findLastIndex((line, i) => i < ask && /^(?:[•◦●›❯]|─{3})/.test(line)) + 1;
+  const context = above.filter((_, i) => i >= from && i !== ask).join('\n').trim();
+  return { detail: above[ask].trim(), options, cursor, context, text: plain.slice(from, end + 1).join('\n') };
 }
 
 /**
@@ -428,7 +436,7 @@ export function foldAnsweredMenu(text, interaction) {
   }
   // Only the newest menu is live; if another follows (say its question wrapped and did not match), fold nothing.
   if (end < 0 || plain.slice(end + 1).some((line) => choice.test(line))) return text;
-    return [...lines.slice(0, start), ...lines.slice(start + 1, first), ...lines.slice(end + 1).filter((_, i) => !MENU_HINT.test(plain[end + 1 + i]))].join('\n');
+  return [...lines.slice(0, start), ...lines.slice(start + 1, first), ...lines.slice(end + 1).filter((_, i) => !MENU_HINT.test(plain[end + 1 + i]))].join('\n');
 }
 
 /**

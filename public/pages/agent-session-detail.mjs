@@ -358,14 +358,14 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     expectedInteractionKind: state.value.sessionState.interaction?.kind || '',
   });
 
-  // The server reads a Codex approval as an unknown screen and cuts agy's wrapped choices, so the page takes both
-  // from the pane.
+  // The server reads a Codex approval as an unknown screen, and an agy one as a permission without choices or a
+  // selection with its wrapped choices cut, so the page takes both from the pane.
   const pageMenu = (interaction, pane) => (
-    (descriptor.kind === 'codex' && interaction?.kind === 'unknown_blocking') || (descriptor.kind === 'agy' && interaction?.kind === 'selection')
+    (descriptor.kind === 'codex' && interaction?.kind === 'unknown_blocking') || (descriptor.kind === 'agy' && ['permission', 'selection'].includes(interaction?.kind))
       ? liveMenu(pane) : null);
 
   async function sendDialogAnswer(option) {
-    const text = typeof option === 'string'
+    let text = typeof option === 'string'
       ? option
       : String(option?.key ?? option?.value ?? option?.index ?? option?.label ?? '');
     if (!text) return;
@@ -374,8 +374,19 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       const guards = interactionGuards();
       const menu = pageMenu(state.value.sessionState.interaction, state.value.content);
       // The server's fingerprint does not tell these dialogs apart, so the one on screen must still be the one answered.
-      if (menu && liveMenu((await api.get(path)).content)?.text !== menu.text) throw new Error('The prompt changed; nothing was sent');
+      if (menu) {
+        const data = await api.get(`${path}?fresh=1`);
+        if (liveMenu(data.content)?.text !== menu.text) {
+          dispatch({ type: 'content_pushed', data });
+          throw new Error('The prompt changed; nothing was sent');
+        }
+      }
       if (/^[a-z0-9]$/i.test(text)) {
+        // The server counts a selection's digit from the first row, so move from the highlighted one instead.
+        if (menu && descriptor.kind === 'agy') {
+          const steps = Number(text) - 1 - menu.cursor;
+          text = [...Array(Math.abs(steps)).fill(steps < 0 ? 'Up' : 'Down'), 'Enter'].join(' ');
+        }
         await api.post(`${path}/keys`, { keys: text, ...guards });
       } else {
         await api.post(`${path}/input`, {
@@ -811,6 +822,8 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     isRustManagedReadOnly
       ? h('div', { class: 'claude-control-bar', style: 'border-top:1px solid rgba(255,255,255,0.08); color:var(--text-muted); font-size:var(--fs-xs)' }, 'Rust-managed session. View only from Cadre.')
       : null,
+    // The terminal shows what a choice approves; without it, the choices carry it.
+    renderedTranscript && menu?.context ? h('pre', { class: 'approval-context' }, menu.context) : null,
     !isRustManagedReadOnly ? h(AgentControlBar, {
       provider: descriptor.kind,
       state: shownState,

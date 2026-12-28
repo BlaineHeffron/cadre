@@ -25,8 +25,8 @@ const FIXTURES = {
   'codex-working': { tool: 'Ran ls;', busy: '✶ Working (20s · esc to interrupt)' },
   'agy-working': { tool: 'Explored(4 files', busy: '✶ Handling `null` or `undefined` cursors' },
   'pi-working': { tool: 'Bash(npm test)', busy: '✶ Working… (esc to interrupt)' },
-  'codex-approval': { question: 'Would you like to run the following command?', context: '$ touch /tmp/sandbox1000/acme-demo.txt', choices: ['Yes, proceed (y)', "Yes, and don't ask again for commands that start with `touch /tmp/sandbox\n1000/acme-demo.txt` (p)", 'No, and tell Codex what to do differently (esc)'] },
-  'agy-permission': { question: 'Run this command?', context: 'rm -f /tmp/sandbox1000/acme-demo.txt', choices: ['Yes, run command', "Yes, and always allow in this conversation for commands that start with 'rm\n-f /tmp/sandbox1000/acme-demo.txt'", "Yes, and always allow for commands that start with 'rm -f /tmp/sandbox\n1000/acme-demo.txt' (Persist to settings.json)", 'No, cancel'] },
+  'codex-approval': { keys: '3', question: 'Would you like to run the following command?', context: '$ touch /tmp/sandbox1000/acme-demo.txt', choices: ['Yes, proceed (y)', "Yes, and don't ask again for commands that start with `touch /tmp/sandbox\n1000/acme-demo.txt` (p)", 'No, and tell Codex what to do differently (esc)'] },
+  'agy-permission': { keys: 'Down Down Down Enter', question: 'Run this command?', context: 'rm -f /tmp/sandbox1000/acme-demo.txt', choices: ['Yes, run command', "Yes, and always allow in this conversation for commands that start with 'rm\n-f /tmp/sandbox1000/acme-demo.txt'", "Yes, and always allow for commands that start with 'rm -f /tmp/sandbox\n1000/acme-demo.txt' (Persist to settings.json)", 'No, cancel'] },
   'pi-picker': { text: '→ ✓ grok-4.6 [xai] · default', status: ['~/projects/acme-notes (main)', '$0.042 (sub) 1.3%/500k (auto)', '(xai) grok-4.6 • low'] },
 };
 const RULE = '─'.repeat(40);
@@ -128,15 +128,27 @@ for (const view of [
         // The last choice is sent under the server's guards, but not once another command has taken the prompt's place.
         const { state, content } = sessions[id];
         const answer = page.locator('.control-row-primary button').last();
-        sessions[id] = { ...sessions[id], content: content.replaceAll('acme-demo', 'other') };
+        // Only the command differs here: the question and choices are the same.
+        const rows = content.split('\n');
+        const command = rows.findLastIndex((row) => row.replace(/\x1b\[[\d;]*m/g, '').trim() === want.context);
+        rows[command] = rows[command].replace('acme-demo', 'other');
+        sessions[id] = { ...sessions[id], content: rows.join('\n') };
         await answer.click();
         await page.getByText('The prompt changed; nothing was sent').waitFor();
         assert.deepEqual(sent, []);
         sessions[id] = { ...sessions[id], content };
+        await page.reload();
+        await answer.waitFor();
         const request = page.waitForResponse((response) => response.url().endsWith('/keys'));
         await answer.click();
         await request;
-        assert.deepEqual(sent.splice(0), [{ id, keys: String(want.choices.length), expectedRevision: state.revision, expectedFingerprint: state.interaction.fingerprint, expectedInteractionKind: state.interaction.kind }]);
+        assert.deepEqual(sent.splice(0), [{ id, keys: want.keys, expectedRevision: state.revision, expectedFingerprint: state.interaction.fingerprint, expectedInteractionKind: state.interaction.kind }]);
+        // The rendered view has no terminal, so the command stands with the choices.
+        await openRendered(page);
+        assert.equal(await page.locator('.terminal-body').count(), 0);
+        assert.ok((await page.locator('.approval-context').innerText()).includes(want.context), `${id}: rendered view names the command`);
+        assert.deepEqual(await page.locator('.control-row-primary button').allInnerTexts(), want.choices, id);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${id}: no sideways scroll`);
       }
       if (want.reply) {
         const rendered = await openRendered(page);
