@@ -24,12 +24,18 @@ function textRows(el) {
 // Offsets tried per update: each costs one pass over the text.
 const MAX_SHIFTS = 20;
 
+// The part of a pixel the browser rounded off el's last restored scrollTop, repaid by the next restore so
+// that a long run of updates does not creep.
+const rounded = new WeakMap();
+
 // Call before el's content changes; the returned function, called after, scrolls the same text back to
 // the same place. The old and new text are aligned at the offset where most lines agree, rarer
 // ones counting for more, so lines may come or go at either end and repeated ones do not mislead. Text that is gone
 // leaves the reader at the oldest lines there are.
 export function holdPlace(el) {
   const before = textRows(el);
+  const last = rounded.get(el);
+  const owed = last?.scrollTop === el.scrollTop ? last.by : 0;
   const visible = [];
   for (const [index, row] of before.entries()) {
     const { top, bottom } = row.box();
@@ -56,7 +62,14 @@ export function holdPlace(el) {
       if (score > best.score) best = { score, shift };
     }
     const kept = visible.find(({ index }) => agrees(index, best.shift)) ?? visible.find(({ index }) => after[index + best.shift]);
-    if (kept) el.scrollTop += after[kept.index + best.shift].box().top - kept.top;
-    else el.scrollTop = 0;
+    if (!kept) {
+      el.scrollTop = 0;
+      return;
+    }
+    const target = el.scrollTop + after[kept.index + best.shift].box().top - kept.top - owed;
+    el.scrollTop = target;
+    const by = el.scrollTop - target;
+    // A pixel or more is the end of the scroll range, not rounding.
+    rounded.set(el, { scrollTop: el.scrollTop, by: Math.abs(by) < 1 ? by : 0 });
   };
 }
