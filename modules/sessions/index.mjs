@@ -2959,7 +2959,7 @@ async function sessionsPlugin(app, {
         id,
         sessionName,
         detailMeta,
-        { lines, cache: false, reuseInFlight: false, adaptive: !streamIntervals.has(`${config.id}:session:${id}`) },
+        { lines, cache: false, reuseInFlight: false, adaptive: req.query?.fresh !== '1' && !streamIntervals.has(`${config.id}:session:${id}`) },
       );
       return {
         id,

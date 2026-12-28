@@ -75,15 +75,19 @@ function FoldedMessage({ message, label, href }) {
     h(MarkdownMath, { content: message.text }));
 }
 
+// A Codex log opens with what Codex itself injected; a user message that only mentions these tags is kept.
+const CODEX_CONTEXT = /^(?=[#<])(?:# AGENTS\.md instructions[^\n]*\s+<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>\s*)?(?:<environment_context>[\s\S]*<\/environment_context>\s*)?$/;
+
 // `messages` is a page of the session log whose earliest line is at byte
 // offset `start`. Messages render separately, in cap-sized chunks, so the
 // per-document Markdown cap cannot cut off a long conversation.
 // `feed` ({ name, sender }) shows a conversation to skim: the agent's name and message ages, no injected
 // context, and what children and rooms delivered as one-line entries named and linked by sender(delivery).
-export function RenderedTranscript({ content = '', messages = null, start = 0, onLoadEarlier, feed = null }) {
+export function RenderedTranscript({ content = '', messages = null, start = 0, onLoadEarlier, feed = null, provider = '' }) {
   if (messages) {
     const seen = {};
-    const shown = feed ? splitDeliveries(feedMessages(messages)) : messages;
+    const shown = feed ? splitDeliveries(feedMessages(messages))
+      : messages.filter(({ role, text }) => !(provider === 'codex' && role === 'user' && CODEX_CONTEXT.test(text)));
     return h('div', {
       class: 'rendered-transcript',
       'aria-label': 'Rendered session transcript',

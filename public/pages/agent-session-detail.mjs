@@ -23,7 +23,8 @@ import { FULL_LINES, INITIAL_LINES, initialState, reduce } from '../lib/agent-se
 import { addToast, agentThreads, wsOpens, markSessionSeenForKind, markSessionAttentionSeen, markSessionTurnSeen, removeSessionForKind } from '../app/state.mjs';
 import { isEditableTarget, mapKeyboardEventToTmux } from '../app/terminal-input.mjs';
 import { Terminal, CliStatus, stripAnsi } from '../components/terminal.mjs';
-import { foldAnsweredMenu, splitCliFooter, permissionMode } from '../lib/ansi-to-html.mjs';
+import { claudeLayout } from '../lib/cli-dialects.mjs';
+import { foldAnsweredMenu, liveMenu, splitCliFooter, permissionMode } from '../lib/ansi-to-html.mjs';
 import { AgentControlBar } from '../components/agent-control-bar.mjs';
 import { TerminalKeys } from '../components/terminal-keys.mjs';
 import { RenderedTranscript } from '../components/rendered-transcript.mjs';
@@ -357,15 +358,35 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     expectedInteractionKind: state.value.sessionState.interaction?.kind || '',
   });
 
+  // The server reads a Codex approval as an unknown screen, and an agy one as a permission without choices or a
+  // selection with its wrapped choices cut, so the page takes both from the pane.
+  const pageMenu = (interaction, pane) => (
+    (descriptor.kind === 'codex' && interaction?.kind === 'unknown_blocking') || (descriptor.kind === 'agy' && ['permission', 'selection'].includes(interaction?.kind))
+      ? liveMenu(pane) : null);
+
   async function sendDialogAnswer(option) {
-    const text = typeof option === 'string'
+    let text = typeof option === 'string'
       ? option
       : String(option?.key ?? option?.value ?? option?.index ?? option?.label ?? '');
     if (!text) return;
     try {
       const path = `${descriptor.apiBase}/sessions/${id}`;
       const guards = interactionGuards();
+      const menu = pageMenu(state.value.sessionState.interaction, state.value.content);
+      // The server's fingerprint does not tell these dialogs apart, so the one on screen must still be the one answered.
+      if (menu) {
+        const data = await api.get(`${path}?fresh=1`);
+        if (liveMenu(data.content)?.text !== menu.text) {
+          dispatch({ type: 'content_pushed', data });
+          throw new Error('The prompt changed; nothing was sent');
+        }
+      }
       if (/^[a-z0-9]$/i.test(text)) {
+        // The server counts a selection's digit from the first row, so move from the highlighted one instead.
+        if (menu && descriptor.kind === 'agy') {
+          const steps = Number(text) - 1 - menu.cursor;
+          text = [...Array(Math.abs(steps)).fill(steps < 0 ? 'Up' : 'Down'), 'Enter'].join(' ');
+        }
         await api.post(`${path}/keys`, { keys: text, ...guards });
       } else {
         await api.post(`${path}/input`, {
@@ -611,8 +632,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
 
   const isRustManagedReadOnly = sessionInfo.readOnly === true && sessionInfo.externalOwner === 'rust-monitor';
   // The CLI's empty input box gives way to the composer below; its status lines become a strip.
-  const footer = isRustManagedReadOnly ? { text: content, status: [] } : splitCliFooter(content);
+  const pane = useMemo(() => claudeLayout(descriptor.kind, content || ''), [descriptor.kind, content]);
+  const footer = isRustManagedReadOnly ? { text: pane, status: [] } : splitCliFooter(pane);
   const answering = !isRustManagedReadOnly && sessionState.status === 'blocked' && sessionState.capabilities?.canAnswerInteraction;
+  const menu = answering ? pageMenu(sessionState.interaction, content) : null;
+  const shownState = menu ? { ...sessionState, interaction: { ...sessionState.interaction, ...menu } } : sessionState;
   const activeThreads = agentThreads.value.filter(isActiveThread);
   const linkedThreads = linkedThreadsForSession(descriptor.kind, id, activeThreads);
   const quickInsertOptions = buildQuickInsertOptions({
@@ -766,16 +790,17 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
             feed && transcriptRaw.status !== 'ok' ? null : h(RenderedTranscript, {
               content: transcriptRaw.status === 'ok'
                 ? transcriptRaw.text
-                : stripAnsi(content).replace(/\r/g, ''),
+                : stripAnsi(footer.text).replace(/\r/g, ''),
               messages: transcriptRaw.status === 'ok' ? transcriptRaw.messages : null,
               start: transcriptRaw.start,
               feed,
+              provider: descriptor.kind,
               onLoadEarlier: () => loadEarlierTranscript(id),
             }))
           : h(Terminal, {
             // Fold the menu only when the control bar below is showing these choices; otherwise drop the
             // CLI's empty input box, which the composer below stands in for.
-            content: answering ? foldAnsweredMenu(content, sessionState.interaction) : footer.text,
+            content: answering ? foldAnsweredMenu(pane, shownState.interaction) : footer.text,
             fullHeight: true,
             ansiColors: true,
             captureKeyboard: !isRustManagedReadOnly,
@@ -797,9 +822,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     isRustManagedReadOnly
       ? h('div', { class: 'claude-control-bar', style: 'border-top:1px solid rgba(255,255,255,0.08); color:var(--text-muted); font-size:var(--fs-xs)' }, 'Rust-managed session. View only from Cadre.')
       : null,
+    // The terminal shows what a choice approves; without it, the choices carry it.
+    renderedTranscript && menu?.context ? h('pre', { class: 'approval-context' }, menu.context) : null,
     !isRustManagedReadOnly ? h(AgentControlBar, {
       provider: descriptor.kind,
-      state: sessionState,
+      state: shownState,
       mode: descriptor.hasShiftTab ? permissionMode(content) : '',
       onApprove: descriptor.hasShiftTab ? sendShiftTab : undefined,
       onReject: sendEscape,
