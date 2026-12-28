@@ -23,6 +23,13 @@ const FOOTER_NOISE = /^(?:← for agents · )?(?:\? for shortcuts|esc to (?:inte
 
 const footer = (line) => line.split(/ {3,}/).map((part) => plainOf(part).trim().replace(FOOTER_NOISE, '')).filter(Boolean).map((part) => `  ${part}`);
 
+// The rows a CLI keeps under its input box. A ruled row without them is output, not a box.
+const BOX_STATUS = {
+  codex: /^\s*\S.* · (?:~|\/|.*\? for shortcuts)|^\s*(?:\? for shortcuts|tab to queue message|Waiting for startup )/,
+  agy: /^(?:\? for shortcuts|esc to cancel)/,
+  pi: /^(?:~|\/)|^[↑$].*%\/\d+k /,
+};
+
 // Splits off the live input box, in Claude's form with its status rows below it, and drops the boxes the CLI left
 // behind in the scrollback.
 function splitBox(kind, lines) {
@@ -30,22 +37,49 @@ function splitBox(kind, lines) {
   const body = [];
   for (let i = 0; i < lines.length; i++) {
     const busy = kind === 'pi' && /^── [⠀-⣿] (.+?) ─+$/.exec(plain[i]);
-    if (!(isRule(plain[i]) || busy) || !isRule(plain[i + 2])) { body.push(lines[i]); continue; }
-    let end = i + 3;
-    while (end < lines.length && plain[end].trim() && end < i + 7) end++;
+    // Pi's pickers take the box's place above its status rows.
+    const picker = kind === 'pi' && isRule(plain[i]) && BOX_STATUS.pi.test(plain[i + 1]);
+    if (!picker && (!(isRule(plain[i]) || busy) || !isRule(plain[i + 2]))) { body.push(lines[i]); continue; }
+    const start = picker ? i + 1 : i + 3;
+    const empty = picker || EMPTY_BOX[kind].test(lines[i + 1]);
+    // agy opens its own pickers below the box; they stay as drawn.
+    if (kind === 'agy' && empty && plain[start] === 'Switch Model') return { body, box: lines.slice(start) };
+    let end = start;
+    while (BOX_STATUS[kind].test(plain[end] ?? '')) end++;
     const live = !plain.slice(end).some((line) => line.trim());
-    const empty = EMPTY_BOX[kind].test(lines[i + 1]);
-    if (!live && !(empty || kind === 'codex')) { body.push(lines[i]); continue; }
-    // agy opens its pickers below the box; they stay as drawn.
-    if (!live && kind === 'agy') return { body, box: lines.slice(i + 3) };
+    // Startup leaves boxes with no status row above its next banner.
+    const redrawn = kind === 'codex' && /^\s*>_ OpenAI Codex/.test(plain.slice(end).find((line) => line.trim()) ?? '');
+    if ((end === start && !redrawn) || (picker && !live) || !(live || empty || (kind === 'codex' && plain[i + 1].startsWith('›')))) { body.push(lines[i]); continue; }
     if (busy) body.push(`\x1b[49m ⠿ ${busy[1]}... (esc to interrupt)`, '');
-    if (live) return { body, box: [RULE, empty ? '❯ ' : lines[i + 1].replace(/[›>]/, '❯'), RULE, ...lines.slice(i + 3, end).flatMap(footer)] };
+    if (live) return { body, box: [RULE, empty ? '❯ ' : lines[i + 1].replace(/[›>]/, '❯'), RULE, ...lines.slice(start, end).flatMap(footer)] };
     i = end - 1;
   }
   return { body, box: [] };
 }
 
-function codex(lines) {
+// The server drops Codex's two-space gutter. It goes back on every row but those Codex starts in column 0; a list's
+// bullet is one colour, where a reply's is dim, a call's bold and a running one's plain.
+const CODEX_LIST = /^(?:\x1b\[(?:0|39)?m)*\x1b\[(?:[39][0-7]|38;[\d;]+)m[•◦]/;
+const codexGutter = (line) => {
+  const plain = plainOf(line);
+  return !plain.trim() || isRule(plain) || (/^(?:[›•◦■✗⚠]|Earlier messages )/.test(plain) && !CODEX_LIST.test(line)) ? line : `  ${line}`;
+};
+
+// The rows of a CLI's logo, found by the version printed beside it.
+function bannerRows(plain) {
+  const at = plain.findIndex((line) => /^[\s▀▄█]*[▀▄█]\s+(?:Antigravity CLI \d|v\d+\.\d+\.\d+$)/.test(line));
+  const art = (line) => /^\s*[▀▄█]/.test(line ?? '');
+  let first = at;
+  let last = at;
+  while (at >= 0 && art(plain[first - 1])) first--;
+  while (at >= 0 && art(plain[last + 1])) last++;
+  return at < 0 ? [] : plain.slice(first, last + 1).map((_, i) => first + i);
+}
+
+function codex(input) {
+  // A result row still indented under its call shows a pane that kept the gutter.
+  const kept = input.some((line, i) => i && /^ {2}[└│]/.test(plainOf(line)) && /^[•◦] /.test(plainOf(input[i - 1])));
+  const lines = kept ? input : input.map(codexGutter);
   const plain = lines.map(plainOf);
   const out = [];
   let header = -1;
@@ -74,6 +108,7 @@ function codex(lines) {
 
 function agy(lines) {
   const plain = lines.map(plainOf);
+  const banner = bannerRows(plain);
   const out = [];
   let reply = false;
   let item = false;
@@ -85,7 +120,7 @@ function agy(lines) {
     const said = (row) => /^\x1b\[1m\x1b\[38;5;\d+m(?:> | {2})/.test(lines[row] ?? '');
     if (/^\S/.test(text)) reply = false;
     if (!text || /^ {2}•/.test(text)) item = Boolean(text);
-    if (/[▀▄█]/.test(text)) {
+    if (banner.includes(i)) {
       const label = text.replace(/^[\s▀▄█]+/, '');
       if (label) out.push(`  \x1b[90m${label}\x1b[0m`);
     } else if (isRule(text) && said(i + 1)) continue;
@@ -109,11 +144,12 @@ function agy(lines) {
 
 // Pi paints prompts and tool calls as blocks of one background, a tool's title in bold.
 function pi(lines) {
+  const banner = bannerRows(lines.map((line) => plainOf(line).trimEnd()));
   const out = [];
   let paint = '';
   let block = [];
   // No reply comes before the first prompt under Pi's banner.
-  let reply = lines.some((line) => /[▀▄█]/.test(line));
+  let reply = banner.length > 0;
   const flush = () => {
     const rows = block.filter((row) => plainOf(row.line).trim());
     const bg = block[0]?.paint;
@@ -129,10 +165,11 @@ function pi(lines) {
     if (body > 0) out.push(...text.slice(body).map((row, i) => `\x1b[0m  ${i ? ' ' : '⎿'}  ${row}`));
     out.push('\x1b[0m');
   };
-  for (const line of lines) {
+  for (const [row, line] of lines.entries()) {
     const before = paint;
     for (const [, on, off] of line.matchAll(/\x1b\[(?:48;[25];([\d;]+)|(0?|49))m/g)) paint = on ?? (off === undefined ? paint : '');
     const text = plainOf(line).trimEnd();
+    if (banner.includes(row)) { out.push(`  \x1b[90m${text.replace(/[▀▄█]+/g, '').trim()}\x1b[0m`); paint = ''; continue; }
     if (paint && (text || before)) {
       const bold = /^(?:\x1b\[[0-9;]*m|\s)*\x1b\[1m/.test(line);
       if (bold && block.slice(-2).length === 2 && block.slice(-2).every((row) => !plainOf(row.line).trim())) flush();
@@ -149,8 +186,7 @@ function pi(lines) {
       if (plainOf(out.at(-1) ?? '').startsWith('✻')) out.push(out.pop().replace(/\x1b\[0m$/, ` ${text.trim()}\x1b[0m`));
       else out.push(quiet(text));
       reply = false;
-    } else if (/[▀▄█]/.test(text)) out.push(`  \x1b[90m${text.replace(/[▀▄█]+/g, '').trim()}\x1b[0m`);
-    else if (/^ [^\s\u2500-\u257F-]/.test(text) && !reply) {
+    } else if (/^ [^\s\u2500-\u257F-]/.test(text) && !reply) {
       out.push(`● ${unpaint(dedent(line, 1))}`);
       reply = true;
     } else {

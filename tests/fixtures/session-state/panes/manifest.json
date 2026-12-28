@@ -1177,10 +1177,10 @@
       "intendedLegacyState": "needs_approval",
       "intendedExecution": "unknown",
       "intendedInteraction": "permission",
-      "notes": "Real command approval: the question is above the command, not directly above its menu. The legacy state still reads unknown. Only the path was anonymized.",
+      "notes": "Real command approval. Still blocked, but read as an unknown screen instead of an approval. Only the path was anonymized.",
       "currentLegacyState": "unknown",
       "currentExecution": "unknown",
-      "currentInteraction": "permission",
+      "currentInteraction": "unknown_blocking",
       "knownDefect": true
     }
   ],

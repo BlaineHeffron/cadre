@@ -377,6 +377,32 @@ function applyGrCodes(state, codes) {
   }
 }
 
+// Codex's and agy's key hints under a menu; Claude's "Esc to cancel" is kept.
+const MENU_HINT = /^\s*(?:Press enter to|↑\/↓|esc to cancel)/;
+
+/**
+ * The numbered question a CLI is waiting on: nothing but key hints follows its menu. Wrapped choices keep their
+ * line breaks, since the pane does not say whether a break replaced a space. `text` is the whole dialog.
+ */
+export function liveMenu(content) {
+  const plain = String(content || '').replace(OSC, '').replace(SGR, '').split('\n').map((line) => line.trimEnd());
+  const end = plain.findLastIndex((line) => line && !MENU_HINT.test(line));
+  let first = end;
+  while (first > 0 && plain[first] && !/^\s*(?:[›>❯] )?\s*1\. /.test(plain[first])) first--;
+  const options = [];
+  for (const line of plain.slice(first, end + 1)) {
+    const choice = /^\s*(?:[›>❯]\s*)?(\d+)\. (.+)$/.exec(line);
+    if (choice && Number(choice[1]) === options.length + 1) options.push({ key: choice[1], label: choice[2] });
+    else if (options.length) options.at(-1).label += `\n${line.trim()}`;
+  }
+  const above = plain.slice(0, Math.max(first, 0));
+  const start = above.findLastIndex((line) => /^[•◦●›❯]/.test(line)) + 1;
+  let ask = above.findLastIndex((line, i) => i >= start && /^\s*(?:Would you like to|Do you want to) .+\?$/.test(line));
+  if (ask < 0) ask = above.findLastIndex(Boolean);
+  if (options.length < 2 || !plain.slice(first, end + 1).some((line) => /^\s*[›>❯]\s*\d+\. /.test(line)) || !/\?$/.test(above[ask] ?? '')) return null;
+  return { detail: above[ask].trim(), options, text: plain.slice(ask, end + 1).join('\n') };
+}
+
 /**
  * While the control bar shows an approval's choices, drop the same question and
  * numbered menu from the terminal so the prompt appears once. What the CLI shows
@@ -402,9 +428,7 @@ export function foldAnsweredMenu(text, interaction) {
   }
   // Only the newest menu is live; if another follows (say its question wrapped and did not match), fold nothing.
   if (end < 0 || plain.slice(end + 1).some((line) => choice.test(line))) return text;
-  // Codex's and agy's; Claude's "Esc to cancel" stays.
-  const hint = /^\s*(?:Press enter to|↑\/↓|esc to cancel)/;
-  return [...lines.slice(0, start), ...lines.slice(start + 1, first), ...lines.slice(end + 1).filter((_, i) => !hint.test(plain[end + 1 + i]))].join('\n');
+    return [...lines.slice(0, start), ...lines.slice(start + 1, first), ...lines.slice(end + 1).filter((_, i) => !MENU_HINT.test(plain[end + 1 + i]))].join('\n');
 }
 
 /**

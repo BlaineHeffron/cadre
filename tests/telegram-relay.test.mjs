@@ -1354,7 +1354,7 @@ describe('telegram relay loop', () => {
       [observeClaudePane, claude('idle-wrapped-draft', 'slash-menu'), ['Unknown session screen']],
       [observeClaudePane, claude('idle-wrapped-draft', 'ask-user-question'), ['Which storage backend should I use?\n1. SQLite\n2. Redis\n3. Type something.']],
       [observeCodexPane, ['codex-0-162-idle-wrapped-draft', 'codex-0-162-busy-wrapped-draft'], []],
-      [observeCodexPane, ['codex-0-162-idle-wrapped-draft', 'codex-0-162-approval'], ["Would you like to run the following command?\n1. Yes, proceed (y)\n2. Yes, and don't ask again for commands that start with `touch example.txt` (p)\n3. No, and tell Codex what to do differently (esc)"]],
+      [observeCodexPane, ['codex-0-162-idle-wrapped-draft', 'codex-0-162-approval'], ['Unknown session screen']],
     ]) {
       await withTempDir(async (stateDir) => {
         const deliveries = [];

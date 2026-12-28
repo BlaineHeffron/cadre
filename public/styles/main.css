@@ -2753,7 +2753,7 @@ input[type="checkbox"]:not(.switch) {
   font-size: var(--fs-base);
   line-height: 1.25;
   text-align: left;
-  white-space: normal;
+  white-space: pre-line;
 }
 
 /* The tools row is secondary to Send and the approval answers. */

@@ -240,6 +240,7 @@ const PROVIDER_CONFIGS = {
     defaultRuntime: 'codex',
     stateFile: 'codex_sessions.json',
     storageEnv: 'CODEX_SESSIONS_STORAGE',
+    stripContent: stripCodexIndent,
     startupDelayMs: 180,
     initialPromptDelayMs: 350,
     bufferPrefix: 'dueno-codex',
@@ -303,6 +304,7 @@ const PROVIDER_CONFIGS = {
     defaultRuntime: 'claude',
     stateFile: 'claude_sessions.json',
     storageEnv: 'CLAUDE_SESSIONS_STORAGE',
+    stripContent: (text = '') => String(text || ''),
     startupDelayMs: 300,
     initialPromptDelayMs: 500,
     bufferPrefix: 'dueno-claude',
@@ -373,6 +375,7 @@ const PROVIDER_CONFIGS = {
     defaultRuntime: 'pi',
     stateFile: 'pi_sessions.json',
     storageEnv: 'PI_SESSIONS_STORAGE',
+    stripContent: (text = '') => String(text || ''),
     startupDelayMs: 180,
     initialPromptDelayMs: 350,
     // Pi loads extensions after the pane opens, so a failed extension (or bad flag) only shows
@@ -451,6 +454,7 @@ const PROVIDER_CONFIGS = {
     defaultRuntime: 'agy',
     stateFile: 'agy_sessions.json',
     storageEnv: 'AGY_SESSIONS_STORAGE',
+    stripContent: (text = '') => String(text || ''),
     startupDelayMs: 300,
     initialPromptDelayMs: 800,
     launchVerifyMs: 1500,
@@ -899,7 +903,7 @@ async function captureSessionSnapshotUncached(id, sessionName, meta = {}, { line
     throw err;
   }
 
-  const content = String(rawContent || '');
+  const content = config.stripContent(rawContent);
   const snapshot = await observeSessionEvidence(id, meta, content);
   const state = projectCanonicalState(snapshot);
   const pendingResponse = state.pendingResponse ? { sentAt: state.updatedAt } : null;
@@ -1900,7 +1904,7 @@ async function getSessionState(session, { forceRefresh = false } = {}) {
       `-${LIST_STATE_CAPTURE_LINES}`,
     ]);
     if (code === 0) {
-      const normalized = String(stdout || '');
+      const normalized = config.stripContent(stdout);
       const snapshot = await observeSessionEvidence(session.id, session, normalized, now);
       const state = projectCanonicalState(snapshot);
       const pendingResponse = state.pendingResponse ? { sentAt: state.updatedAt } : null;
@@ -3598,7 +3602,7 @@ async function sessionsPlugin(app, {
           try {
             const { stdout, code, stderr } = await exec('tmux', ['capture-pane', '-t', sessionName, '-p', '-e', '-S', `-${wsLines}`]);
             if (code === 0) {
-              const normalized = String(stdout || '');
+              const normalized = config.stripContent(stdout);
               const meta = resolveSessionMeta(id);
               const canonicalState = await observeSessionEvidence(id, meta, normalized);
               const state = projectCanonicalState(canonicalState);

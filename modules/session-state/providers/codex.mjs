@@ -1,5 +1,5 @@
 import { stripCodexIndent } from './pane-view.mjs';
-import { detectPaneObservations, parseNumberedSelection } from './detector.mjs';
+import { detectPaneObservations } from './detector.mjs';
 
 const THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
@@ -88,11 +88,8 @@ export function parseCodexRuntimeFooter(content) {
   return null;
 }
 
-const APPROVAL_QUESTION_RE = /^(?:would you like to|do you want to) .+\?$/i;
-
 export function observeCodexPane(content, options = {}) {
-  const interactionOverride = detectCodexGuardrail(content) || detectCodexTrust(content) || detectCodexUpdate(content)
-    || parseNumberedSelection(content, { asks: APPROVAL_QUESTION_RE });
+  const interactionOverride = detectCodexGuardrail(content) || detectCodexTrust(content) || detectCodexUpdate(content);
   const runtime = parseCodexRuntimeFooter(content);
   return detectPaneObservations({
     provider: 'codex',

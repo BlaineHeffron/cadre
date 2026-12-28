@@ -24,7 +24,7 @@ import { addToast, agentThreads, wsOpens, markSessionSeenForKind, markSessionAtt
 import { isEditableTarget, mapKeyboardEventToTmux } from '../app/terminal-input.mjs';
 import { Terminal, CliStatus, stripAnsi } from '../components/terminal.mjs';
 import { claudeLayout } from '../lib/cli-dialects.mjs';
-import { foldAnsweredMenu, splitCliFooter, permissionMode } from '../lib/ansi-to-html.mjs';
+import { foldAnsweredMenu, liveMenu, splitCliFooter, permissionMode } from '../lib/ansi-to-html.mjs';
 import { AgentControlBar } from '../components/agent-control-bar.mjs';
 import { TerminalKeys } from '../components/terminal-keys.mjs';
 import { RenderedTranscript } from '../components/rendered-transcript.mjs';
@@ -358,6 +358,12 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     expectedInteractionKind: state.value.sessionState.interaction?.kind || '',
   });
 
+  // The server reads a Codex approval as an unknown screen and cuts agy's wrapped choices, so the page takes both
+  // from the pane.
+  const pageMenu = (interaction, pane) => (
+    (descriptor.kind === 'codex' && interaction?.kind === 'unknown_blocking') || (descriptor.kind === 'agy' && interaction?.kind === 'selection')
+      ? liveMenu(pane) : null);
+
   async function sendDialogAnswer(option) {
     const text = typeof option === 'string'
       ? option
@@ -366,6 +372,9 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     try {
       const path = `${descriptor.apiBase}/sessions/${id}`;
       const guards = interactionGuards();
+      const menu = pageMenu(state.value.sessionState.interaction, state.value.content);
+      // The server's fingerprint does not tell these dialogs apart, so the one on screen must still be the one answered.
+      if (menu && liveMenu((await api.get(path)).content)?.text !== menu.text) throw new Error('The prompt changed; nothing was sent');
       if (/^[a-z0-9]$/i.test(text)) {
         await api.post(`${path}/keys`, { keys: text, ...guards });
       } else {
@@ -615,6 +624,8 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
   const pane = useMemo(() => claudeLayout(descriptor.kind, content || ''), [descriptor.kind, content]);
   const footer = isRustManagedReadOnly ? { text: pane, status: [] } : splitCliFooter(pane);
   const answering = !isRustManagedReadOnly && sessionState.status === 'blocked' && sessionState.capabilities?.canAnswerInteraction;
+  const menu = answering ? pageMenu(sessionState.interaction, content) : null;
+  const shownState = menu ? { ...sessionState, interaction: { ...sessionState.interaction, ...menu } } : sessionState;
   const activeThreads = agentThreads.value.filter(isActiveThread);
   const linkedThreads = linkedThreadsForSession(descriptor.kind, id, activeThreads);
   const quickInsertOptions = buildQuickInsertOptions({
@@ -772,12 +783,13 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
               messages: transcriptRaw.status === 'ok' ? transcriptRaw.messages : null,
               start: transcriptRaw.start,
               feed,
+              provider: descriptor.kind,
               onLoadEarlier: () => loadEarlierTranscript(id),
             }))
           : h(Terminal, {
             // Fold the menu only when the control bar below is showing these choices; otherwise drop the
             // CLI's empty input box, which the composer below stands in for.
-            content: answering ? foldAnsweredMenu(pane, sessionState.interaction) : footer.text,
+            content: answering ? foldAnsweredMenu(pane, shownState.interaction) : footer.text,
             fullHeight: true,
             ansiColors: true,
             captureKeyboard: !isRustManagedReadOnly,
@@ -801,7 +813,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       : null,
     !isRustManagedReadOnly ? h(AgentControlBar, {
       provider: descriptor.kind,
-      state: sessionState,
+      state: shownState,
       mode: descriptor.hasShiftTab ? permissionMode(content) : '',
       onApprove: descriptor.hasShiftTab ? sendShiftTab : undefined,
       onReject: sendEscape,
