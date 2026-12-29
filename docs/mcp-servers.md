@@ -285,15 +285,57 @@ and write)**. In the API, per session or per collab seat:
    CADRE_RKB_MCP_PATH=/path/to/rkb-mcp
    CADRE_RKB_HOME=/path/to/rkb-store
    CADRE_RKB_PROJECT_MAP_FILE=/path/to/private/rkb-projects.json
+   CADRE_RKB_PROVISIONER_PATH=/path/to/rkb-setup-helper
    ```
 
    `CADRE_RKB_HOME` is needed only for projects without a socket.
+   `CADRE_RKB_PROVISIONER_PATH` is optional; see [Setup by agents](#setup-by-agents).
 
 The map is read at each launch and resume, so edits need no restart. A resumed
 session gets the project mapped at that moment. RKB runs only on the hub: a hub
 request for a session on a worker machine that includes `rkb` is refused. A
 handoff keeps the source's exact servers, removals included, and fails rather
 than continue without RKB if the new session cannot have it.
+
+### Setup by agents
+
+With `CADRE_RKB_PROVISIONER_PATH` set, an agent or coordinator can give an
+unmapped repository its own new project, without RKB in its own session. It calls
+this on the `dueno` server before it spawns the session or room:
+
+```json
+{ "tool": "ensure_rkb_project", "workDir": "/path/to/repo-or-worktree" }
+```
+
+- `ready`: a project was set up, and its queue confirmed write access for `workDir`.
+- `already_mapped`: nothing was changed or checked, also if the queue is down or
+  holds the project.
+
+If the call times out in the client, call again. The new sessions must still select
+`rkb` or `rkb-write`. Nothing else sets up a project: not a launch, resume, restart
+or handoff.
+
+The map must already exist; start with `{ "version": 1, "projects": {} }`. The tool
+takes no project, socket or access, and never adds a repository to an existing
+project; that stays an operator edit of the map. It needs the same credential as the
+spawn tools, and a session launched before this tool existed may need a resume to get
+it. Scheduled coordinators can use it only if `workDir` and its main checkout are in
+their project roots. Sessions on worker machines cannot use it.
+
+The helper belongs to RKB and owns the store, the queue and the map entry. Cadre runs
+it as `<helper> --map <map file> --checkout <main checkout>` in `/`, without a shell or
+input, for at most 90 seconds, with only `PATH`, `HOME`, `LANG`, `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`. It must exit 0 if
+the repository is mapped, by it or by a concurrent run, and must handle concurrent
+runs. Its output is dropped; run it yourself to diagnose a failure.
+
+| Code | Meaning |
+| --- | --- |
+| `rkb_workdir_invalid` | `workDir` is not an absolute path |
+| `rkb_repository_invalid` | `workDir` is not in a Git main checkout or a worktree it registered; submodules do not count |
+| `rkb_setup_disabled` | `CADRE_RKB_PROVISIONER_PATH` or `CADRE_RKB_MCP_PATH` is unset or not absolute |
+| `rkb_setup_failed` | The helper did not start, failed or timed out |
+| `rkb_setup_unverified` | The helper succeeded, but the queue did not confirm write access |
 
 ### How a session is bound
 
@@ -323,7 +365,7 @@ Any problem stops the launch or resume; there is no unscoped fallback:
 | `rkb_not_configured` | The project has no socket and `CADRE_RKB_HOME` is unset or not absolute |
 | `rkb_store_missing` | The project has no socket and `CADRE_RKB_HOME` is not a directory |
 | `rkb_project_map_invalid` | The map is missing, malformed, not private, or maps the repository twice |
-| `rkb_project_unmapped` | The repository is not in the map |
+| `rkb_project_unmapped` | The repository is not in the map; [set it up](#setup-by-agents) or ask the operator to map it |
 | `rkb_write_needs_queue` | `rkb-write` was selected, but the project has no socket |
 | `mcp_server_conflict` | `rkb` and `rkb-write` were both selected |
 | `mcp_write_selection_required` | A room default includes `rkb-write` and a seat neither selected nor removed it |
@@ -395,6 +437,7 @@ stdio child of the agent's CLI, not a background service.
 
 ### Rollback
 
+Unset `CADRE_RKB_PROVISIONER_PATH` and restart Cadre to turn off setup by agents only.
 Unset `CADRE_RKB_MCP_PATH` and restart Cadre, or remove a repository from the map
 to stop new launches and resumes for it. End running sessions that selected
 `rkb` or `rkb-write`: they keep their server until they exit. Before rolling Cadre back to a version without `rkb-write`, end those sessions and

@@ -1,5 +1,7 @@
+import { spawn } from 'node:child_process';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const RKB_SLUG = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -10,8 +12,8 @@ export const isTrustedPath = (path) => typeof path === 'string' && isAbsolute(pa
 const LAUNCHER = fileURLToPath(new URL('../../scripts/rkb-mcp-launch.mjs', import.meta.url));
 
 // Messages reach users and logs: never add a path, a slug or a parser error to them.
-function rkbError(code, message) {
-  return Object.assign(new Error(message), { code, statusCode: 503 });
+export function rkbError(code, message, statusCode = 503) {
+  return Object.assign(new Error(message), { code, statusCode });
 }
 
 /**
@@ -67,8 +69,30 @@ export async function resolveRkbProject(mapFile, workDir) {
     if (gitDirs.includes(gitDir)) matches.push({ slug, socket });
   }
   if (matches.length > 1) throw invalid();
-  if (!matches.length) throw rkbError('rkb_project_unmapped', 'No RKB project is mapped to this session\'s repository; ask the operator to map it, or start without RKB');
+  if (!matches.length) throw rkbError('rkb_project_unmapped', 'No RKB project is mapped to this session\'s repository; call ensure_rkb_project on the dueno MCP server with its workDir, ask the operator to map it, or start without RKB');
   return matches[0];
+}
+
+/** The main checkout to map for this workDir. Unlike a lookup, this needs a complete repository that is not a link to another one. */
+export async function rkbMainCheckout(workDir) {
+  const gitDir = await trustedGitDir(workDir).catch(() => '');
+  const [head, objects, refs, link] = await Promise.all(['HEAD', 'objects', 'refs', 'commondir'].map((name) => lstat(join(gitDir, name)).catch(() => null)));
+  if (basename(gitDir) !== '.git' || !head?.isFile() || !objects?.isDirectory() || !refs?.isDirectory() || link) {
+    throw rkbError('rkb_repository_invalid', 'workDir is not in a Git main checkout or one of its registered worktrees', 400);
+  }
+  return dirname(gitDir);
+}
+
+/** Runs the operator's helper, which creates the project and its map entry. Its output is dropped; only exit 0 counts. */
+export async function runRkbProvisioner({ provisionerPath, projectMapFile }, checkout, timeout) {
+  const inherited = ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'].filter((key) => process.env[key]);
+  const code = await new Promise((done, reject) => {
+    spawn(provisionerPath, ['--map', projectMapFile, '--checkout', checkout], {
+      cwd: '/', stdio: 'ignore', timeout, killSignal: 'SIGKILL',
+      env: { PATH: '/usr/bin:/bin', HOME: homedir(), LANG: 'C.UTF-8', ...Object.fromEntries(inherited.map((key) => [key, process.env[key]])) },
+    }).on('error', reject).on('exit', done);
+  }).catch(() => null);
+  if (code !== 0) throw rkbError('rkb_setup_failed', 'RKB project setup failed or timed out; ask the operator to check the RKB helper');
 }
 
 /** Stdio server for this workDir's one project. The launcher verifies the adapter's scope each time it starts. */

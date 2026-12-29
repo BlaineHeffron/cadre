@@ -8,7 +8,8 @@ import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { legacyRootStatePath, runtimeStatePath } from '../ops/runtime-state.mjs';
 import { getPublicMcpCapabilityCatalog } from '../integrations/mcp-server-catalog.mjs';
 import { mcpRequestForResolvedSelection } from '../integrations/mcp-capability-resolver.mjs';
-import { isRkbServer } from '../integrations/rkb-scope.mjs';
+import { ensureRkbProject } from '../integrations/mcp-launch-preflight.mjs';
+import { isRkbServer, rkbError } from '../integrations/rkb-scope.mjs';
 import { getPublicPromptProfileCatalog, promptProfileDefaultModels } from '../integrations/prompt-profile-catalog.mjs';
 import { publicLaunchSkills } from '../integrations/launch-skills.mjs';
 import { createAgentSessionWorktree } from '../fleet/git-worktree.mjs';
@@ -739,6 +740,17 @@ export async function agentInterfacePlugin(app, opts = {}) {
       return await api.makeSessionChattable(req.params.id, { _serverAuthContext: req.duenoAuth || null });
     } catch (error) {
       return reply.code(error.statusCode || 500).send({ error: error.message, code: error.code || error.payload?.code || null });
+    }
+  });
+
+  app.post('/api/agents/rkb-project', async (req, reply) => {
+    try {
+      const auth = req.duenoAuth;
+      if (!auth?.authenticated) throw rkbError('mcp_forbidden', 'RKB project setup requires an authenticated credential', 403);
+      if (app.isRemoteSession?.(auth.principal)) throw rkbError('mcp_machine_unsupported', 'RKB runs only on the hub, not for sessions on another machine', 400);
+      return await ensureRkbProject(req.body?.workDir, { coordinatorPolicy: auth.coordinatorPolicy });
+    } catch (error) {
+      return reply.code(error.statusCode || 500).send({ error: error.message, code: error.code || null, reason: error.reason });
     }
   });
 

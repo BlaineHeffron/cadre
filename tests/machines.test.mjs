@@ -337,6 +337,7 @@ describe('multi-machine slice 1', () => {
       hubStore.update((state) => { delete state.sessions[`claude:${res.json().id}`]; });
     }
     assert.equal(spawns, allowed.length);
+    assert.match((await tool(childToken, 'ensure_rkb_project', { workDir: root })).text, /RKB runs only on the hub/);
   });
 
   it('the child talks to hub rooms; a room message to it stays queued while the worker is down or mismatched, then injects once', async () => {
