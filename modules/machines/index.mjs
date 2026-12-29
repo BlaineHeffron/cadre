@@ -541,6 +541,7 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     const answer = result.status === 200 ? parse(result.text) : null;
     return answer && (body.create || body.isolated || answer.removed || SETTLED_KEEP.test(answer.reason || '')) ? answer : null;
   };
+  app.decorate('isRemoteSession', ({ kind, sessionId }) => Boolean(store.read().sessions?.[`${kind}:${sessionId}`]));
   app.decorate('machineWorktree', async (name, body) => {
     const row = store.read().machines?.[name];
     const answer = (await reach(name, row)).code ? null : await worktreeSend(row, body).catch(() => null);

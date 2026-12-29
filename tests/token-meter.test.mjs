@@ -54,10 +54,10 @@ test('meterStatic lists the dueno tools each credential profile can discover', a
 test('MCP tool schemas should not grow', async () => {
   const { mcp, servers } = await meterStatic();
   const caps = {
-    'monitor server': [servers.monitor.bytes, 29465],
+    'monitor server': [servers.monitor.bytes, 29633],
     'agent-bus server': [servers['agent-bus'].bytes, 9701],
-    'dueno profile': [mcp.dueno.bytes, 24176],
-    'dueno-full profile': [mcp['dueno-full'].bytes, 38934],
+    'dueno profile': [mcp.dueno.bytes, 24575],
+    'dueno-full profile': [mcp['dueno-full'].bytes, 39333],
   };
   for (const [name, [bytes, cap]] of Object.entries(caps)) assert.ok(bytes <= cap, `${name} tools/list is ${bytes} bytes, cap ${cap}`);
 });

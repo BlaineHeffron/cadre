@@ -200,6 +200,7 @@ export const config = {
     mcpPath: env('CADRE_RKB_MCP_PATH', ''),
     home: env('CADRE_RKB_HOME', ''),
     projectMapFile: env('CADRE_RKB_PROJECT_MAP_FILE', ''),
+    provisionerPath: env('CADRE_RKB_PROVISIONER_PATH', ''),
   },
 
   mcpSeed: {

@@ -1,5 +1,7 @@
+import { spawn } from 'node:child_process';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const RKB_SLUG = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -10,28 +12,28 @@ export const isTrustedPath = (path) => typeof path === 'string' && isAbsolute(pa
 const LAUNCHER = fileURLToPath(new URL('../../scripts/rkb-mcp-launch.mjs', import.meta.url));
 
 // Messages reach users and logs: never add a path, a slug or a parser error to them.
-function rkbError(code, message) {
-  return Object.assign(new Error(message), { code, statusCode: 503 });
+export function rkbError(code, message, statusCode = 503) {
+  return Object.assign(new Error(message), { code, statusCode });
 }
 
 /**
- * The main repository's .git directory for a checkout or one of its registered linked worktrees, else ''.
- * A .git file can name any repository, so it counts only when that repository's own worktree entry points back.
+ * [the main repository's .git directory, this checkout's own git directory] for a checkout or one of its registered
+ * linked worktrees, else []. A .git file can name any repository, so it counts only when that repository's own worktree entry points back.
  */
-async function trustedGitDir(workDir) {
+async function trustedGitDirs(workDir) {
   for (let dir = await realpath(workDir); ; dir = dirname(dir)) {
     const dotGit = join(dir, '.git');
     const info = await lstat(dotGit).catch(() => null);
-    if (info?.isDirectory()) return dotGit;
+    if (info?.isDirectory()) return [dotGit, dotGit];
     if (info) {
-      if (!info.isFile()) return '';
+      if (!info.isFile()) return [];
       const pointer = (await readFile(dotGit, 'utf8')).match(/^gitdir: (.+?)\n?$/)?.[1] || '';
       const entry = await realpath(resolve(dir, pointer));
       const read = async (name) => realpath(resolve(entry, (await readFile(join(entry, name), 'utf8')).trim()));
       const [common, back] = await Promise.all([read('commondir'), read('gitdir')]);
-      return dirname(entry) === join(common, 'worktrees') && back === dotGit ? common : '';
+      return dirname(entry) === join(common, 'worktrees') && back === dotGit ? [common, entry] : [];
     }
-    if (dirname(dir) === dir) return '';
+    if (dirname(dir) === dir) return [];
   }
 }
 
@@ -60,15 +62,41 @@ async function readProjectMap(path) {
 export async function resolveRkbProject(mapFile, workDir) {
   const invalid = () => rkbError('rkb_project_map_invalid', 'The RKB project map is missing, malformed, ambiguous or not private to the operator');
   const projects = await readProjectMap(mapFile).catch(() => { throw invalid(); });
-  const gitDir = await trustedGitDir(workDir).catch(() => '');
+  const [gitDir] = await trustedGitDirs(workDir).catch(() => []);
   const matches = [];
   for (const { slug, checkouts, socket } of gitDir ? projects : []) {
     const gitDirs = await Promise.all(checkouts.map((root) => realpath(root).then((path) => join(path, '.git'), () => '')));
     if (gitDirs.includes(gitDir)) matches.push({ slug, socket });
   }
   if (matches.length > 1) throw invalid();
-  if (!matches.length) throw rkbError('rkb_project_unmapped', 'No RKB project is mapped to this session\'s repository; ask the operator to map it, or start without RKB');
+  if (!matches.length) throw rkbError('rkb_project_unmapped', 'No RKB project is mapped to this session\'s repository; call ensure_rkb_project on the dueno MCP server with its workDir, ask the operator to map it, or start without RKB');
   return matches[0];
+}
+
+/** The main checkout to map for this workDir. Unlike a lookup, this needs a complete repository that is not a link to another one. */
+export async function rkbMainCheckout(workDir) {
+  const info = (path) => lstat(path).catch(() => null);
+  const hasHead = async (dir) => (await info(join(dir, 'HEAD')))?.isFile()
+    && /^(ref:\s*refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})\s*$/.test(await readFile(join(dir, 'HEAD'), 'utf8').catch(() => ''));
+  const [gitDir = '', ownGitDir] = await trustedGitDirs(workDir).catch(() => []);
+  if (basename(gitDir) !== '.git' || !await stat(workDir).then((dir) => dir.isDirectory(), () => false)
+    || !await hasHead(gitDir) || !await hasHead(ownGitDir) || !(await info(join(gitDir, 'objects')))?.isDirectory()
+    || !(await info(join(gitDir, 'refs')))?.isDirectory() || await info(join(gitDir, 'commondir'))) {
+    throw rkbError('rkb_repository_invalid', 'workDir is not in a Git main checkout or one of its registered worktrees', 400);
+  }
+  return dirname(gitDir);
+}
+
+/** Runs the operator's helper, which creates the project and its map entry. Its output is dropped; only exit 0 counts. */
+export async function runRkbProvisioner({ provisionerPath, projectMapFile }, checkout, timeout) {
+  const inherited = ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'].filter((key) => process.env[key]);
+  const code = await new Promise((done, reject) => {
+    spawn(provisionerPath, ['--map', projectMapFile, '--checkout', checkout], {
+      cwd: '/', stdio: 'ignore', signal: AbortSignal.timeout(timeout), killSignal: 'SIGKILL',
+      env: { PATH: '/usr/bin:/bin', HOME: homedir(), LANG: 'C.UTF-8', ...Object.fromEntries(inherited.map((key) => [key, process.env[key]])) },
+    }).on('error', reject).on('exit', done);
+  }).catch(() => null);
+  if (code !== 0) throw rkbError('rkb_setup_failed', 'RKB project setup failed or timed out; ask the operator to check the RKB helper');
 }
 
 /** Stdio server for this workDir's one project. The launcher verifies the adapter's scope each time it starts. */

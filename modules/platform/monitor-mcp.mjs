@@ -540,6 +540,12 @@ export function buildMonitorMcpServer({ requestImpl }) {
       },
     },
     {
+      name: 'ensure_rkb_project',
+      description: 'Create an RKB project for an unmapped repo. Call before spawning with rkb or rkb-write, which must still be selected. Returns status ready, or already_mapped (unchanged, access not checked).',
+      inputSchema: { type: 'object', properties: { workDir: { type: 'string', description: 'Absolute hub path.' } }, required: ['workDir'], additionalProperties: false },
+      handler: async ({ workDir }) => request('/api/agents/rkb-project', { method: 'POST', body: { workDir } }),
+    },
+    {
       name: 'handoff_session',
       description: 'Hand an idle session to another provider/model: a new linked session in the same workDir and profiles gets a text brief. The source stays idle and resumable; mid-turn sources are refused. Returns the new session id and links.',
       inputSchema: {
@@ -1487,6 +1493,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
     'monitor_list_codex_sessions',
     'monitor_list_pi_sessions',
     'spawn_session',
+    'ensure_rkb_project',
     'handoff_session',
     'monitor_make_session_chattable',
     'monitor_terminate_session',

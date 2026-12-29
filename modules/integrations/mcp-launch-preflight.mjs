@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,7 @@ import {
   getAgentBusCredentialStore,
 } from '../agent-bus/mcp-auth.mjs';
 import {
+  assertCoordinatorPath,
   COORDINATOR_CONTROL_TOOL_SCOPES,
   normalizeCredentialCoordinatorPolicy,
   normalizeLoopRegistrationPolicy,
@@ -31,7 +32,7 @@ import {
   RESEARCH_PLUGIN_REF,
   researchProfilePaths,
 } from './research-profile.mjs';
-import { isRkbServer, rkbServerForWorkDir } from './rkb-scope.mjs';
+import { isRkbServer, isTrustedPath, resolveRkbProject, rkbError, rkbMainCheckout, rkbServerForWorkDir, runRkbProvisioner } from './rkb-scope.mjs';
 import { remoteMcpServer, remoteMcpStdioEnv } from './mcp-remote-servers.mjs';
 import {
   clearRemoteMcpServersForSession,
@@ -452,6 +453,34 @@ export async function verifiedRkbServer(id, workDir, sourceConfig = config) {
       : 'The RKB adapter did not confirm access scoped to this project', 'rkb_scope_unverified');
   }
   return { ...server, toolCount: ready.toolCount };
+}
+
+/** Creates an RKB project for an unmapped repository. Only an explicit request may call this; a mapped repository is left as it is. */
+export async function ensureRkbProject(workDir, { coordinatorPolicy = null, sourceConfig = config, timeoutMs = 90_000 } = {}) {
+  const { rkb } = sourceConfig;
+  if (!isTrustedPath(workDir)) throw rkbError('rkb_workdir_invalid', 'workDir must be an absolute path on the hub', 400);
+  // The policy check trims its path, so what it approved must be the very path used here.
+  const authorize = async (path, label) => {
+    if (coordinatorPolicy && await assertCoordinatorPath(coordinatorPolicy, path, label) !== await realpath(path).catch(() => '')) {
+      throw rkbError('mcp_forbidden', `${label} must be a canonical path`, 403);
+    }
+  };
+  await authorize(workDir, 'workDir');
+  if (!isTrustedPath(rkb.projectMapFile)) throw rkbError('rkb_not_configured', 'RKB needs an absolute CADRE_RKB_PROJECT_MAP_FILE');
+  const mapped = await resolveRkbProject(rkb.projectMapFile, workDir).catch((error) => {
+    if (error.code !== 'rkb_project_unmapped') throw error;
+  });
+  if (mapped) return { status: 'already_mapped' };
+  const checkout = await rkbMainCheckout(workDir);
+  await authorize(checkout, 'The main checkout of workDir');
+  if (![rkb.provisionerPath, rkb.mcpPath].every(isTrustedPath)) {
+    throw rkbError('rkb_setup_disabled', 'RKB project setup is off; ask the operator to set absolute CADRE_RKB_PROVISIONER_PATH and CADRE_RKB_MCP_PATH, or to map this repository');
+  }
+  await runRkbProvisioner(rkb, checkout, timeoutMs);
+  await verifiedRkbServer('rkb-write', workDir, sourceConfig).catch(() => {
+    throw rkbError('rkb_setup_unverified', 'RKB project setup ran, but its queue did not confirm write access for this repository; ask the operator to check it');
+  });
+  return { status: 'ready' };
 }
 
 /** Private boundary. Returned prepared material must never be persisted or exposed. */

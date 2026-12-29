@@ -38,6 +38,7 @@ const { default: Fastify } = await import('fastify');
 const { MODEL_CATALOG } = await import('../modules/sessions/models.mjs');
 await writeFile(join(bin, 'pi'), `#!/bin/sh\ncase "$1" in --version) echo 'pi 0.84.0'; exit 0;; --list-models) printf 'provider  model  name\\nxai  ${MODEL_CATALOG.xai.defaultModel}  Grok\\n'; exit 0;; esac\ncat '${paneFixture('pi-5427de06-idle')}'\ncat >/dev/null\n`, { mode: 0o755 });
 const { createAgentBusHarness } = await import('./helpers/agent-bus-test-harness.mjs');
+const { createRkbFixture } = await import('./helpers/rkb-fixture.mjs');
 const { AgentBusCredentialStore } = await import('../modules/agent-bus/mcp-auth.mjs');
 const { buildInProcessAgentBusMcpServer, buildInProcessFastifyRequest } = await import('../modules/agent-bus/in-process-mcp.mjs');
 const { startAgentBusMcpHttpServer } = await import('../modules/agent-bus/mcp-http.mjs');
@@ -337,6 +338,21 @@ describe('multi-machine slice 1', () => {
       hubStore.update((state) => { delete state.sessions[`claude:${res.json().id}`]; });
     }
     assert.equal(spawns, allowed.length);
+  });
+
+  it('refuses RKB project setup for a session on a worker, and allows it for one on the hub', async (t) => {
+    const { config } = await import('../config.mjs');
+    const fixture = await createRkbFixture();
+    const previous = config.rkb;
+    config.rkb = fixture.rkb;
+    t.after(async () => { config.rkb = previous; await fixture.cleanup(); });
+    await fixture.map({});
+    const workDir = await fixture.repo('one');
+    const refused = await tool(childToken, 'ensure_rkb_project', { workDir });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /RKB runs only on the hub/);
+    assert.deepEqual(await fixture.provisioned(), []);
+    assert.deepEqual((await tool(agentToken, 'ensure_rkb_project', { workDir })).value, { status: 'ready' });
   });
 
   it('the child talks to hub rooms; a room message to it stays queued while the worker is down or mismatched, then injects once', async () => {

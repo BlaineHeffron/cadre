@@ -23,6 +23,7 @@ export const AGENT_SPAWN_TOOL_SCOPES = Object.freeze([
   'register_scheduled_agent',
   'spawn_loop_session',
   'handoff_session',
+  'ensure_rkb_project',
 ]);
 export const AGENT_BUS_AGENT_TOOL_SCOPES = Object.freeze([
   'mcp:discover',
