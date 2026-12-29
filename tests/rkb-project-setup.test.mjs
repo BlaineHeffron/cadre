@@ -18,15 +18,12 @@ import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
 import { createRkbFixture, git } from './helpers/rkb-fixture.mjs';
 
 const TOOL = 'ensure_rkb_project';
-const helper = new URL('./fixtures/mcp/rkb-provisioner.mjs', import.meta.url).pathname;
 const memory = () => { let saved = null; return { mode: 'memory', load: async () => saved, save: async (next) => { saved = structuredClone(next); }, close: async () => {} }; };
 const DESKTOP = { XDG_CONFIG_HOME: '/x/config', XDG_DATA_HOME: '/x/data', XDG_RUNTIME_DIR: '/x/run', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/x/bus' };
 let fixture; let app; let http; let credentials; let restore;
 
 beforeEach(async () => {
   fixture = await createRkbFixture();
-  fixture.rkb.provisionerPath = join(fixture.root, 'rkb-setup');
-  await writeFile(fixture.rkb.provisionerPath, `#!/bin/sh\nexec '${process.execPath}' '${helper}' '${fixture.root}' "$@"\n`, { mode: 0o755 });
   await fixture.map({});
   const previous = { rkb: config.rkb, auth: { ...config.auth }, env: Object.fromEntries([...Object.keys(DESKTOP), 'CADRE_STATE_DIR', 'PRIVATE_TOKEN'].map((key) => [key, process.env[key]])) };
   restore = () => {
@@ -72,7 +69,7 @@ async function ensure(workDir, token, extra = {}) {
 }
 const READY = { status: 'ready' };
 const MAPPED = { status: 'already_mapped' };
-const runs = async () => (await readFile(join(fixture.root, 'provisioned'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+const runs = () => fixture.provisioned();
 const mode = (value) => writeFile(join(fixture.root, 'provisioner-mode'), value);
 const projects = async () => JSON.parse(await readFile(fixture.rkb.projectMapFile, 'utf8')).projects;
 const launch = (workDir, request) => {
@@ -112,9 +109,11 @@ describe(TOOL, () => {
     const [queued, direct] = [await fixture.repo('one'), await fixture.repo('two')];
     await fixture.map({ alpha: { checkouts: [queued], socket: fixture.socket }, beta: [direct] });
     const before = await readFile(fixture.rkb.projectMapFile, 'utf8');
+    const grants = () => readFile(fixture.socket, 'utf8').catch(() => null);
     for (const access of [{ alpha: 'write' }, { alpha: 'read' }, {}, null]) {
       if (access) await fixture.serve(access); else await rm(fixture.socket);
       for (const dir of [queued, direct]) assert.deepEqual(await ensure(dir), MAPPED);
+      assert.equal(await grants(), access && JSON.stringify(access), 'no new grant');
     }
     fixture.rkb.provisionerPath = '';
     assert.deepEqual(await ensure(queued), MAPPED);
@@ -136,7 +135,16 @@ describe(TOOL, () => {
     await symlink(join(main, '.git'), join(dirs.symlinked, '.git'));
     await cp(join(main, '.git'), join(dirs.shared, '.git'), { recursive: true });
     await writeFile(join(dirs.shared, '.git', 'commondir'), join(main, '.git'));
-    for (const dir of [...Object.values(dirs), join(fixture.root, 'gone')]) assert.equal(await ensure(dir), 'rkb_repository_invalid', dir);
+    const file = join(main, 'file');
+    await writeFile(file, '');
+    for (const dir of [...Object.values(dirs), file, join(fixture.root, 'gone')]) assert.equal(await ensure(dir), 'rkb_repository_invalid', dir);
+    for (const name of ['objects', 'refs']) await mkdir(join(dirs.empty, '.git', name));
+    for (const head of ['', 'PRIVATE\n', 'ref: elsewhere\n']) {
+      await writeFile(join(dirs.empty, '.git', 'HEAD'), head);
+      assert.equal(await ensure(dirs.empty), 'rkb_repository_invalid', head);
+    }
+    await rm(join(main, '.git', 'worktrees', 'linked', 'HEAD'));
+    assert.equal(await ensure(linked), 'rkb_repository_invalid', 'a registered worktree without its own HEAD');
     for (const dir of ['one', '', '~/one', ` ${main}`]) assert.equal(await ensure(dir), 'rkb_workdir_invalid', dir);
     for (const extra of [{ slug: 'alpha' }, { project: 'alpha' }, { access: 'write' }, { socket: '/s' }, { map: '/m' }]) {
       assert.equal(await ensure(main, undefined, extra), 'mcp_invalid_arguments');
@@ -168,6 +176,13 @@ describe(TOOL, () => {
     const outside = await agent({ coordinatorPolicy: policy(join(fixture.root, 'trees')) });
     assert.equal(await ensure(main, outside), 'coordinator_cross_project_denied');
     assert.equal(await ensure(linked, outside), 'coordinator_cross_project_denied', 'the main checkout is what gets mapped');
+
+    // The policy check trims: it would approve "one" for a request that names, or belongs to, the other repository "one ".
+    const spaced = await fixture.repo('one ');
+    const spacedTree = join(fixture.root, 'trees', 'spaced');
+    await git(spaced, 'worktree', 'add', '-q', spacedTree);
+    const trimmed = await agent({ coordinatorPolicy: policy(main, join(fixture.root, 'trees')) });
+    for (const dir of [spaced, spacedTree]) assert.equal(await ensure(dir, trimmed), 'mcp_forbidden', dir);
     assert.deepEqual(await runs(), []);
     assert.deepEqual(await ensure(linked, await agent({ coordinatorPolicy: policy(fixture.root) })), READY);
   });
@@ -192,6 +207,16 @@ describe(TOOL, () => {
       await mode(fault);
       await fixture.map({});
       assert.equal(await ensure(main), 'rkb_setup_unverified', fault);
+    }
+  });
+
+  it('does not set up a second project when the helper failed or hung after mapping', async () => {
+    for (const [index, fault] of ['map-then-fail', 'map-then-hang'].entries()) {
+      const main = await fixture.repo(fault);
+      await mode(fault);
+      await assert.rejects(ensureRkbProject(main, { timeoutMs: 2000 }), { code: 'rkb_setup_failed' });
+      assert.deepEqual(await ensure(main), MAPPED);
+      assert.deepEqual([(await runs()).length, Object.keys(await projects()).length], [index + 1, index + 1]);
     }
   });
 

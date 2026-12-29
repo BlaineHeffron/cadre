@@ -30,3 +30,5 @@ if (!mapped) {
   renameSync(`${mapFile}.new`, mapFile);
 }
 rmdirSync(lock);
+if (mode === 'map-then-fail') process.exit(3);
+if (mode === 'map-then-hang') await new Promise((done) => setTimeout(done, 60_000));

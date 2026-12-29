@@ -17,23 +17,23 @@ export function rkbError(code, message, statusCode = 503) {
 }
 
 /**
- * The main repository's .git directory for a checkout or one of its registered linked worktrees, else ''.
- * A .git file can name any repository, so it counts only when that repository's own worktree entry points back.
+ * [the main repository's .git directory, this checkout's own git directory] for a checkout or one of its registered
+ * linked worktrees, else []. A .git file can name any repository, so it counts only when that repository's own worktree entry points back.
  */
-async function trustedGitDir(workDir) {
+async function trustedGitDirs(workDir) {
   for (let dir = await realpath(workDir); ; dir = dirname(dir)) {
     const dotGit = join(dir, '.git');
     const info = await lstat(dotGit).catch(() => null);
-    if (info?.isDirectory()) return dotGit;
+    if (info?.isDirectory()) return [dotGit, dotGit];
     if (info) {
-      if (!info.isFile()) return '';
+      if (!info.isFile()) return [];
       const pointer = (await readFile(dotGit, 'utf8')).match(/^gitdir: (.+?)\n?$/)?.[1] || '';
       const entry = await realpath(resolve(dir, pointer));
       const read = async (name) => realpath(resolve(entry, (await readFile(join(entry, name), 'utf8')).trim()));
       const [common, back] = await Promise.all([read('commondir'), read('gitdir')]);
-      return dirname(entry) === join(common, 'worktrees') && back === dotGit ? common : '';
+      return dirname(entry) === join(common, 'worktrees') && back === dotGit ? [common, entry] : [];
     }
-    if (dirname(dir) === dir) return '';
+    if (dirname(dir) === dir) return [];
   }
 }
 
@@ -62,7 +62,7 @@ async function readProjectMap(path) {
 export async function resolveRkbProject(mapFile, workDir) {
   const invalid = () => rkbError('rkb_project_map_invalid', 'The RKB project map is missing, malformed, ambiguous or not private to the operator');
   const projects = await readProjectMap(mapFile).catch(() => { throw invalid(); });
-  const gitDir = await trustedGitDir(workDir).catch(() => '');
+  const [gitDir] = await trustedGitDirs(workDir).catch(() => []);
   const matches = [];
   for (const { slug, checkouts, socket } of gitDir ? projects : []) {
     const gitDirs = await Promise.all(checkouts.map((root) => realpath(root).then((path) => join(path, '.git'), () => '')));
@@ -75,9 +75,13 @@ export async function resolveRkbProject(mapFile, workDir) {
 
 /** The main checkout to map for this workDir. Unlike a lookup, this needs a complete repository that is not a link to another one. */
 export async function rkbMainCheckout(workDir) {
-  const gitDir = await trustedGitDir(workDir).catch(() => '');
-  const [head, objects, refs, link] = await Promise.all(['HEAD', 'objects', 'refs', 'commondir'].map((name) => lstat(join(gitDir, name)).catch(() => null)));
-  if (basename(gitDir) !== '.git' || !head?.isFile() || !objects?.isDirectory() || !refs?.isDirectory() || link) {
+  const info = (path) => lstat(path).catch(() => null);
+  const hasHead = async (dir) => (await info(join(dir, 'HEAD')))?.isFile()
+    && /^(ref:\s*refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})\s*$/.test(await readFile(join(dir, 'HEAD'), 'utf8').catch(() => ''));
+  const [gitDir = '', ownGitDir] = await trustedGitDirs(workDir).catch(() => []);
+  if (basename(gitDir) !== '.git' || !await stat(workDir).then((dir) => dir.isDirectory(), () => false)
+    || !await hasHead(gitDir) || !await hasHead(ownGitDir) || !(await info(join(gitDir, 'objects')))?.isDirectory()
+    || !(await info(join(gitDir, 'refs')))?.isDirectory() || await info(join(gitDir, 'commondir'))) {
     throw rkbError('rkb_repository_invalid', 'workDir is not in a Git main checkout or one of its registered worktrees', 400);
   }
   return dirname(gitDir);
@@ -88,7 +92,7 @@ export async function runRkbProvisioner({ provisionerPath, projectMapFile }, che
   const inherited = ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'].filter((key) => process.env[key]);
   const code = await new Promise((done, reject) => {
     spawn(provisionerPath, ['--map', projectMapFile, '--checkout', checkout], {
-      cwd: '/', stdio: 'ignore', timeout, killSignal: 'SIGKILL',
+      cwd: '/', stdio: 'ignore', signal: AbortSignal.timeout(timeout), killSignal: 'SIGKILL',
       env: { PATH: '/usr/bin:/bin', HOME: homedir(), LANG: 'C.UTF-8', ...Object.fromEntries(inherited.map((key) => [key, process.env[key]])) },
     }).on('error', reject).on('exit', done);
   }).catch(() => null);

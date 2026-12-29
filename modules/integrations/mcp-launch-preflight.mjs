@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -459,14 +459,20 @@ export async function verifiedRkbServer(id, workDir, sourceConfig = config) {
 export async function ensureRkbProject(workDir, { coordinatorPolicy = null, sourceConfig = config, timeoutMs = 90_000 } = {}) {
   const { rkb } = sourceConfig;
   if (!isTrustedPath(workDir)) throw rkbError('rkb_workdir_invalid', 'workDir must be an absolute path on the hub', 400);
-  if (coordinatorPolicy) await assertCoordinatorPath(coordinatorPolicy, workDir, 'workDir');
+  // The policy check trims its path, so what it approved must be the very path used here.
+  const authorize = async (path, label) => {
+    if (coordinatorPolicy && await assertCoordinatorPath(coordinatorPolicy, path, label) !== await realpath(path).catch(() => '')) {
+      throw rkbError('mcp_forbidden', `${label} must be a canonical path`, 403);
+    }
+  };
+  await authorize(workDir, 'workDir');
   if (!isTrustedPath(rkb.projectMapFile)) throw rkbError('rkb_not_configured', 'RKB needs an absolute CADRE_RKB_PROJECT_MAP_FILE');
   const mapped = await resolveRkbProject(rkb.projectMapFile, workDir).catch((error) => {
     if (error.code !== 'rkb_project_unmapped') throw error;
   });
   if (mapped) return { status: 'already_mapped' };
   const checkout = await rkbMainCheckout(workDir);
-  if (coordinatorPolicy) await assertCoordinatorPath(coordinatorPolicy, checkout, 'The main checkout of workDir');
+  await authorize(checkout, 'The main checkout of workDir');
   if (![rkb.provisionerPath, rkb.mcpPath].every(isTrustedPath)) {
     throw rkbError('rkb_setup_disabled', 'RKB project setup is off; ask the operator to set absolute CADRE_RKB_PROVISIONER_PATH and CADRE_RKB_MCP_PATH, or to map this repository');
   }

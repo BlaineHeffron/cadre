@@ -541,8 +541,8 @@ export function buildMonitorMcpServer({ requestImpl }) {
     },
     {
       name: 'ensure_rkb_project',
-      description: 'Set up a new RKB project for the unmapped Git repository at workDir on the hub. Call before spawning sessions or rooms that select rkb or rkb-write; it selects neither. Returns status: ready, or already_mapped (nothing changed, access not checked).',
-      inputSchema: { type: 'object', properties: { workDir: { type: 'string', description: 'Absolute path in the repository.' } }, required: ['workDir'], additionalProperties: false },
+      description: 'Create an RKB project for an unmapped repo. Call before spawning with rkb or rkb-write, which must still be selected. Returns status ready, or already_mapped (unchanged, access not checked).',
+      inputSchema: { type: 'object', properties: { workDir: { type: 'string', description: 'Absolute hub path.' } }, required: ['workDir'], additionalProperties: false },
       handler: async ({ workDir }) => request('/api/agents/rkb-project', { method: 'POST', body: { workDir } }),
     },
     {
