@@ -523,6 +523,18 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     await loadContent(id, state.value.loadedLines);
   }
 
+  async function toggleReturnResults() {
+    const { spawner, returnResults } = state.value.sessionInfo;
+    if (!returnResults && !window.confirm(`Forward results to ${spawner.kind} ${spawner.sessionId}? The final message of each finished turn is added to its context, using extra context and tokens every turn.`)) return;
+    try {
+      await api.put(`${descriptor.apiBase}/sessions/${encodeURIComponent(id)}`, { returnResults: !returnResults });
+      addToast(`Result forwarding ${returnResults ? 'off' : 'on'}`, 'success');
+    } catch (e) {
+      addToast(`Result forwarding not changed: ${e.message}`, 'error');
+    }
+    await loadContent(id, state.value.loadedLines);
+  }
+
   async function resumeSession() {
     try {
       const data = await api.post(`${descriptor.apiBase}/sessions/${id}/resume`);
@@ -715,6 +727,9 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         isRustManagedReadOnly ? h('span', { class: 'badge badge-low' }, 'rust-managed / read-only') : null,
         h(MachineChip, { machine: sessionInfo.machine }),
         sessionInfo.codeMode ? h('span', { class: 'badge', title: 'Claude Code Mode (no Remote Control)' }, 'Code mode') : null,
+        sessionInfo.returnResults
+          ? h('a', { class: 'badge', href: `/${sessionInfo.spawner.kind}/${sessionInfo.spawner.sessionId}` }, `Forwarding results to ${sessionInfo.spawner.sessionId}`)
+          : null,
         sessionInfo.handoffFrom
           ? h('a', { class: 'badge', href: `/${sessionInfo.handoffFrom.kind}/${sessionInfo.handoffFrom.sessionId}` }, `Continued from ${sessionInfo.handoffFrom.sessionId}`)
           : null,
@@ -754,6 +769,10 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
               : null,
             descriptor.kind === 'claude' && !isRustManagedReadOnly && !machine && sessionInfo.attachCommand
               ? h('button', { class: 'btn', onClick: makeChattable, title: 'Chat with this session from the Claude app (Code tab) via Remote Control; it keeps running here' }, 'Make chattable')
+              : null,
+            sessionInfo.spawner && !isRustManagedReadOnly && ['claude', 'codex', 'pi', 'agy'].includes(descriptor.kind)
+              ? h('button', { class: 'btn', onClick: toggleReturnResults, title: 'Send the final message of each finished turn to the session that spawned this one; on uses extra context and tokens there' },
+                sessionInfo.returnResults ? 'Stop forwarding' : 'Forward results…')
               : null,
             h('button', { class: 'btn', onClick: copySessionId }, 'Copy ID'),
             (!machine && sessionInfo.sessionName && sessionInfo.attachCommand && sessionInfo.source !== 'bare-process')

@@ -1,4 +1,5 @@
-import { describe, it } from 'node:test';
+import { describe, it, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -9,6 +10,9 @@ import { TelegramSender } from '../modules/telegram/sender.mjs';
 import { buildSentStore, TelegramRelayLoop } from '../modules/telegram/relay.mjs';
 import { buildBindingStore } from '../modules/telegram/binding.mjs';
 import { AgentBusStore } from '../modules/agent-bus/store.mjs';
+import { updateAgentProviderPreferences } from '../modules/agent/provider-preferences.mjs';
+import { stopSpeechEngine } from '../modules/telegram/tts.mjs';
+import { fakeSpeechEngine } from './helpers/fake-speech-engine.mjs';
 
 async function withTempState(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'dueno-telegram-bridge-'));
@@ -51,6 +55,38 @@ function selectionState(revision = 3, fingerprint = `selection-${revision}`) {
     interaction: { kind: 'selection', fingerprint },
   };
 }
+
+test('a voice note is Ogg Opus in the voice saved in Settings', async (t) => {
+  const previous = { ...process.env };
+  await withTempState(async (dir) => {
+    t.after(() => {
+      for (const key of ['PATH', 'AGENT_PROVIDER_PREFERENCES_FILE']) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key];
+      }
+    });
+    const requests = await fakeSpeechEngine(dir, fileURLToPath(new URL('fixtures/audio/jfk-1961-inaugural.mp3', import.meta.url)));
+    Object.assign(process.env, { PATH: `${dir}:${previous.PATH}`, AGENT_PROVIDER_PREFERENCES_FILE: join(dir, 'preferences.json') });
+    await updateAgentProviderPreferences({ speechVoice: 'am_fenrir' });
+    const voices = [];
+    const sender = new TelegramSender({
+      stateDir: dir,
+      fetchImpl: async (url, options) => {
+        if (url.endsWith('/sendVoice')) voices.push(Buffer.from(await options.body.get('voice').arrayBuffer()));
+        return response({ ok: true, result: true });
+      },
+    });
+    const loop = new TelegramBridgeLoop({ sender, stateDir: dir, logger: { warn() {} } });
+    try {
+      await loop.enqueueTtsJob({ text: 'The release is ready.', message: { message_thread_id: 7, message_id: 8 } });
+    } finally {
+      stopSpeechEngine();
+    }
+    assert.deepEqual(await requests(), [{ text: 'The release is ready.', voice: 'am_fenrir' }]);
+    assert.equal(voices.length, 1);
+    assert.ok(voices[0].includes('OpusHead'));
+  });
+});
 
 function buildLoop({ stateDir, inputs, sessions = [session()], fetchCalls = [], voices = [], speeches = [] }) {
   const sender = new TelegramSender({

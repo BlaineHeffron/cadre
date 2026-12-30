@@ -1,5 +1,5 @@
 // The Command Center in headless Chromium: the real app, layout store, audio routes, VAD and voice mode. Only the
-// whisper and gtts-cli binaries and the sessions behind the API are stand-ins.
+// whisper, the speech engine and the sessions behind the API are stand-ins.
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,8 @@ import fastifyWebsocket from '@fastify/websocket';
 import { chromium } from 'playwright-core';
 import { agentProviderPreferencesPlugin } from '../modules/agent/provider-preferences.mjs';
 import { audioPlugin } from '../modules/audio/index.mjs';
+import { stopSpeechEngine } from '../modules/telegram/tts.mjs';
+import { fakeSpeechEngine } from './helpers/fake-speech-engine.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const SPEECH = join(root, 'tests/fixtures/audio/jfk-1961-inaugural.mp3');
@@ -30,13 +32,14 @@ for (const view of [
     t.after(async () => {
       await browser?.close();
       await app.close();
+      stopSpeechEngine();
       for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
       Object.assign(process.env, previous);
       await rm(dir, { recursive: true, force: true });
     });
     const executable = async (name, source) => { await writeFile(join(dir, name), source); await chmod(join(dir, name), 0o755); };
     await executable('whisper', `#!/bin/sh\nout=; for arg; do [ "$out" = next ] && out=$arg; [ "$arg" = --output_dir ] && out=next; done\necho "[0.00 - 2.00] what needs me" > "$out/clip.txt"\n`);
-    await executable('gtts-cli', `#!/bin/sh\ncp '${SPEECH}' "$4"\n`);
+    await fakeSpeechEngine(dir, SPEECH);
     Object.assign(process.env, {
       PATH: `${dir}:${previous.PATH}`, FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: join(dir, 'whisper'),
       AGENT_PROVIDER_PREFERENCES_FILE: join(dir, 'preferences.json'),

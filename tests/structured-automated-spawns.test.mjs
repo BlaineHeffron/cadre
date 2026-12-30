@@ -556,6 +556,70 @@ describe('structured automated spawns', () => {
     }
   });
 
+  for (const [runtime, flag] of [['tmux', ''], ['structured', 'claude']]) {
+    it(`switches result forwarding on an existing ${runtime} child without restarting it, never returning turns from while it was off`, async () => {
+      process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS = flag;
+      // The spawner is a session the bus can deliver to.
+      const defaultAgent = PRINCIPALS.agent;
+      // Also the default, for the create the spawn route makes on the caller's behalf.
+      PRINCIPALS.agent = PRINCIPALS.parent = { authenticated: true, principal: { type: 'agent', kind: 'claude', sessionId: 'tmux1' } };
+      const { app, request, transports } = await buildApp({ agentBus: true });
+      const as = (principal) => buildMonitorMcpServer({ requestImpl: buildInProcessFastifyRequest({ app, buildHeaders: () => ({ 'x-test-principal': principal }) }) });
+      try {
+        // Panes with a live pid, so the bus reads the tmux sessions as running.
+        writeFileSync(join(root, 'live-pane'), `${process.pid}\n`);
+        const { session_id: id } = (await as('parent').handleToolCall('spawn_session', { provider: 'claude', workDir, mcpProfile: 'default', initialPrompt: 'go' })).participants[0];
+        const turn = async (answer) => {
+          for (const payload of [{ hook_event_name: 'UserPromptSubmit', prompt: 'work' }, { hook_event_name: 'Stop', last_assistant_message: answer }]) {
+            await recordHookPayload({ session_id: id, cwd: workDir, ...payload }, { provider: 'claude', duenoSessionId: id, workDir });
+          }
+        };
+        const returned = async () => {
+          const { threads } = (await request('GET', '/api/agent-bus/threads?status=all', { principal: 'ui' })).json();
+          const details = await Promise.all(threads.map(async (thread) => (await request('GET', `/api/agent-bus/threads/${thread.id}`, { principal: 'ui' })).json()));
+          return details.flatMap((detail) => detail.messages).filter((message) => message.type === 'result' && message.from.sessionId === id).map((message) => message.body);
+        };
+        const set = (principal, enabled) => as(principal).handleToolCall('set_return_results', { session_id: id, enabled });
+        const detail = async () => (await request('GET', `/api/claude/sessions/${id}`, { principal: 'ui' })).json();
+
+        await turn('before');
+        // Reading a structured session appends nothing to its journal.
+        const written = () => flag && getProtocolSessionProvider('claude').service.get(id).updatedAt;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const unread = written();
+        assert.deepEqual(await as('parent').handleToolCall('set_return_results', { session_id: id }), { session_id: id, returnResults: false });
+        assert.equal(written(), unread);
+        await assert.rejects(as('otherAgent').handleToolCall('set_return_results', { session_id: id }), (error) => error.payload?.code === 'return_results_not_owner');
+        await assert.rejects(set('otherAgent', true), (error) => error.payload?.code === 'return_results_not_owner');
+        assert.deepEqual(await set('parent', true), { session_id: id, returnResults: true });
+        await turn('first on');
+        await waitFor(async () => (await returned()).length === 1);
+
+        await assert.rejects(set('otherAgent', false), (error) => error.payload?.code === 'return_results_not_owner');
+        await set('parent', false);
+        await turn('while off');
+        // Back on before the observer need have looked: the off turn still stays put.
+        assert.equal((await request('PUT', `/api/claude/sessions/${id}`, { principal: 'ui', payload: { returnResults: true } })).statusCode, 200);
+        await turn('on again');
+        await waitFor(async () => (await returned()).length === 2);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        assert.deepEqual((await returned()).sort(), ['first on', 'on again']);
+        assert.deepEqual([(await detail()).returnResults, (await detail()).spawner], [true, { kind: 'claude', sessionId: 'tmux1' }]);
+        assert.equal(transports.length, flag ? 1 : 0, 'no relaunch');
+
+        // Nobody spawned an operator's session, so there is nobody to forward to.
+        const own = await request('PUT', '/api/claude/sessions/tmux1', { principal: 'ui', payload: { returnResults: true } });
+        assert.deepEqual([own.statusCode, own.json().code], [409, 'return_results_no_spawner']);
+      } finally {
+        await app.close();
+        PRINCIPALS.agent = defaultAgent;
+        delete PRINCIPALS.parent;
+        for (const name of ['live-tmux', 'live-pane']) rmSync(join(root, name), { force: true });
+        delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
+      }
+    });
+  }
+
   it('records spawnedBy and the result note on a tmux spawn_session worker only when returnResults is true', async () => {
     delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
     const { app, mcp } = await buildApp();
