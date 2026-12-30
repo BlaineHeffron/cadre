@@ -508,9 +508,9 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
 
   // idempotencyKey replaces the content dedupe. skipIfSentBetween skips the send when `from` wrote its
   // own (unkeyed) message to this DM in that [start, end] window.
-  async function directMessage({ from, target, body, summary, replyTo, type, idempotencyKey = null, skipIfSentBetween = null }) {
+  async function directMessage({ from, target, body, summary, replyTo, type, idempotencyKey = null, skipIfSentBetween = null, senderEnded = false }) {
     if (participantKey(from) === participantKey(target)) return { statusCode: 400, payload: { error: 'Cannot create a DM with yourself' } };
-    const refError = await knownDmRefError(from, 'Sender') || await knownDmRefError(target, 'Target');
+    const refError = (!senderEnded && await knownDmRefError(from, 'Sender')) || await knownDmRefError(target, 'Target');
     if (refError) return refError;
     const key = dmKey(from, target);
     let thread = store.listThreads().find((item) => item.metadata?.dmKey === key);

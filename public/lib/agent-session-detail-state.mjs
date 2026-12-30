@@ -71,6 +71,7 @@ function sessionInfoFrom(data, kind) {
     machine: data.machine || null,
     handoffFrom: data.handoffFrom || null,
     handoffTo: data.handoffTo || null,
+    launchError: data.launchError || '',
     codeMode: data.codeMode === true,
   };
 }

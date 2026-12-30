@@ -788,6 +788,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       h('div', { class: 'new-agent-footer' },
         h('button', { class: 'btn btn-primary', type: 'submit', disabled: handingOff }, handingOff ? 'Handing off…' : 'Hand off'),
         modelCatalogLoading ? h('span', { class: 'new-agent-hint' }, 'Loading models...') : null))) : null,
+    sessionInfo.launchError
+      ? h('div', { class: 'card', role: 'alert' },
+        h('span', { class: 'badge badge-critical' }, 'Failed'),
+        h('pre', { style: 'margin:6px 0 0; white-space:pre-wrap; max-height:30vh; overflow:auto' }, sessionInfo.launchError))
+      : null,
     h('div', { class: 'session-body' },
       h('div', { class: 'session-pane' },
         renderedTranscript

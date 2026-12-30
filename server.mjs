@@ -408,6 +408,7 @@ async function listTelegramSessions() {
         name: session.displayName || session.name || '',
         created: Number(session.created || 0),
         cliSessionId: session.cliSessionId || '',
+        ...(session.launchError ? { launchError: session.launchError } : {}),
         busThreadId: busThread?.id || '',
         busThreadTitle: busThread?.title || '',
         ...(session.machine ? { machine: session.machine } : {}),
