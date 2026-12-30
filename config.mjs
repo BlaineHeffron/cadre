@@ -333,11 +333,11 @@ export const config = {
     maxConsecutiveSkips: envInt('DM_SCHEDULED_AGENT_MAX_CONSECUTIVE_SKIPS', 3, { min: 0, max: 100 }),
   },
 
-  // Token-free jobs on the scheduled-agent pump. See docs/upkeep.md.
   personalAgent: {
     notesDir: resolve(env('CADRE_PERSONAL_AGENT_DIR', join(homedir(), 'projects', 'cadre-assistant'))),
   },
 
+  // Token-free jobs on the scheduled-agent pump. See docs/upkeep.md.
   upkeep: {
     resumeEnabled: envFlag('DM_UPKEEP_RESUME_ENABLED', false),
     resumeIntervalSeconds: envInt('DM_UPKEEP_RESUME_INTERVAL_SECONDS', 60, { min: 15, max: 3600 }),
