@@ -16,11 +16,12 @@ test('open menus close on an outside press or Escape and stay open for presses i
     <details class="more-menu" id="actions"><summary>Actions</summary><div class="more-menu-list"><button id="inside">Rename</button></div></details>
     <details class="agents-filter-menu" id="filters"><summary>Filters</summary><label><input type="checkbox" id="filter">Working</label></details>
     <details class="transcript-fold" id="fold"><summary>Output</summary>text</details>
+    <button id="toggle" data-menu-toggle onclick="const m = document.getElementById('actions'); m.open = !m.open">mode</button>
     <p id="outside">page</p>
     <script type="module">import { dismissMenusOnOutsidePress } from '/lib/dismiss-menus.mjs'; dismissMenusOnOutsidePress(); window.ready = true;</script>
   </body>`));
   await app.listen({ port: 0, host: '127.0.0.1' });
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN });
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN, headless: true, args: ['--no-sandbox'] });
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${app.server.address().port}/fixture`);
   await page.waitForFunction(() => window.ready);
@@ -39,6 +40,11 @@ test('open menus close on an outside press or Escape and stay open for presses i
   assert.deepEqual([await open('actions'), await open('filters')], [true, false], 'opening one menu closes the other');
   await page.keyboard.press('Escape');
   assert.equal(await open('actions'), false, 'Escape closes it');
+
+  await page.click('#toggle');
+  assert.equal(await open('actions'), true, 'its toggle button opens it');
+  await page.click('#toggle');
+  assert.equal(await open('actions'), false, 'and closes it again');
 
   await page.click('#fold > summary');
   await page.click('#outside');
