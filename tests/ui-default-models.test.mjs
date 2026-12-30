@@ -12,7 +12,7 @@ import { buildAgentModelCatalog } from '../modules/agent-bus/routes.mjs';
 import { buildAgentProviderCatalog } from '../modules/agent/provider-interface.mjs';
 import { agentProviderPreferencesPlugin } from '../modules/agent/provider-preferences.mjs';
 import { getPublicPromptProfileCatalog } from '../modules/integrations/prompt-profile-catalog.mjs';
-import { MODEL_CATALOG } from '../modules/sessions/models.mjs';
+import { MODEL_CATALOG, catalogModels } from '../modules/sessions/models.mjs';
 
 test('a default saved in Settings is what the new-session form offers, even when the form opens before the catalog loads', { skip: !process.env.CHROMIUM_BIN, timeout: 30000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'cadre-ui-models-'));
@@ -39,7 +39,7 @@ test('a default saved in Settings is what the new-session form offers, even when
   const held = new Promise((resolve) => { release = resolve; });
   let holding = false;
   let providerPrefs = {};
-  app.get('/api/agent-bus/model-catalog', async () => { if (holding) await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}), listAgyModelsImpl: async () => catalogModels('agy') }); });
+  app.get('/api/agent-bus/model-catalog', async () => { if (holding) await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}), listAgyModelsImpl: async () => [...catalogModels('agy'), { id: 'gemini-discovered', label: 'Discovered Gemini' }] }); });
   app.get('/api/agents/providers', () => ({ providers: buildAgentProviderCatalog(providerPrefs, { agyAvailable: true }) }));
   app.get('/api/agents/prompt-profiles', () => getPublicPromptProfileCatalog());
   const posted = [];
@@ -70,6 +70,8 @@ test('a default saved in Settings is what the new-session form offers, even when
   await picker.locator('option[value="gpt-6.1-sol"]').waitFor({ state: 'attached' });
   const offered = await picker.getByLabel('Provider').locator('option').evaluateAll((all) => all.map((el) => el.value));
   assert.deepEqual(Object.keys(listed), offered);
+  // Only discovery offers this one: a failed discovery would leave both lists on the same fallback.
+  assert.ok(listed.agy.includes('Discovered Gemini'), listed.agy.join());
   for (const provider of offered) {
     await picker.getByLabel('Provider').selectOption(provider);
     assert.deepEqual(listed[provider], await picker.getByLabel('Model').locator('option').allInnerTexts(), provider);
