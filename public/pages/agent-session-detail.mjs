@@ -329,13 +329,16 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       // A socket waiting out a reconnect backoff would leave the reply unseen; its reopen refetches the view.
       connectWs();
     } catch (e) {
-      dispatch({ type: 'message_send_failed', raw });
+      if (!spoken) dispatch({ type: 'message_send_failed', raw });
       addToast(`Failed: ${e.message}`, 'error');
     }
   }
 
   async function loadReply() {
-    const { messages } = await api.get(`${descriptor.apiBase}/sessions/${id}/transcript?limit=20`);
+    const { messages } = await api.get(`${descriptor.apiBase}/sessions/${id}/transcript?limit=20`).catch((error) => {
+      if (error.code === 'transcript_not_found') return {}; // No log yet, so no reply.
+      throw error;
+    });
     return messages?.findLast((message) => message.role === 'assistant');
   }
 

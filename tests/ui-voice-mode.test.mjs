@@ -51,6 +51,8 @@ for (const view of [
       state = { ...state, ...change };
       for (const socket of sockets) socket.send(JSON.stringify({ channel: 'claude:session:a1', type: 'content', data: { content: 'pane', state } }));
     };
+    let workletFails = false;
+    app.addHook('onRequest', async (req, reply) => { if (workletFails && req.url.endsWith('vad.worklet.bundle.min.js')) return reply.code(503).send('failed'); });
     await app.register(fastifyWebsocket);
     app.get('/ws', { websocket: true }, (socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
     await app.register(audioPlugin, { config: {}, store: {}, sessionLauncher: {} });
@@ -62,8 +64,15 @@ for (const view of [
     const session = () => ({ id: 'a1', sessionName: 'claude-a1', workDir: '/srv/app', state });
     app.get('/api/claude/sessions', () => ({ sessions: [session()] }));
     app.get('/api/claude/sessions/a1', () => ({ ...session(), content: 'pane' }));
-    app.get('/api/claude/sessions/a1/transcript', () => ({ text: 'log', messages }));
-    app.post('/api/claude/sessions/a1/input', (req) => { inputs.push(req.body); setState({ status: 'working' }); return { ok: true, state: 'sent' }; });
+    let logFailure = null;
+    let failedReads = 0;
+    app.get('/api/claude/sessions/a1/transcript', (req, reply) => {
+      if (!logFailure) return { text: 'log', messages };
+      if (req.query.limit === '20') failedReads += 1;
+      return reply.code(logFailure.status).send({ error: 'No log', code: logFailure.code });
+    });
+    let rejectInput = false;
+    app.post('/api/claude/sessions/a1/input', (req, reply) => { if (rejectInput) return reply.code(500).send({ error: 'Input rejected' }); inputs.push(req.body); setState({ status: 'working' }); return { ok: true, state: 'sent' }; });
     app.post('/api/*', () => ({ ok: true }));
     app.get('/api/*', () => ({ sessions: [], tasks: [], threads: [], items: [] }));
     app.get('/*', (_req, reply) => reply.type('text/html').send(index));
@@ -88,6 +97,7 @@ for (const view of [
           source.start(0, 8.1, 2.6); // "ask what you can do for your country"
         };
         window.microphone = microphone.stream.getTracks()[0];
+        await window.permission;
         return microphone.stream;
       };
       const connect = AudioNode.prototype.connect;
@@ -118,7 +128,29 @@ for (const view of [
 
     await page.goto(`${origin}/claude/a1`);
     await page.getByLabel('Session prompt').fill('an unsent draft');
-    await page.getByRole('button', { name: 'Voice mode', exact: true }).click();
+    const start = page.getByRole('button', { name: 'Voice mode', exact: true });
+    const released = () => page.evaluate(() => window.microphone.readyState === 'ended');
+
+    // A start that fails after the microphone opened releases it.
+    workletFails = true;
+    await start.click();
+    await page.getByText(/^Voice mode: /).waitFor();
+    await until(released, 'a failed start kept the microphone open');
+
+    // So does ending voice mode before the microphone is granted, even when that start then fails.
+    await page.evaluate(() => { window.microphone = null; window.permission = new Promise((resolve) => { window.grant = resolve; }); });
+    await start.click();
+    await until(() => page.evaluate(() => Boolean(window.microphone)), 'the microphone was never requested');
+    await page.getByRole('button', { name: 'End voice' }).click();
+    await page.evaluate(() => window.grant());
+    await until(released, 'a late grant kept the microphone open');
+    workletFails = false;
+
+    // The log cannot be read at first; its old reply is still not read out later.
+    logFailure = { status: 500, code: 'transcript_read_failed' };
+    await start.click();
+    await until(() => failedReads > 0, 'the log was never read');
+    logFailure = null;
     await status.getByText('Listening', { exact: true }).waitFor();
     await page.waitForTimeout(3000); // A just-launched Chrome drops audio for its first seconds.
 
@@ -173,8 +205,25 @@ for (const view of [
     await until(() => inputs.length === 3, 'speech during a prompt never arrived');
     assert.deepEqual(inputs[2], { text: 'spoken message 3', enter: true, source: 'ui', queue: true });
 
+    // Speech the session rejects is not put into the draft.
+    rejectInput = true;
+    await page.evaluate(() => window.say());
+    await page.getByText('Failed: Input rejected').waitFor();
+    assert.equal((await page.getByLabel('Session prompt').textContent()).trim(), 'an unsent draft');
+
     await page.getByRole('button', { name: 'End voice' }).click();
-    await until(() => page.evaluate(() => window.microphone.readyState === 'ended'), 'the microphone stayed open');
+    await until(released, 'the microphone stayed open');
+
+    // In a session without a log yet, the first reply is read out.
+    setState({ status: 'ready', interaction: null });
+    logFailure = { status: 404, code: 'transcript_not_found' };
+    failedReads = 0;
+    await start.click();
+    await until(() => failedReads > 0, 'the missing log was never read');
+    messages.splice(0, messages.length, { role: 'assistant', text: 'The first reply.', timestamp: Date.now() });
+    logFailure = null;
+    await until(async () => (await spoken()).at(-1) === 'The first reply.', 'the first reply was not read out');
+    await page.getByRole('button', { name: 'End voice' }).click();
     assert.deepEqual(errors, []);
   });
 }

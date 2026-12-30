@@ -12,6 +12,7 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 function openVoice({ onText, onStatus, onError }) {
   const context = new AudioContext();
   let mic;
+  let stream;
   let closed = false;
   let playing = false;
   let replies = new AbortController();
@@ -72,6 +73,8 @@ function openVoice({ onText, onStatus, onError }) {
     onStatus({ hearing });
   };
 
+  const releaseMicrophone = () => stream?.getTracks().forEach((track) => track.stop());
+
   const ready = (async () => {
     await import(`${VAD_DIST}bundle.min.js`); // UMD: sets window.vad
     const { MicVAD, utils } = window.vad;
@@ -80,6 +83,12 @@ function openVoice({ onText, onStatus, onError }) {
       baseAssetPath: VAD_DIST,
       onnxWASMBasePath: '/vendor/npm/onnxruntime-web/dist/',
       audioContext: context,
+      // Opened here, because a MicVAD that fails to start keeps the stream it opened.
+      getStream: async () => {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, autoGainControl: true, noiseSuppression: true } });
+        if (closed) releaseMicrophone();
+        return stream;
+      },
       redemptionMs: 800,
       minSpeechMs: 250,
       onSpeechStart: () => setHearing(true),
@@ -106,16 +115,17 @@ function openVoice({ onText, onStatus, onError }) {
       closed = true;
       replies.abort();
       endHearing();
-      // A start still under way finishes first, so the microphone it opens is released too.
+      releaseMicrophone();
+      // A start still under way finishes first, so its model is released too.
       ready.then(() => mic.destroy()).catch(() => {}).finally(() => context.close());
     },
   };
 }
 
 const BUSY = ['working', 'thinking', 'awaiting_response'];
-const replyKey = (reply) => reply && `${reply.timestamp} ${reply.text}`;
+const replyKey = (reply) => (reply ? `${reply.timestamp} ${reply.text}` : '');
 
-// Hands-free conversation with a session while mounted. loadReply() resolves to its newest assistant message and
+// Hands-free conversation with a session while mounted. loadReply() resolves to its newest assistant message, if any, and
 // loadStatus() to its status right now. The reply there at the start is not read out.
 export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd }) {
   const [activity, setActivity] = useState({ starting: true });
@@ -133,22 +143,27 @@ export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd }) {
       onText: (text) => { setHeard(text); return props.current.onText(text); },
     });
     voice.current = session;
-    session.ready.then(() => onStatus({ starting: false }), (error) => { onError(error); props.current.onEnd(); });
+    session.ready.then(() => onStatus({ starting: false }), (error) => {
+      if (voice.current !== session) return; // Ended already; a newer start may be running.
+      onError(error);
+      props.current.onEnd();
+    });
     // Hands-free means nobody taps the phone to keep it awake.
     const awake = navigator.wakeLock?.request('screen').catch(() => null);
     // The pushed status is up to three seconds old and misses a short turn, so the session log says when there is a
     // new reply, and a fresh status whether the turn that wrote it is over.
     (async () => {
-      let last = await loadReply().then(replyKey, () => '');
+      let last; // Unset until the log is read once: a failed read must not make an old reply look new.
       for (; voice.current === session; await sleep(1000)) {
         try {
-          const isNew = (reply) => reply && replyKey(reply) !== last;
-          if (!isNew(await loadReply()) || BUSY.includes(await loadStatus())) continue;
+          const key = replyKey(await loadReply());
+          last ??= key;
+          if (!key || key === last || BUSY.includes(await loadStatus())) continue;
           const reply = await loadReply();
           if (voice.current !== session) return;
           last = replyKey(reply);
           session.speak(reply.text);
-        } catch { /* A session without a log yet, or a dropped connection: the next look retries. */ }
+        } catch { /* A failed read: the next look retries. */ }
       }
     })();
     return () => {
