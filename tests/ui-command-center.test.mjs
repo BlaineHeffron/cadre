@@ -54,7 +54,16 @@ for (const view of [
     };
     const setStatus = (status) => { personal().state = { status, capabilities: { canQueueMessage: true } }; push(); };
     await app.register(fastifyWebsocket);
-    app.get('/ws', { websocket: true }, (socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
+    // As the server does: a subscriber gets the current list, and a heartbeat gets its pong.
+    app.get('/ws', { websocket: true }, (socket) => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      socket.on('message', (raw) => {
+        const { action, channel } = JSON.parse(raw);
+        if (action === 'ping') socket.send(JSON.stringify({ type: 'pong' }));
+        if (action === 'subscribe' && channel === 'claude:sessions') socket.send(JSON.stringify({ channel, type: 'sessions', data: { sessions } }));
+      });
+    });
     await app.register(agentProviderPreferencesPlugin);
     await app.register(audioPlugin, { config: {}, store: {}, sessionLauncher: {} });
     await app.register(fastifyStatic, { root: `${root}public`, prefix: '/', index: false, wildcard: false });
@@ -87,7 +96,9 @@ for (const view of [
       page.on('pageerror', (error) => errors.push(error.message));
       // The microphone is a stream the test speaks into.
       await page.addInitScript(() => {
+        window.microphones = 0;
         navigator.mediaDevices.getUserMedia = async () => {
+          window.microphones += 1;
           const context = new AudioContext({ sinkId: { type: 'none' } });
           const microphone = context.createMediaStreamDestination();
           const clip = await context.decodeAudioData(await (await fetch('/speech.mp3')).arrayBuffer());
@@ -142,6 +153,7 @@ for (const view of [
     await page.evaluate(() => window.say());
     await page.locator('.voice-mode').getByText('Hearing you…').waitFor();
     assert.equal(await orb.getAttribute('data-state'), 'listening');
+    while (!inputs.length) await page.waitForTimeout(25); // Transcribing looks like working too.
     await shows('working', 'voice-working'); // The spoken message reached the session, which is now busy.
     assert.deepEqual(inputs, [{ text: 'what needs me', enter: true, source: 'ui', queue: true }]);
     messages.push({ role: 'assistant', text: 'One decision is waiting.', timestamp: Date.now() });
@@ -162,6 +174,19 @@ for (const view of [
     await page.getByRole('button', { name: 'Done' }).click();
     assert.deepEqual(await panelsOf(page), ['attention', 'agent']);
 
+    // A newer session takes over with voice off, and its end does not reopen the microphone for the earlier one.
+    await page.getByRole('button', { name: 'Voice mode' }).click();
+    await page.locator('.voice-mode').getByText('Listening', { exact: true }).waitFor();
+    sessions.push({ id: 'p2', sessionName: 'claude-p2', promptProfile: 'personal-agent', created: 7, state: { status: 'working' } });
+    push();
+    await page.locator('.agent-orb[data-state="working"]').waitFor();
+    await page.locator('.voice-mode').waitFor({ state: 'detached' });
+    sessions.pop();
+    push();
+    await page.locator('.agent-orb[data-state="idle"]').waitFor();
+    assert.equal(await page.locator('.voice-mode').count(), 0);
+    assert.equal(await page.evaluate(() => window.microphones), 2);
+
     const other = await openDevice();
     await other.waitForFunction(() => document.querySelector('[data-panel]')?.dataset.panel === 'attention');
     assert.deepEqual(await panelsOf(other), ['attention', 'agent']);
@@ -170,6 +195,12 @@ for (const view of [
     const put = (body) => app.inject({ method: 'PUT', url: '/api/agent-provider-preferences', payload: body });
     assert.deepEqual((await put({ claudeCodeMode: true })).json().commandCenter, { order: ['attention', 'agent', 'briefs'], hidden: ['briefs'] });
     assert.equal((await put({ commandCenter: { order: 'agent' } })).statusCode, 400);
+
+    // Ids that are not panels are dropped, even ones every object answers to.
+    assert.equal((await put({ commandCenter: { order: ['__proto__', 'constructor', 'briefs'], hidden: [] } })).statusCode, 200);
+    await other.reload();
+    await other.waitForFunction(() => document.querySelector('[data-panel]')?.dataset.panel === 'briefs');
+    assert.deepEqual(await panelsOf(other), ['briefs', 'agent', 'attention']);
 
     await page.getByRole('button', { name: 'Open', exact: true }).click();
     await page.waitForURL(`${origin}/claude/p1`);

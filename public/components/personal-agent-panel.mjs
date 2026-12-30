@@ -39,11 +39,15 @@ function phaseOf(session, voice) {
 }
 
 export function PersonalAgentPanel() {
-  const [starting, setStarting] = useState(false);
-  const [voiceId, setVoiceId] = useState('');
-  const [activity, setActivity] = useState({});
   const session = personalAgentSession();
-  const voiceOn = Boolean(session) && voiceId === session.id;
+  // Keyed, so voice mode chosen for one session never carries to another.
+  return html`<${SessionPanel} key=${session?.id || ''} session=${session} />`;
+}
+
+function SessionPanel({ session }) {
+  const [starting, setStarting] = useState(false);
+  const [voiceOn, setVoiceOn] = useState(false);
+  const [activity, setActivity] = useState({});
   const phase = phaseOf(session, voiceOn ? activity : null);
   const apiBase = session ? providerDescriptor(session.kind).apiBase : '';
 
@@ -81,7 +85,7 @@ export function PersonalAgentPanel() {
             <button class="btn btn-primary" onclick=${() => route(`/${session.kind}/${session.id}`)}>Open</button>
             ${voiceOn || !navigator.mediaDevices ? null : html`
               <button class="btn" disabled=${session.state?.capabilities?.canQueueMessage !== true}
-                onclick=${() => { setActivity({ starting: true }); setVoiceId(session.id); }}>Voice mode</button>
+                onclick=${() => { setActivity({ starting: true }); setVoiceOn(true); }}>Voice mode</button>
             `}
           ` : null}
           <button class=${session ? 'btn btn-subtle' : 'btn btn-primary'} disabled=${starting} onclick=${start}>
@@ -89,8 +93,8 @@ export function PersonalAgentPanel() {
           </button>
         </div>
         ${voiceOn ? html`
-          <${VoiceMode} key=${session.id} status=${session.state?.status} ...${sessionVoice(apiBase, session.id)}
-            onText=${send} onActivity=${setActivity} onEnd=${() => setVoiceId('')} />
+          <${VoiceMode} status=${session.state?.status} ...${sessionVoice(apiBase, session.id)}
+            onText=${send} onActivity=${setActivity} onEnd=${() => setVoiceOn(false)} />
         ` : null}
       </div>
     </div>

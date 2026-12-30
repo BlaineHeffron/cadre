@@ -447,7 +447,7 @@ export function DashboardPage() {
 
   const hidden = new Set(layout.value?.hidden);
   // Saved ids first; a panel added since the save follows them.
-  const order = [...new Set([...(layout.value?.order || []), ...Object.keys(PANELS)])].filter((id) => PANELS[id]);
+  const order = [...new Set([...(layout.value?.order || []), ...Object.keys(PANELS)])].filter((id) => Object.hasOwn(PANELS, id));
 
   function move(id, step) {
     const next = [...order];
