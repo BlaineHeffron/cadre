@@ -1366,6 +1366,8 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
   // (not the pair stored on the task at registration).
   const sessionLauncher = async (input = {}) => {
     if (upkeepJobs[input.taskId]) return runUpkeep(input.taskId);
+    // The store defaults a task to codex, which Settings may have disabled; unnamed, the launch picks an enabled provider.
+    if (input.taskId === NOTES_UPKEEP_TASK_ID) return jobLauncher({ ...input, provider: undefined, model: undefined });
     const job = JOB_BY_TASK_ID[input.taskId];
     if (!job) return jobLauncher(input);
     return jobLauncher({ ...input, ...await resolveJobProviderModel(job, jobProviderPair(rootConfig, job), { ...opts.preferences, logger: opts.log || app.log }) });

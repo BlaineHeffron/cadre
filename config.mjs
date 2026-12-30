@@ -1,11 +1,11 @@
 import { config as loadEnv } from 'dotenv';
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { resolveCompatibleProviderModelPair } from './modules/agent/provider-interface.mjs';
 import { runtimeStatePath } from './modules/ops/runtime-state.mjs';
 import { MODEL_CATALOG } from './modules/sessions/models.mjs';
 import { readEnv } from './modules/platform/cadre-env.mjs';
+import { expandHomePath } from './modules/sessions/workdir.mjs';
 
 // Tests must not pick up the checkout's deployment .env; node --test sets NODE_TEST_CONTEXT.
 if (!process.env.NODE_TEST_CONTEXT) loadEnv();
@@ -334,7 +334,7 @@ export const config = {
   },
 
   personalAgent: {
-    notesDir: resolve(env('CADRE_PERSONAL_AGENT_DIR', join(homedir(), 'projects', 'cadre-assistant'))),
+    notesDir: resolve(expandHomePath(env('CADRE_PERSONAL_AGENT_DIR', '~/projects/cadre-assistant'))),
   },
 
   // Token-free jobs on the scheduled-agent pump. See docs/upkeep.md.

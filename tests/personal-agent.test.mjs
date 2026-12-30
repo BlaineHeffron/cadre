@@ -70,6 +70,41 @@ test('a personal agent session starts in the notes repository, with the prompt f
   assert.match(resolvePromptProfile({ promptProfile: 'personal-agent' }).body, /read index\.md/);
 });
 
+test('notes upkeep launches with Codex disabled, through the spawn tool and the session interface', async (t) => {
+  const notesDir = await tempDir(t);
+  execFileSync('git', ['-C', notesDir, 'init', '-q']);
+  await writeFile(join(notesDir, 'index.md'), 'new\n');
+  let clock = Date.now();
+  const store = buildScheduledAgentStore({ stateStore: { load: async () => null, save: async () => {} }, now: () => clock });
+  // Registered before this change, with the provider the store defaulted to.
+  await store.register({ id: 'sched_personal_agent_notes_daily', workDir: notesDir, prompt: 'Upkeep', intervalSeconds: 86400, nextRunAtEpochMs: clock });
+  const app = Fastify();
+  t.after(() => app.close());
+  const launched = [];
+  await app.register(agentInterfacePlugin, { getPreferences: async () => ({ claudeEnabled: true, codexEnabled: false, preferredSingleProvider: 'claude' }) });
+  app.post('/api/:kind/sessions', async (req) => { launched.push([req.params.kind, req.body.workDir]); return { id: 'u1', sessionName: 'claude-u1' }; });
+  const mcp = buildMonitorMcpServer({ requestImpl: buildInProcessFastifyRequest({ app, buildHeaders: () => ({}) }) });
+  await app.register(scheduledAgentsPlugin, {
+    store,
+    config: { enabled: false },
+    rootConfig: { ...config, personalAgent: { notesDir } },
+    now: () => clock,
+    // What server.mjs hands to spawn_session.
+    sessionLauncher: ({ provider, workDir, displayName, prompt, mcpProfile, mcpServers }) =>
+      mcp.handleToolCall('spawn_session', { provider, workDir, displayName, initialPrompt: prompt, mcpProfile, mcpServers }),
+  });
+  clock += 1;
+  assert.equal((await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' })).statusCode, 200);
+  assert.deepEqual(launched, [['claude', notesDir]]);
+});
+
+test('a notes directory written with ~ is under the home directory', async (t) => {
+  const home = await tempDir(t);
+  const out = execFileSync(process.execPath, ['--input-type=module', '--eval', `console.log((await import('./config.mjs')).config.personalAgent.notesDir)`],
+    { cwd: root, env: { PATH: process.env.PATH, HOME: home, NODE_TEST_CONTEXT: '1', CADRE_PERSONAL_AGENT_DIR: '~/notes' } });
+  assert.equal(String(out).trim(), join(home, 'notes'));
+});
+
 test('the agent reads an open queue item and answers it through to the waiting session, but not an operator action', async (t) => {
   const agent = { principal: { type: 'agent', kind: 'claude', sessionId: 'personal' }, authenticated: true };
   const delivered = [];
@@ -124,6 +159,9 @@ test('notes upkeep runs a session only when the notes repository has new work', 
   await step();
   assert.equal(mine().length, 1);
   assert.equal(mine()[0].workDir, notesDir);
+  // The stored task says codex; the launch leaves the provider to Settings.
+  assert.equal((await store.get('sched_personal_agent_notes_daily')).provider, 'codex');
+  assert.equal(mine()[0].provider, undefined);
   assert.match(mine()[0].prompt, /commit.*push/is);
 });
 
