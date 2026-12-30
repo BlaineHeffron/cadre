@@ -108,9 +108,12 @@ function startupError(session) {
   if (!attempt || !['ended', 'interrupted'].includes(session.lifecycle)) return '';
   const died = ['transport_exit', 'transport_eof', 'transport_error'].includes(attempt.endReason)
     && attempt.endedAt - attempt.startedAt <= 120_000
-    && !session.turns.some((turn) => turn.status === 'settled' || turn.evidence?.responded);
+    && !session.turns.some((turn) => turn.generation === attempt.generation && (turn.status === 'settled' || turn.evidence?.responded));
   if (!attempt.startError && !died) return '';
-  const log = session.diagnostics.map((entry) => entry.message || '').join('').trim();
+  // This attempt's own output, without what the start error already says.
+  const log = session.diagnostics.filter((entry) => entry.observedAt >= attempt.startedAt
+    && !attempt.startError?.includes(String(entry.message || '').trim()))
+    .map((entry) => entry.message || '').join('').trim();
   return `Agent process exited during startup: ${attempt.startError || session.detail?.message || session.detail}${log ? `\n${log.slice(-2000)}` : ''}`;
 }
 
