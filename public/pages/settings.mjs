@@ -141,7 +141,8 @@ function weeklyRubrics(trendDays = []) {
 function ProviderModelRow({ prefs, catalog, save, job, label, hint = '', unset, providers }) {
   const saved = prefs.jobProviders?.[job];
   const store = (entry) => save({ jobProviders: { [job]: entry } });
-  const listed = !saved || providers.some((entry) => entry.id === saved.provider) ? providers : [...providers, { id: saved.provider, label: saved.provider }];
+  const listed = !saved || providers.some((entry) => entry.id === saved.provider) ? providers
+    : [...providers, prefs.providerCatalog?.find((entry) => entry.id === saved.provider) || { id: saved.provider, label: saved.provider }];
   return html`
     <div class="setting-switch">
       <span class="setting-switch-text">
@@ -264,12 +265,12 @@ function JobProvidersCard({ prefs, catalog, save }) {
     <div class="card">
       <div class="card-header"><span class="card-title">Job Providers</span></div>
       <p class="note" style="margin-bottom:8px">
-        Provider and model for each scheduled job. A saved value overrides the env default from the next launch; a disabled provider runs on claude / ${defaultModel('claude')}.
+        Provider and model for each scheduled job. A saved value overrides the env default from the next launch; a disabled provider runs on an enabled one, Claude first.
       </p>
       ${Object.keys(defaults).map((job) => {
         const fallback = defaults[job].provider ? `${defaults[job].provider} / ${defaults[job].model || defaultModel(defaults[job].provider)}` : 'inherited';
         return html`<${ProviderModelRow} prefs=${prefs} catalog=${catalog} save=${save} job=${job} label=${job}
-          hint=${`Env default: ${fallback}.`} unset="Env default" providers=${prefs.providerCatalog || []} />`;
+          hint=${`Env default: ${fallback}.`} unset="Env default" providers=${catalog.providers} />`;
       })}
     </div>
   `;

@@ -1,7 +1,7 @@
 import { config } from '../../config.mjs';
 import { buildInternalBypassHeaders } from '../platform/auth.mjs';
 import { buildAgentProviderCatalog, resolveAgentProviderSelection } from './provider-interface.mjs';
-import { setPersonalAgent } from '../platform/auth.mjs';
+import { getAgentBusCredentialStore } from '../agent-bus/mcp-auth.mjs';
 import { getAgentProviderPreferences, resolveJobProviderModel } from './provider-preferences.mjs';
 import { describeModelLadders, resolveSpawnLadder } from './model-ladders.mjs';
 import { codeModeWarnings } from './runtime-args.mjs';
@@ -290,7 +290,7 @@ export function buildAgentInterface({
     if (normalizeText(input.promptProfile) !== 'personal-agent' || input.provider || input.model) return input;
     const preferences = await getPreferences();
     if (!preferences.jobProviders?.personalAgent) return input;
-    return { ...input, ...await resolveJobProviderModel('personalAgent') };
+    return { ...input, ...await resolveJobProviderModel('personalAgent', {}, { preferences }) };
   }
 
   async function createInteractiveSession(requested = {}) {
@@ -365,7 +365,7 @@ export function buildAgentInterface({
 
     // Only the operator's browser makes a Personal agent: agents inherit the bearer token, which is also `ui`.
     if (normalizeText(input.promptProfile) === 'personal-agent' && input._serverAuthContext?.principal?.kind === 'dashboard') {
-      setPersonalAgent({ kind: selection.backendType, sessionId: result.id }, true);
+      getAgentBusCredentialStore().grantPersonalAgent({ type: 'agent', kind: selection.backendType, sessionId: result.id });
     }
 
     const warnings = [...(result.warnings || []), ...codeModeWarnings(input.codeMode, result),
@@ -675,7 +675,9 @@ export function buildAgentInterface({
       mcpProfile,
       // Removals travel too, so a server taken out of the source's profile stays out. DeepSeek refuses even an empty change.
       mcpServers: mcpServers?.add.length || mcpServers?.remove.length ? mcpServers : undefined,
-      promptProfile: detail.promptProfile,
+      // Only a granted source hands the Personal profile on; this browser launch would otherwise grant it.
+      promptProfile: detail.promptProfile === 'personal-agent' && !getAgentBusCredentialStore().isPersonalAgent({ type: 'agent', kind, sessionId: id })
+        ? undefined : detail.promptProfile,
       skills: detail.skills?.length ? detail.skills : undefined,
     });
     let created;
@@ -736,6 +738,8 @@ export async function agentInterfacePlugin(app, opts = {}) {
   app.get('/api/agents/mcp-servers', async () => api.listMcpServers());
   app.get('/api/agents/prompt-profiles', async () => api.listPromptProfiles());
   app.get('/api/agents/skills', async () => api.listLaunchSkills());
+
+  app.get('/api/agents/personal', () => ({ sessions: getAgentBusCredentialStore().personalAgents() }));
 
   app.post('/api/agents/sessions', async (req, reply) => {
     try {

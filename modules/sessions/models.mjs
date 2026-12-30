@@ -170,7 +170,7 @@ export const modelCapabilities = (provider, model) => ({
 });
 
 /** An id that may be saved: discovery can offer models the catalog does not list, but never removed ones. */
-export const isSelectableModel = (provider, id) => Boolean(MODEL_CATALOG[provider]) && typeof id === 'string' && id !== '' && !findModel(provider, id)?.removed;
+export const isSelectableModel = (provider, id) => Boolean(MODEL_CATALOG[provider]) && typeof id === 'string' && id !== '' && id === id.trim() && !findModel(provider, id)?.removed;
 
 /** The default saved in Settings, else the catalog's. Read on every call, so a saved change needs no restart. */
 export function defaultModelForProvider(provider) {

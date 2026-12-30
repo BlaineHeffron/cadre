@@ -171,6 +171,9 @@ export class AgentBusCredentialStore {
       env,
     });
     this.state = normalizeState();
+    // Personal agent grants, principal to credential jti. Never persisted: a file any session can write must grant
+    // nothing, so a server restart drops them.
+    this.personal = new Map();
     this.initialized = false;
     this.initPromise = null;
   }
@@ -286,6 +289,9 @@ export class AgentBusCredentialStore {
     this.state.credentials[jti] = record;
     this.state.activeByPrincipal[key] = jti;
     this.state.attemptGenerations[key] = generation;
+    // A resume keeps the session's grant; a new launch may reuse an id, so it does not.
+    if (reason === 'rotate' && this.personal.has(key)) this.personal.set(key, jti);
+    else this.personal.delete(key);
     const event = priorJti || reason === 'rotate' ? 'rotate' : 'issue';
     this.#audit(event, record, { reason });
     incrementOpsCounter(event === 'rotate' ? 'agent_bus_mcp_token_rotated_total' : 'agent_bus_mcp_token_issued_total', 1, {
@@ -427,6 +433,22 @@ export class AgentBusCredentialStore {
     incrementOpsCounter('loop_registration_total', 1, { outcome: normalizedOutcome });
     this.#trimAudit();
     await this.#persist();
+  }
+
+  grantPersonalAgent(principal) {
+    const jti = this.credentialFor(principal)?.jti;
+    if (jti) this.personal.set(principalKey(normalizePrincipal(principal)), jti);
+  }
+
+  isPersonalAgent(principal) {
+    if (principal?.type !== 'agent') return false;
+    const jti = this.personal.get(principalKey(normalizePrincipal(principal)));
+    return Boolean(jti) && this.credentialFor(principal)?.jti === jti;
+  }
+
+  personalAgents() {
+    return [...this.personal.values()].map((jti) => this.state.credentials[jti]?.principal)
+      .filter((principal) => this.isPersonalAgent(principal));
   }
 
   credentialFor(principal) {

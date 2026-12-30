@@ -27,7 +27,7 @@ test('job providers card shows env defaults, saves a provider and model per job 
   let prefs = {
     claudeEnabled: true, codexEnabled: false, piEnabled: true, headroomEnabled: true, availableSpawnTypes: ['claude'],
     providerCatalog: [{ id: 'claude', label: 'Claude', enabled: true }, { id: 'codex', label: 'Codex', enabled: false }],
-    jobProviders: {},
+    jobProviders: { fleetHygiene: { provider: 'codex', model: 'gpt-5.5' } },
     jobDefaults: { repoQuality: { provider: 'claude', model: 'claude-opus-5-5' }, fleetHygiene: { provider: '', model: '' } },
   };
   app.get('/api/agent-provider-preferences', () => prefs);
@@ -38,9 +38,8 @@ test('job providers card shows env defaults, saves a provider and model per job 
     prefs = { ...prefs, jobProviders };
     return prefs;
   });
-  app.get('/api/agent-bus/model-catalog', () => ({ providers: [{ id: 'claude' }, { id: 'codex' }], models: { claude: [], codex: [{ id: 'gpt-5.5', label: 'GPT-5.5' }] } }));
-  // Codex stays listed for the picker here, so its saved model can be picked.
-  app.get('/api/agents/providers', () => ({ providers: [{ id: 'claude' }, { id: 'codex' }] }));
+  app.get('/api/agent-bus/model-catalog', () => ({ providers: [{ id: 'claude', label: 'Claude' }, { id: 'codex', label: 'Codex' }], models: { claude: [{ id: 'claude-opus-5-5', label: 'Opus' }], codex: [{ id: 'gpt-5.5', label: 'GPT-5.5' }] } }));
+  app.get('/api/agents/providers', () => ({ providers: prefs.providerCatalog }));
   app.get('/api/machines', () => ({ role: 'hub', canAdd: false, machines: [] }));
   app.get('/api/*', () => ({}));
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -55,21 +54,30 @@ test('job providers card shows env defaults, saves a provider and model per job 
   await card.getByText('Env default: claude / claude-opus-5-5.').waitFor();
   await card.getByText('Env default: inherited.').waitFor();
   const provider = card.getByRole('combobox', { name: 'repoQuality provider' });
-  assert.deepEqual(await provider.locator('option').allInnerTexts(), ['Env default', 'Claude', 'Codex (disabled)']);
+  // A disabled provider is not offered; a job already saved on it still shows it, with its model.
+  assert.deepEqual(await provider.locator('option').allInnerTexts(), ['Env default', 'Claude']);
+  const saved = card.getByRole('combobox', { name: 'fleetHygiene provider' });
+  assert.deepEqual(await saved.locator('option').allInnerTexts(), ['Env default', 'Claude', 'Codex (disabled)']);
+  assert.equal(await saved.inputValue(), 'codex');
+  assert.equal(await card.getByRole('combobox', { name: 'fleetHygiene model' }).inputValue(), 'gpt-5.5');
   assert.equal(await card.getByRole('combobox', { name: 'repoQuality model' }).count(), 0, 'no model field until a provider is saved');
 
-  await provider.selectOption('codex');
+  await provider.selectOption('claude');
   const model = card.getByRole('combobox', { name: 'repoQuality model' });
-  await model.locator('option[value="gpt-5.5"]').waitFor({ state: 'attached' });
-  assert.deepEqual(await model.locator('option').allInnerTexts(), ['Provider default', 'GPT-5.5']);
-  await model.selectOption('gpt-5.5');
-  await page.waitForFunction(() => document.querySelector('[aria-label="repoQuality model"]')?.value === 'gpt-5.5');
+  await model.locator('option[value="claude-opus-5-5"]').waitFor({ state: 'attached' });
+  assert.deepEqual(await model.locator('option').allInnerTexts(), ['Provider default', 'Opus']);
+  await model.selectOption('claude-opus-5-5');
+  await page.waitForFunction(() => document.querySelector('[aria-label="repoQuality model"]')?.value === 'claude-opus-5-5');
   await provider.selectOption('');
   await model.waitFor({ state: 'detached' });
+  await saved.selectOption('');
+  await card.getByRole('combobox', { name: 'fleetHygiene model' }).waitFor({ state: 'detached' });
+  assert.deepEqual(await saved.locator('option').allInnerTexts(), ['Env default', 'Claude']);
   assert.deepEqual(calls, [
-    { jobProviders: { repoQuality: { provider: 'codex', model: '' } } },
-    { jobProviders: { repoQuality: { provider: 'codex', model: 'gpt-5.5' } } },
+    { jobProviders: { repoQuality: { provider: 'claude', model: '' } } },
+    { jobProviders: { repoQuality: { provider: 'claude', model: 'claude-opus-5-5' } } },
     { jobProviders: { repoQuality: null } },
+    { jobProviders: { fleetHygiene: null } },
   ]);
   assert.deepEqual(errors, []);
 });

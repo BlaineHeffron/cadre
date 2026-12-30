@@ -1,23 +1,24 @@
 // The Personal agent's operator authority over the real auth plugin, launch route, MCP server, Command Queue and a
 // structured Claude session on a fake transport.
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import Fastify from 'fastify';
 
 const root = await mkdtemp(join(tmpdir(), 'cadre-personal-access-'));
-Object.assign(process.env, { AUTH_TOKEN: 'test-bearer', INTERNAL_BYPASS_TOKEN: 'test-bypass', BROWSER_SESSION_SECRET: 'test-session-secret', CADRE_PERSONAL_AGENT_DIR: join(root, 'notes') });
+Object.assign(process.env, { AUTH_TOKEN: 'test-bearer', INTERNAL_BYPASS_TOKEN: 'test-bypass', BROWSER_SESSION_SECRET: 'test-session-secret', CADRE_PERSONAL_AGENT_DIR: join(root, 'notes'), CADRE_STATE_DIR: join(root, 'state') });
 const { AsyncEventQueue, createBaseCapabilities, createTransportEvent } = await import('../modules/agent/agent-transport.mjs');
 const { agentInterfacePlugin } = await import('../modules/agent/interface.mjs');
 const { buildInProcessAgentBusMcpServer, buildInProcessFastifyRequest } = await import('../modules/agent-bus/in-process-mcp.mjs');
-const { AgentBusCredentialStore } = await import('../modules/agent-bus/mcp-auth.mjs');
+const { AgentBusCredentialStore, getAgentBusCredentialStore } = await import('../modules/agent-bus/mcp-auth.mjs');
 const { commandCenterAIPlugin } = await import('../modules/integrations/command-center-ai.mjs');
 const { buildMonitorMcpServer } = await import('../modules/platform/monitor-mcp.mjs');
 const { authPlugin, buildInternalBypassHeaders, createBrowserSessionCookieValue, isPersonalAgent, BROWSER_SESSION_COOKIE } = await import('../modules/platform/auth.mjs');
 const { pushPlugin } = await import('../modules/platform/push.mjs');
 const { claudeSessionsPlugin } = await import('../modules/sessions/claude-sessions.mjs');
+const { prepareAgentBusCredentialLaunch } = await import('../modules/integrations/mcp-launch-preflight.mjs');
 
 class FakeTransport {
   constructor(provider = 'claude') { this.provider = provider; this.queue = new AsyncEventQueue(); this.prompts = []; this.cancelCalls = 0; this.answers = []; }
@@ -91,10 +92,7 @@ test('a Personal agent started from the browser has every tool and answers opera
   await mkdir(process.env.CADRE_PERSONAL_AGENT_DIR);
   const app = Fastify();
   t.after(async () => { await app.close(); await rm(root, { recursive: true, force: true }); });
-  let credentials = null;
-  const credentialStore = new AgentBusCredentialStore({ mode: 'issue_only', store: {
-    mode: 'memory', async load() { return credentials; }, async save(next) { credentials = structuredClone(next); }, async close() {},
-  } });
+  const credentialStore = getAgentBusCredentialStore();
   const clients = [];
   const ended = [];
   await app.register(authPlugin);
@@ -144,6 +142,23 @@ test('a Personal agent started from the browser has every tool and answers opera
   assert.equal(isPersonalAgent(personal.principal), true);
   assert.equal(isPersonalAgent(claimed.principal), false);
 
+  const granted = async () => (await app.inject({ url: '/api/agents/personal', headers: browser })).json().sessions.map((entry) => entry.sessionId);
+  assert.deepEqual(await granted(), [personal.id]);
+  // Sessions run as the server's user and can write its files; none of them grants anything.
+  await writeFile(join(root, 'state', 'personal_agent_grants.json'), JSON.stringify([`claude:${other.id}`]));
+  assert.equal(isPersonalAgent(other.principal), false);
+
+  // A browser handoff keeps the Personal profile and grant only from a granted source.
+  const handoff = async (source) => {
+    const response = await app.inject({ method: 'POST', url: `/api/agents/sessions/${source.id}/handoff`, headers: browser, payload: { provider: 'claude', structured: true } });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().id;
+  };
+  const fromClaimed = await handoff(claimed);
+  assert.equal((await app.inject({ url: `/api/claude/sessions/${fromClaimed}`, headers: browser })).json().promptProfile || '', '');
+  const fromPersonal = await handoff(personal);
+  assert.deepEqual((await granted()).sort(), [personal.id, fromPersonal].sort());
+
   const openItem = async (match) => (await app.inject({ url: '/api/command-center/work-queue?status=open', headers: browser })).json().items.find(match);
   const action = await other.call('monitor_add_human_queue_item', { title: 'End room?', question: 'End room?', operatorAction: { method: 'POST', path: '/api/agent-bus/threads/thr_1/end' } });
   for (const agent of [other, claimed]) {
@@ -174,8 +189,19 @@ test('a Personal agent started from the browser has every tool and answers opera
   await direct(personal);
   assert.equal(waiting.client.answers.length, 2);
 
-  // A later session that reuses the id does not inherit the grant.
-  assert.equal((await app.inject({ method: 'DELETE', url: `/api/claude/sessions/${personal.id}`, headers: bearer })).statusCode, 200);
-  await app.inject({ method: 'POST', url: '/api/claude/sessions', headers: bearer, payload: { workDir: root, sessionId: personal.id } });
+  // A restarted server knows the credential and not the grant.
+  const restarted = new AgentBusCredentialStore({ mode: 'issue_only' });
+  await restarted.init();
+  assert.equal(restarted.credentialFor(personal.principal)?.status, 'active');
+  assert.equal(restarted.isPersonalAgent(personal.principal), false);
+
+  // Revoking ends the authority, a resume restores it, and a new launch that reuses the id gets none.
+  const issue = (rotation) => prepareAgentBusCredentialLaunch({ backendType: 'claude', sessionId: personal.id, rotation });
+  await credentialStore.revoke({ principal: personal.principal });
   assert.equal(isPersonalAgent(personal.principal), false);
+  await issue(true);
+  assert.equal(isPersonalAgent(personal.principal), true);
+  await issue(false);
+  assert.equal(isPersonalAgent(personal.principal), false);
+  assert.deepEqual(await granted(), [fromPersonal]);
 });

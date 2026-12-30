@@ -1,5 +1,5 @@
 import { html } from 'htm/preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { route } from 'preact-router';
 import { api } from '../app/api.mjs';
 import { addToast, sessionStoreForKind } from '../app/state.mjs';
@@ -18,12 +18,19 @@ const LABELS = {
   unknown: 'State unknown',
 };
 
-// The newest live Personal agent session, from the pushed session lists.
-function personalAgentSession() {
-  return ['claude', 'codex', 'pi', 'agy']
+// The newest live Personal agent session, from the pushed session lists. Any launch may name the profile, so only one
+// the server granted counts.
+function usePersonalAgentSession() {
+  const candidates = ['claude', 'codex', 'pi', 'agy']
     .flatMap((kind) => sessionStoreForKind(kind).value.map((session) => ({ ...session, kind })))
     .filter((session) => session.promptProfile === 'personal-agent' && !session.sessionEnded)
-    .sort((a, b) => sessionCreatedAt(b) - sessionCreatedAt(a))[0];
+    .sort((a, b) => sessionCreatedAt(b) - sessionCreatedAt(a));
+  const [granted, setGranted] = useState([]);
+  useEffect(() => {
+    api.get('/agents/personal').then((data) => setGranted((data.sessions || []).map((entry) => `${entry.kind}:${entry.sessionId}`)),
+      (error) => addToast(`Personal agent: ${error.message}`, 'error'));
+  }, [candidates.map((session) => `${session.kind}:${session.id}`).join()]);
+  return candidates.find((session) => granted.includes(`${session.kind}:${session.id}`));
 }
 
 // Voice mode, while on, knows more than the session status does.
@@ -39,7 +46,7 @@ function phaseOf(session, voice) {
 }
 
 export function PersonalAgentPanel() {
-  const session = personalAgentSession();
+  const session = usePersonalAgentSession();
   // Keyed, so voice mode chosen for one session never carries to another.
   return html`<${SessionPanel} key=${session?.id || ''} session=${session} />`;
 }

@@ -32,6 +32,18 @@ async function makeStoreFile() {
 }
 
 describe('agent provider preferences', () => {
+  it('refuses blank or padded model ids, and drops ones already saved', async () => {
+    const storeFile = await makeStoreFile();
+    for (const body of [{ defaultModels: { claude: '   ' } }, { graderModel: '   ' }, { graderModel: ' claude-haiku-5-5' },
+      { jobProviders: { personalAgent: { provider: 'claude', model: '   ' } } }]) {
+      await assert.rejects(updateAgentProviderPreferences(body, { storeFile }), undefined, JSON.stringify(body));
+    }
+    await writeFile(storeFile, JSON.stringify({ defaultModels: { claude: '   ' }, graderModel: '  ',
+      jobProviders: { notesUpkeep: { provider: 'claude', model: '  ' } } }));
+    const loaded = await getAgentProviderPreferences({ storeFile });
+    assert.deepEqual([loaded.defaultModels, loaded.graderModel, loaded.jobProviders], [{}, null, {}]);
+  });
+
   it('toggles every provider off, on and off again through the Settings route', async () => {
     const storeFile = await makeStoreFile();
     const app = Fastify();

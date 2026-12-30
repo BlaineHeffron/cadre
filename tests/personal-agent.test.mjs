@@ -14,7 +14,7 @@ import { config } from '../config.mjs';
 import { buildInProcessFastifyRequest } from '../modules/agent-bus/in-process-mcp.mjs';
 import { AGENT_BUS_MCP_IN_PROCESS_CONTEXT_HEADER, consumeAgentBusMcpInProcessRequestContext } from '../modules/agent-bus/mcp-auth.mjs';
 import { agentInterfacePlugin } from '../modules/agent/interface.mjs';
-import { agentProviderPreferencesPlugin } from '../modules/agent/provider-preferences.mjs';
+import { agentProviderPreferencesPlugin, getAgentProviderPreferences } from '../modules/agent/provider-preferences.mjs';
 import { commandCenterAIPlugin } from '../modules/integrations/command-center-ai.mjs';
 import { launchMcpToolScope } from '../modules/integrations/mcp-launch-preflight.mjs';
 import { preparePromptProfileLaunch } from '../modules/integrations/prompt-profile-launch.mjs';
@@ -224,6 +224,34 @@ test('a personal agent launch takes the provider and model saved in Settings, un
   await start({ promptProfile: 'personal-agent', provider: 'codex', model: 'gpt-5.5' });
   await start({ provider: 'codex', model: 'gpt-5.5' });
   assert.deepEqual(launched, [['claude', 'claude-sonnet-5-6'], ['codex', 'gpt-5.5'], ['codex', 'gpt-5.5']]);
+});
+
+test('with Claude disabled, a saved Claude pair runs the personal agent and upkeep on an enabled provider', async (t) => {
+  const notesDir = await tempDir(t);
+  execFileSync('git', ['-C', notesDir, 'init', '-q']);
+  const storeFile = join(await tempDir(t), 'preferences.json');
+  const pair = { provider: 'claude', model: 'claude-haiku-5-5' };
+  await writeFile(storeFile, JSON.stringify({ claudeEnabled: false, jobProviders: { personalAgent: pair, notesUpkeep: pair } }));
+  let clock = Date.now();
+  const store = buildScheduledAgentStore({ stateStore: { load: async () => null, save: async () => {} }, now: () => clock });
+  const launched = [];
+  const app = Fastify();
+  t.after(() => app.close());
+  await app.register(agentInterfacePlugin, { getPreferences: () => getAgentProviderPreferences({ storeFile }) });
+  app.post('/api/:kind/sessions', async (req) => { launched.push([req.params.kind, req.body.model]); return { id: 'p1' }; });
+  await app.register(scheduledAgentsPlugin, {
+    store, config: { enabled: false }, rootConfig: { ...config, personalAgent: { notesDir } }, now: () => clock,
+    preferences: { storeFile },
+    sessionLauncher: async ({ provider, model }) => { launched.push([provider, model]); return { id: 'u1', backendType: provider }; },
+  });
+  const response = await app.inject({ method: 'POST', url: '/api/agents/sessions', payload: { promptProfile: 'personal-agent' } });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.json().backendType, 'codex');
+  await store.register({ id: 'sched_personal_agent_notes_daily', workDir: notesDir, prompt: 'Upkeep', intervalSeconds: 86400, nextRunAtEpochMs: clock });
+  clock += 1;
+  await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' });
+  assert.deepEqual(launched.map(([provider]) => provider), ['codex', 'codex']);
+  assert.ok(launched.every(([, model]) => model && model !== pair.model), JSON.stringify(launched));
 });
 
 test('a model only discovery offers can be saved and launched by the spawn tool', async (t) => {

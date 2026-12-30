@@ -47,7 +47,9 @@ for (const view of [
     const inputs = [];
     const messages = [];
     // Another live session must not be taken for the Personal agent.
-    const sessions = [{ id: 'a0', sessionName: 'claude-a0', workDir: '/srv/app', created: 9, state: { status: 'working' } }];
+    // A newer session that only names the profile, which the server never granted, must not be either.
+    const sessions = [{ id: 'a0', sessionName: 'claude-a0', workDir: '/srv/app', created: 9, state: { status: 'working' } },
+      { id: 'x9', sessionName: 'claude-x9', promptProfile: 'personal-agent', created: 1900000000000, state: { status: 'working' } }];
     const personal = () => sessions.find((session) => session.id === 'p1');
     const push = () => {
       for (const socket of sockets) socket.send(JSON.stringify({ channel: 'claude:sessions', type: 'sessions', data: { sessions } }));
@@ -76,6 +78,7 @@ for (const view of [
       sessions.push({ id: 'p1', sessionName: 'claude-p1', promptProfile: 'personal-agent', created: 1700000000000, state: { status: 'ready', capabilities: { canQueueMessage: true } } });
       return { id: 'p1', backendType: 'claude' };
     });
+    app.get('/api/agents/personal', () => ({ sessions: ['p1', 'p2'].map((sessionId) => ({ kind: 'claude', sessionId })) }));
     app.get('/api/claude/sessions', () => ({ sessions }));
     app.get('/api/claude/sessions/p1', () => personal());
     app.get('/api/claude/sessions/p1/transcript', () => ({ messages }));

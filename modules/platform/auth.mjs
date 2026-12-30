@@ -7,9 +7,6 @@
  */
 import { LogController } from 'fastify';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { runtimeStatePath } from '../ops/runtime-state.mjs';
 import { config } from '../../config.mjs';
 import { isProtectedRoutePath } from './static-cache.mjs';
 import { queueControlEvent } from '../ops/control-events.mjs';
@@ -17,6 +14,7 @@ import {
   AGENT_BUS_MCP_IN_PROCESS_CONTEXT_HEADER,
   consumeAgentBusMcpInProcessRequestContext,
   currentAgentBusMcpAuthContext,
+  getAgentBusCredentialStore,
 } from '../agent-bus/mcp-auth.mjs';
 
 const AUTH_MAX_FAILURES = 10;
@@ -227,24 +225,8 @@ export function buildInternalBypassHeaders({
 
 export const HUB_OPERATOR_HEADER = 'x-cadre-hub-operator';
 
-// The sessions the operator started as the Personal agent: the only agents with operator authority. Kept on the server, by
-// the identity the session's own MCP credential carries, so no launch field or tool scope can claim it.
-const personalGrantsFile = () => runtimeStatePath('personal_agent_grants.json');
-function personalGrants() {
-  try { return new Set(JSON.parse(readFileSync(personalGrantsFile(), 'utf8'))); } catch { return new Set(); }
-}
-
-export function setPersonalAgent({ kind, sessionId }, granted) {
-  const grants = personalGrants();
-  const key = `${kind}:${sessionId}`;
-  if (grants.has(key) === granted) return;
-  if (granted) grants.add(key);
-  else grants.delete(key);
-  mkdirSync(dirname(personalGrantsFile()), { recursive: true });
-  writeFileSync(personalGrantsFile(), JSON.stringify([...grants]), { mode: 0o600 });
-}
-
-export const isPersonalAgent = (principal) => principal?.type === 'agent' && personalGrants().has(`${principal.kind}:${principal.sessionId}`);
+// The sessions the operator started as the Personal agent are the only agents with operator authority.
+export const isPersonalAgent = (principal) => getAgentBusCredentialStore().isPersonalAgent(principal);
 
 export function permissionAuthorityForRequest(request, {
   tool = '',

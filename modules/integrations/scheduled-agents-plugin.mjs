@@ -1368,9 +1368,10 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
   }
   async function launchNotesUpkeep(input) {
     const options = { ...opts.preferences, logger: opts.log || app.log };
-    const saved = (await getAgentProviderPreferences(options)).jobProviders.notesUpkeep;
-    // The store defaults a task to codex, which Settings may have disabled; unnamed, the launch picks an enabled provider.
-    const pair = saved ? await resolveJobProviderModel('notesUpkeep', {}, options) : { provider: undefined, model: undefined };
+    const preferences = await getAgentProviderPreferences(options);
+    // Unsaved, the launch takes its own default, unless that is codex and Settings disabled it.
+    const pair = preferences.jobProviders.notesUpkeep || !preferences.availableProviders.includes('codex')
+      ? await resolveJobProviderModel('notesUpkeep', {}, { ...options, preferences }) : { provider: undefined, model: undefined };
     const session = await jobLauncher({ ...input, ...pair });
     // Keeps the set time of day across daylight saving changes.
     const { time } = (await store.get(NOTES_UPKEEP_TASK_ID)).metadata;

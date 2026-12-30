@@ -1,5 +1,4 @@
 import { access, chmod, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { setPersonalAgent } from '../platform/auth.mjs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -414,8 +413,6 @@ export async function prepareAgentBusCredentialLaunch({
     ...(inheritSpawnScopes ? AGENT_SPAWN_TOOL_SCOPES : []),
     ...(normalizedCoordinatorPolicy ? COORDINATOR_CONTROL_TOOL_SCOPES : []),
   ])];
-  // A new launch may reuse an id; only a resume keeps what the session was granted.
-  if (!rotation) setPersonalAgent(profileDefaults.principal, false);
   const issued = await credentialStore.issue({
     principal: profileDefaults.principal,
     attemptGeneration,

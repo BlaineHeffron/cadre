@@ -41,7 +41,7 @@ const PAIR_KEYS = [...JOB_PROVIDER_KEYS, 'personalAgent', 'notesUpkeep'];
 
 function jobProviderProblem(entry) {
   if (!listAgentProviderDefinitions().some((definition) => definition.id === entry?.provider)) return 'provider must be a known agent provider';
-  if (entry.model != null && (typeof entry.model !== 'string' || findModel(entry.provider, entry.model)?.removed)) return modelProblem(entry);
+  if (entry.model != null && (typeof entry.model !== 'string' || entry.model !== entry.model.trim() || findModel(entry.provider, entry.model)?.removed)) return modelProblem(entry);
   return '';
 }
 
@@ -228,14 +228,15 @@ export async function resolveGraderSettings(defaults = {}, { storeFile } = {}) {
   return { sampleRate: saved.graderSampleRate ?? defaults.sampleRate ?? 0, model: saved.graderModel ?? defaults.model };
 }
 
-// Settings > the job's current env/code pair; a disabled provider runs on the Claude default with one warning. Read on every launch.
-export async function resolveJobProviderModel(job, pair = {}, { storeFile, logger = console } = {}) {
-  const preferences = await getAgentProviderPreferences({ storeFile });
+// Settings > the job's current env/code pair; a disabled provider runs on an enabled one (Claude first) with one warning. Read on every launch.
+export async function resolveJobProviderModel(job, pair = {}, { storeFile, logger = console, preferences: given } = {}) {
+  const preferences = given || await getAgentProviderPreferences({ storeFile });
   const chosen = preferences.jobProviders[job] || { provider: pair.provider || '', model: pair.model || '' };
   if (preferences.availableProviders.includes(chosen.provider)) return chosen;
-  const model = defaultModelForProvider('claude');
-  logger.warn(`${job}: provider ${chosen.provider || '(none)'} is disabled; running on claude/${model}`);
-  return { provider: 'claude', model };
+  const provider = preferences.availableProviders.includes('claude') ? 'claude' : preferences.availableProviders[0] || 'claude';
+  const model = defaultModelForProvider(provider);
+  logger.warn(`${job}: provider ${chosen.provider || '(none)'} is disabled; running on ${provider}/${model}`);
+  return { provider, model };
 }
 
 export function availableSpawnTypes(preferences = DEFAULT_PREFERENCES, capabilityOptions = {}) {
