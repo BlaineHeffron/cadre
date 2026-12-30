@@ -97,7 +97,7 @@ function openBrowserSpeech() {
   return { async finish(keep) { recognition.stop(); await ended; return keep ? text : ''; } };
 }
 
-async function transcribeBlob(blob) {
+export async function transcribeBlob(blob) {
   const audio = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);

@@ -11,6 +11,7 @@ export function cleanTextForSpeech(text = '') {
     .replace(PAGE_PREFIX_RE, '')
     .replace(SESSION_TAG_RE, '')
     .replace(/```[\s\S]*?```/g, ' code block omitted ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/[*_`#>]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -19,10 +20,13 @@ export function cleanTextForSpeech(text = '') {
 // One gtts-cli run per chunk keeps each within its timeout; a longer message becomes several voice notes.
 const MAX_SPEECH_CHARS = 3000;
 
-export function speechChunks(text = '') {
+// A chunk of at least minChars ends at the next sentence end.
+export function speechChunks(text = '', maxChars = MAX_SPEECH_CHARS, minChars = maxChars) {
   const chunks = [];
   for (const word of cleanTextForSpeech(text).split(' ').filter(Boolean)) {
-    if (chunks.length && chunks.at(-1).length + word.length < MAX_SPEECH_CHARS) chunks[chunks.length - 1] += ` ${word}`;
+    const last = chunks.at(-1) || '';
+    const ended = last.length >= minChars && /[.!?:]$/.test(last);
+    if (last && !ended && last.length + word.length < maxChars) chunks[chunks.length - 1] += ` ${word}`;
     else chunks.push(word);
   }
   return chunks;
@@ -49,7 +53,8 @@ export async function speechSynthesisAvailable({ execImpl = exec, force = false 
   return cachedDependencyCheck;
 }
 
-export async function synthesizeSpeech(text, { execImpl = exec } = {}) {
+// Telegram voice notes must be Ogg Opus; browsers all decode the engine's own MP3.
+export async function synthesizeSpeech(text, { execImpl = exec, mp3 = false } = {}) {
   const speech = String(text || '').trim();
   if (!speech) throw new Error('no speakable text');
   const workDir = await mkdtemp(join(tmpdir(), 'telegram-tts-'));
@@ -60,6 +65,7 @@ export async function synthesizeSpeech(text, { execImpl = exec } = {}) {
     await writeFile(txtPath, speech, 'utf8');
     const tts = await execImpl('gtts-cli', ['-f', txtPath, '-o', mp3Path], { timeout: 60000 });
     if (tts.code !== 0) throw new Error(`gtts-cli failed: ${tts.stderr || tts.code}`);
+    if (mp3) return await readFile(mp3Path);
     const convert = await execImpl('ffmpeg', [
       '-y',
       '-i',

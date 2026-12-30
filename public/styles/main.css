@@ -2793,6 +2793,29 @@ input[type="checkbox"]:not(.switch) {
   width: auto;
 }
 
+.voice-mode {
+  flex-wrap: nowrap;
+  font-size: var(--fs-sm);
+}
+
+.voice-mode > .ctrl-btn {
+  flex: none;
+}
+
+.voice-mode-status {
+  flex: none;
+  color: var(--accent);
+}
+
+.voice-mode-heard {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Delayed send is one click: the clock is a native select laid invisibly over its icon, so
    the first click opens the delay list. A set delay shows beside the clock. */
 .composer-delay {

@@ -297,14 +297,15 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     }
   }
 
-  async function sendInput() {
+  // Sends the composer's draft, or `spoken` text from voice mode, which leaves the draft alone.
+  async function sendInput(spoken = '') {
     // One composer serves both plain text and image messages: an attached
     // image turns the same draft into the image caption.
-    if (state.value.imageDraft.imageDataUrl) {
+    if (!spoken && state.value.imageDraft.imageDataUrl) {
       await sendImageToSession();
       return;
     }
-    const raw = state.value.inputText;
+    const raw = spoken || state.value.inputText;
     const text = resolveQuickInserts(raw);
     if (text === null) return;
     const { status, capabilities } = state.value.sessionState;
@@ -316,21 +317,32 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       }
       return;
     }
-    dispatch({ type: 'message_submitted' });
+    if (!spoken) dispatch({ type: 'message_submitted' });
     try {
       const result = await api.post(`${descriptor.apiBase}/sessions/${id}/input`, {
         text, enter: true, source: 'ui',
         // Answers the question on screen; with none, it is a message and never answers one that opens meanwhile.
-        ...(status === 'blocked' && capabilities?.canAnswerInteraction ? interactionGuards() : { queue: true }),
+        // Speech never answers: a misheard word must not approve anything.
+        ...(!spoken && status === 'blocked' && capabilities?.canAnswerInteraction ? interactionGuards() : { queue: true }),
       });
       if (result?.state === 'queued') addToast('Message queued for delivery', 'success');
       // A socket waiting out a reconnect backoff would leave the reply unseen; its reopen refetches the view.
       connectWs();
     } catch (e) {
-      dispatch({ type: 'message_send_failed', raw });
+      if (!spoken) dispatch({ type: 'message_send_failed', raw });
       addToast(`Failed: ${e.message}`, 'error');
     }
   }
+
+  async function loadReply() {
+    const { messages } = await api.get(`${descriptor.apiBase}/sessions/${id}/transcript?limit=20`).catch((error) => {
+      if (error.code === 'transcript_not_found') return {}; // No log yet, so no reply.
+      throw error;
+    });
+    return messages?.findLast((message) => message.role === 'assistant');
+  }
+
+  const loadStatus = async () => (await api.get(`${descriptor.apiBase}/sessions/${id}?fresh=1`)).state.status;
 
   // Returns false when the draft must survive in the composer: the control bar
   // only clears it on a confirmed schedule.
@@ -848,6 +860,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       inputText,
       keys: feed ? null : h(TerminalKeys, { onKey: sendTerminalKey, tray: true }),
       answersOnly: Boolean(feed),
+      voice: feed || machine ? null : { id: `${providerKind}:${id}`, loadReply, loadStatus, onText: sendInput },
     }) : null,
   );
 }
