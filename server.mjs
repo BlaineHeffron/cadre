@@ -58,7 +58,7 @@ import {
   scheduledCoordinatorLaunchAuthContext,
 } from './modules/agent-bus/coordinator-policy.mjs';
 import { buildTelegramSender } from './modules/telegram/sender.mjs';
-import { speechSynthesisAvailable } from './modules/telegram/tts.mjs';
+import { speechSynthesisAvailable, stopSpeechEngine, warmSpeechEngine } from './modules/telegram/tts.mjs';
 import { buildTelegramBridgeLoop } from './modules/telegram/bridge-loop.mjs';
 import { buildSentStore, TelegramRelayLoop } from './modules/telegram/relay.mjs';
 import { buildBindingStore } from './modules/telegram/binding.mjs';
@@ -690,6 +690,7 @@ function startTelegramBridge() {
     telegramBridge = null;
     return false;
   }
+  warmSpeechEngine();
   app.log.info('Telegram bridge started in-process');
   return true;
 }
@@ -784,6 +785,7 @@ async function shutdown() {
   clearTelegramBridgeRestartTimer();
   stopTelegramBridge();
   telegramRelayLoop?.stop();
+  stopSpeechEngine(); // Also lets a request waiting on the engine finish, so `close` is not held up.
   for (const server of [agentBusMcpHttpServer, tailnetMcpHttpServer].filter(Boolean)) {
     await new Promise((resolveClose) => server.close(resolveClose));
   }

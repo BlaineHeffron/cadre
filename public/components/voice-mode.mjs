@@ -57,9 +57,18 @@ function openVoice({ onText, onStatus, onError }) {
     signal.addEventListener('abort', () => source.stop());
     source.start();
   });
+  // Nobody may be looking at the screen, so a reply that cannot be spoken is heard to fail.
+  const failureTone = () => {
+    const tone = context.createOscillator();
+    tone.frequency.value = 220;
+    tone.connect(context.destination);
+    tone.start();
+    tone.stop(context.currentTime + 0.5);
+  };
   const speak = (text) => {
     const { signal } = replies;
     speech = speech.then(async () => {
+      onStatus({ preparing: true });
       const parts = [fetchPart(text, 0)];
       for (let part = 0; part < parts.length; part += 1) {
         const { buffer, total } = await parts[part];
@@ -71,13 +80,17 @@ function openVoice({ onText, onStatus, onError }) {
         await quiet;
         if (signal.aborted) return;
         playing = true;
-        onStatus({ speaking: true });
+        onStatus({ preparing: false, speaking: true });
         await play(buffer, signal);
         if (signal.aborted) return;
       }
-    }).catch((error) => { if (!closed) onError(error); }).finally(() => {
+    }).catch((error) => {
+      if (closed) return;
+      failureTone();
+      onError(error);
+    }).finally(() => {
       playing = false;
-      onStatus({ speaking: false });
+      onStatus({ preparing: false, speaking: false });
     });
   };
   // Replies wait while a turn is open, however often speech resumes within it.
@@ -186,6 +199,7 @@ export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd, onActi
       onText: (text) => { setHeard(text); return props.current.onText(text); },
     });
     voice.current = session;
+    api.post('/audio/speech', { warm: true }).catch(() => {}); // A reply reports its own failure.
     session.ready.then(() => onStatus({ starting: false }), (error) => {
       if (voice.current !== session) return; // Ended already; a newer start may be running.
       onError(error);
@@ -226,9 +240,10 @@ export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd, onActi
     : activity.waiting ? 'Waiting for you to finish…'
       : activity.hearing ? 'Hearing you…'
         : activity.speaking ? 'Speaking — talk to interrupt'
-          : activity.transcribing ? 'Transcribing…'
-            : status === 'blocked' ? 'Needs your answer'
-              : BUSY.includes(status) ? 'Working — still listening' : 'Listening';
+          : activity.preparing ? 'Preparing speech…'
+            : activity.transcribing ? 'Transcribing…'
+              : status === 'blocked' ? 'Needs your answer'
+                : BUSY.includes(status) ? 'Working — still listening' : 'Listening';
   return html`
     <div class="control-row voice-mode">
       <span class="voice-mode-status" role="status">${label}</span>

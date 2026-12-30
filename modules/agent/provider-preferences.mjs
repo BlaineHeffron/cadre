@@ -4,6 +4,7 @@ import { buildAgentProviderCatalog, isModelCompatibleWithProvider, listAgentProv
 import { MODEL_CATALOG, catalogModels, defaultModelForProvider, isCatalogModel, preferencesFile } from '../sessions/models.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { legacyRootStatePath } from '../ops/runtime-state.mjs';
+import { SPEECH_VOICES } from '../../public/lib/speech-voices.mjs';
 
 const LEGACY_STORE_FILE = legacyRootStatePath('agent_provider_preferences.json');
 const HEADROOM_USERS_SCRIPT = fileURLToPath(new URL('../../scripts/headroom-users.sh', import.meta.url));
@@ -32,7 +33,10 @@ const DEFAULT_PREFERENCES = Object.freeze({
   defaultModels: {},
   jobProviders: {},
   modelLadders: {},
+  speechVoice: SPEECH_VOICES[0].id,
 });
+
+const isSpeechVoice = (id) => SPEECH_VOICES.some((voice) => voice.id === id);
 
 // Jobs whose provider/model come from envProviderModel in config.mjs; Settings can override each one.
 export const JOB_PROVIDER_KEYS = ['githubAgents', 'fleetHygiene', 'dependencyWatch', 'skillsUpstream', 'jobOpportunities', 'repoQuality', 'architectureWatch'];
@@ -100,6 +104,7 @@ function normalizePreferences(input = {}) {
     modelLadders: normalizeModelLadders(input?.modelLadders),
     // '' means the built-in prompt.
     personalAgentPrompt: String(input?.personalAgentPrompt || '').trim(),
+    speechVoice: isSpeechVoice(input?.speechVoice) ? input.speechVoice : SPEECH_VOICES[0].id,
   };
   if (!normalized.claude && !normalized.codex && !normalized.deepseek && !normalized.pi) {
     throw new Error('At least one agent provider must remain enabled');
@@ -201,6 +206,9 @@ export async function updateAgentProviderPreferences(input = {}, { storeFile } =
   }
   if (input.personalAgentPrompt !== undefined && (typeof input.personalAgentPrompt !== 'string' || input.personalAgentPrompt.length > 20_000)) {
     throw new TypeError('personalAgentPrompt must be a string of at most 20000 characters, or empty for the built-in prompt');
+  }
+  if (input.speechVoice !== undefined && !isSpeechVoice(input.speechVoice)) {
+    throw new TypeError(`speechVoice must be one of ${SPEECH_VOICES.map((voice) => voice.id).join(', ')}`);
   }
   const current = await readStore(storeFile);
   const next = normalizePreferences({

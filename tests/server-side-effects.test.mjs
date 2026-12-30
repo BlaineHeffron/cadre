@@ -1,10 +1,12 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fakeSpeechEngine } from './helpers/fake-speech-engine.mjs';
 
 const tempDirs = [];
 const children = [];
@@ -153,6 +155,60 @@ describe('server side-effect suppression', () => {
     });
   });
 });
+
+describe('server shutdown', () => {
+  it('takes a busy speech engine with it', async () => {
+    const port = await getOpenPort();
+    const dir = await tempDir('cadre-server-speech-');
+    await fakeSpeechEngine(dir, resolve('tests/fixtures/audio/jfk-1961-inaugural.mp3'));
+    const authToken = 'server-speech-test-token';
+    const child = spawn(process.execPath, ['server.mjs'], {
+      cwd: resolve('.'),
+      stdio: 'ignore',
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        HOME: dir,
+        CADRE_STATE_DIR: dir,
+        APP_STATE_STORAGE: 'file',
+        DATABASE_URL: '',
+        TLS_ENABLED: '0',
+        LOG_LEVEL: 'error',
+        AUTH_TOKEN: authToken,
+        INTERNAL_BYPASS_TOKEN: `${authToken}-bypass`,
+        BROWSER_SESSION_SECRET: `${authToken}-session`,
+        PORT: String(port),
+        HOST: '127.0.0.1',
+        CADRE_DISABLE_SIDE_EFFECTS: '1',
+        CADRE_GITHUB_AGENT_POLLER_ENABLED: '0',
+        CADRE_GITHUB_AGENTS_ENABLED: '0',
+        CADRE_SCHEDULED_AGENT_PUMP_ENABLED: '0',
+        TELEGRAM_BRIDGE: '0',
+      },
+    });
+    children.push(child);
+    const headers = { Authorization: `Bearer ${authToken}` };
+    await waitForJson(`http://127.0.0.1:${port}/api/agent-bus/mcp-health`, { headers });
+    const speech = fetch(`http://127.0.0.1:${port}/api/audio/speech`, {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ text: 'unanswered' }),
+    }).catch(() => {});
+    let engine;
+    for (const end = Date.now() + 10000; !engine && Date.now() < end; await delay(25)) {
+      engine = Number(await readFile(join(dir, 'wedged'), 'utf8').catch(() => 0));
+    }
+    assert.ok(engine, 'the engine never got the request');
+    const exited = new Promise((done) => child.once('exit', done));
+    child.kill('SIGTERM');
+    assert.equal(await exited, 0);
+    await speech;
+    for (const end = Date.now() + 2000; Date.now() < end && alive(engine); await delay(25));
+    assert.equal(alive(engine), false);
+  });
+});
+
+function alive(pid) {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
 
 describe('server auth secret startup', () => {
   it('exits when AUTH_TOKEN is reused as the bypass or session secret', async () => {

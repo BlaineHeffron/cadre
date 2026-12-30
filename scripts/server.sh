@@ -59,6 +59,11 @@ install_agent_slice() {
     bash "$live/scripts/install-agent-slice.sh"
 }
 
+# Fetches the speech engine and model, so the first spoken reply does not wait for gigabytes.
+setup_speech() {
+    timeout -k 10 30m uv run --script "$(live_dir)/scripts/kokoro-tts.py" --setup || echo 'Speech engine unavailable; replies will not be spoken.' >&2
+}
+
 case "$ACTION" in
     start)
         install_agent_slice
@@ -75,6 +80,7 @@ case "$ACTION" in
         sync_live
         install_agent_slice
         bash "$(live_dir)/scripts/install-headroom-service.sh" || echo 'Headroom unavailable; Settings can disable compression.' >&2
+        setup_speech
         systemctl --user restart "$SERVICE"
         echo "Restarted $SERVICE (live $(live_dir): $(live_sha))"
         show_health
@@ -83,6 +89,7 @@ case "$ACTION" in
         sync_live
         install_agent_slice
         bash "$(live_dir)/scripts/install-headroom-service.sh" || echo 'Headroom unavailable; Settings can disable compression.' >&2
+        setup_speech
         systemctl --user restart "$SERVICE"
         echo "Updated $SERVICE (live $(live_dir): $(live_sha))"
         show_health
