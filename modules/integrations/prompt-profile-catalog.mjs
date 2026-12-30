@@ -248,9 +248,8 @@ export function buildPromptProfileCatalog({ sourceConfig = config } = {}) {
 }
 
 // The enum carries the IDs; monitor_list_prompt_profiles describes them, so the schema does not repeat that.
-// The personal agent is the operator's to start, so MCP spawns do not offer it.
 export function buildPromptProfileFieldSchema(description = 'From monitor_list_prompt_profiles. Default none.') {
-  return { type: 'string', enum: getPublicPromptProfileCatalog().profiles.map((entry) => entry.id).filter((id) => id !== 'personal-agent'), description };
+  return { type: 'string', enum: getPublicPromptProfileCatalog().profiles.map((entry) => entry.id), description };
 }
 
 export function getPublicPromptProfileCatalog(options = {}) {
@@ -259,7 +258,8 @@ export function getPublicPromptProfileCatalog(options = {}) {
     catalogVersion: catalog.catalogVersion,
     catalogDigest: catalog.catalogDigest,
     defaultProfileId: catalog.defaultProfileId,
-    profiles: catalog.profiles,
+    // The personal agent starts from its own button, in its own repository, so no picker or spawn tool offers it.
+    profiles: catalog.profiles.filter((entry) => entry.id !== 'personal-agent'),
   });
 }
 

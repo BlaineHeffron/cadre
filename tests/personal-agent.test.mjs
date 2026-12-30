@@ -17,7 +17,7 @@ import { agentInterfacePlugin } from '../modules/agent/interface.mjs';
 import { agentProviderPreferencesPlugin } from '../modules/agent/provider-preferences.mjs';
 import { commandCenterAIPlugin } from '../modules/integrations/command-center-ai.mjs';
 import { launchMcpToolScope } from '../modules/integrations/mcp-launch-preflight.mjs';
-import { resolvePromptProfile } from '../modules/integrations/prompt-profile-catalog.mjs';
+import { getPublicPromptProfileCatalog, resolvePromptProfile } from '../modules/integrations/prompt-profile-catalog.mjs';
 import { buildScheduledAgentStore } from '../modules/integrations/scheduled-agents.mjs';
 import { scheduledAgentsPlugin } from '../modules/integrations/scheduled-agents-plugin.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
@@ -47,8 +47,14 @@ test('a personal agent session starts in the notes repository, with the prompt f
   assert.equal(launched[0].workDir, config.personalAgent.notesDir);
   assert.equal(launched[0].promptProfile, 'personal-agent');
   assert.equal(launchMcpToolScope({ promptProfile: 'personal-agent' }), 'full');
+  for (const conflict of [{ workDir: dir }, { isolatedWorktree: true }, { workDir: config.personalAgent.notesDir, isolatedWorktree: true }]) {
+    const refused = await app.inject({ method: 'POST', url: '/api/agents/sessions', payload: { promptProfile: 'personal-agent', ...conflict } });
+    assert.equal(refused.statusCode, 400, refused.body);
+  }
+  assert.equal(launched.length, 1);
+  assert.equal(getPublicPromptProfileCatalog().profiles.some((entry) => entry.id === 'personal-agent'), false);
 
-  assert.match(resolvePromptProfile({ promptProfile: 'personal-agent' }).body, /read index\.md/);
+  assert.match(resolvePromptProfile({ promptProfile: 'personal-agent' }).body, /read index\.md and the log entries added since the last "upkeep:" commit/);
   const put = (payload) => app.inject({ method: 'PUT', url: '/api/agent-provider-preferences', payload });
   assert.equal((await put({ personalAgentPrompt: 'Answer in French.' })).statusCode, 200);
   const custom = resolvePromptProfile({ promptProfile: 'personal-agent' }).body;
@@ -107,7 +113,10 @@ test('notes upkeep runs a session only when the notes repository has new work', 
 
   await step();
   assert.equal(mine().length, 0);
-  await writeFile(join(notesDir, 'log.md'), 'decided\n');
+  await writeFile(join(notesDir, 'stray.tmp'), 'runtime artifact\n');
+  await step();
+  assert.equal(mine().length, 0);
+  await writeFile(join(notesDir, 'index.md'), 'decided\n');
   await step();
   assert.equal(mine().length, 1);
   assert.equal(mine()[0].workDir, notesDir);

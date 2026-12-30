@@ -69,7 +69,8 @@ const JOB_OPPORTUNITIES_TASK_ID = 'sched_job_opportunities_daily';
 const DEFAULT_JOB_OPPORTUNITIES_INTERVAL_SECONDS = 86400;
 const SESSION_IMPROVE_TASK_ID = 'sched_session_improve_daily';
 const NOTES_UPKEEP_TASK_ID = 'sched_personal_agent_notes_daily';
-const NOTES_UPKEEP_PROMPT = 'Upkeep of the personal agent notes in this repository. Follow AGENTS.md. Fold the log entries added since the last "upkeep:" commit into the notes and index.md, without editing the log. Commit everything as "upkeep: <summary>" and push.';
+const NOTES_FILES = ['index.md', 'projects', 'log'];
+const NOTES_UPKEEP_PROMPT = 'Upkeep of the personal agent notes in this repository. Follow AGENTS.md. Fold the log entries added since the last "upkeep:" commit into the notes and index.md, without editing the log. Commit only index.md, projects/ and log/ as "upkeep: <summary>" and push.';
 const DAY_MS = 86_400_000;
 const SKILLS_UPSTREAM_BRANCH_PREFIX = 'dueno-fleet/skill-sync';
 const ARCHITECTURE_WATCH_TASK_ID = 'sched_architecture_watch_daily';
@@ -834,7 +835,7 @@ function buildShouldLaunchDispatcher({ rootConfig, gitRunner, lsRemoteRunner, re
   return async (task, context = {}) => {
     // Sessions leave their notes uncommitted, so a clean repository has nothing new.
     if (task?.id === NOTES_UPKEEP_TASK_ID) {
-      const { code, stdout } = await exec('git', ['-C', task.workDir, 'status', '--porcelain']);
+      const { code, stdout } = await exec('git', ['-C', task.workDir, 'status', '--porcelain', '--', ...NOTES_FILES]);
       return code === 0 && stdout.trim() ? { launch: true } : { launch: false, action: code === 0 ? 'noNewNotes' : 'notesUnreadable' };
     }
     if (task?.id === SKILLS_UPSTREAM_TASK_ID) {

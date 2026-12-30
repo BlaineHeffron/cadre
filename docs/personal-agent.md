@@ -1,8 +1,8 @@
 # Personal agent
 
-The **Personal agent** button on the Agents page starts a fresh session with the `personal-agent` prompt profile. Type to it, or press **Voice mode** on the session page. Edit its prompt in Settings; the rule to confirm a queue answer that merges, deploys or deletes is always appended.
+The **Personal agent** button on the Agents page starts a fresh session with the `personal-agent` prompt profile. No profile picker or spawn tool offers it, and it refuses another working directory or an isolated worktree. Type to it, or press **Voice mode** on the session page. Edit its prompt in Settings; the rule to confirm a queue answer that merges, deploys or deletes is always appended.
 
-Its memory is a private git repository, `~/projects/cadre-assistant` (`CADRE_PERSONAL_AGENT_DIR`), which is the session's working directory:
+A new session reads the index and the log entries upkeep has not folded in yet. Its memory is a private git repository, `~/projects/cadre-assistant` (`CADRE_PERSONAL_AGENT_DIR`), which is the session's working directory:
 
 | File | Use |
 | --- | --- |
@@ -10,6 +10,6 @@ Its memory is a private git repository, `~/projects/cadre-assistant` (`CADRE_PER
 | `projects/<name>.md` | Per-project notes |
 | `log/YYYY-MM-DD.md` | Append-only dated log each session adds to |
 
-Where that repository exists and the scheduled-agent pump runs, the task `sched_personal_agent_notes_daily` starts a session once a day, if the repository has uncommitted changes, to fold the log into the notes, commit and push. Cancel the task to turn it off.
+Where that repository exists and the scheduled-agent pump runs, the task `sched_personal_agent_notes_daily` starts a session once a day, if the repository has uncommitted changes, to fold the log into the notes, commit the notes files and push. Cancel the task to turn it off.
 
 It answers Command Queue items with the dueno tools. Cadre still refuses agents on operator actions and session prompts; answer those on screen.
