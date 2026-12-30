@@ -1,6 +1,6 @@
 import { config as appConfig } from '../../config.mjs';
 import { resolveCompatibleProviderModelPair } from '../agent/provider-interface.mjs';
-import { getAgentProviderPreferences, resolveJobProviderModel } from '../agent/provider-preferences.mjs';
+import { getAgentProviderPreferences, needsAgentPair, resolveJobProviderModel } from '../agent/provider-preferences.mjs';
 import {
   buildScheduledAgentStore,
   resolveIdleSessionGraceMs,
@@ -1369,8 +1369,8 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
   async function launchNotesUpkeep(input) {
     const options = { ...opts.preferences, logger: opts.log || app.log };
     const preferences = await getAgentProviderPreferences(options);
-    // Unsaved, the launch takes its own default, unless that is codex and Settings disabled it.
-    const pair = preferences.jobProviders.notesUpkeep || !preferences.availableProviders.includes('codex')
+    // Unsaved, the launch takes its own default when that can run upkeep.
+    const pair = needsAgentPair(preferences, 'notesUpkeep')
       ? await resolveJobProviderModel('notesUpkeep', {}, { ...options, preferences }) : { provider: undefined, model: undefined };
     const session = await jobLauncher({ ...input, ...pair });
     // Keeps the set time of day across daylight saving changes.

@@ -2,7 +2,7 @@ import { config } from '../../config.mjs';
 import { buildInternalBypassHeaders } from '../platform/auth.mjs';
 import { buildAgentProviderCatalog, resolveAgentProviderSelection } from './provider-interface.mjs';
 import { getAgentBusCredentialStore } from '../agent-bus/mcp-auth.mjs';
-import { getAgentProviderPreferences, resolveJobProviderModel } from './provider-preferences.mjs';
+import { getAgentProviderPreferences, needsAgentPair, resolveJobProviderModel } from './provider-preferences.mjs';
 import { describeModelLadders, resolveSpawnLadder } from './model-ladders.mjs';
 import { codeModeWarnings } from './runtime-args.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
@@ -289,7 +289,7 @@ export function buildAgentInterface({
   async function withPersonalAgentPair(input) {
     if (normalizeText(input.promptProfile) !== 'personal-agent' || input.provider || input.model) return input;
     const preferences = await getPreferences();
-    if (!preferences.jobProviders?.personalAgent) return input;
+    if (!needsAgentPair(preferences, 'personalAgent')) return input;
     return { ...input, ...await resolveJobProviderModel('personalAgent', {}, { preferences }) };
   }
 

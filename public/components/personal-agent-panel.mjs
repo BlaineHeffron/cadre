@@ -8,6 +8,8 @@ import { loadUnifiedAgentSessions, sessionCreatedAt } from '../app/agent-session
 import { launchPersonalAgent } from '../pages/agents.mjs';
 import { BUSY, sessionVoice, VoiceMode } from './voice-mode.mjs';
 
+const GRANT_POLL_MS = 5000;
+
 const LABELS = {
   off: 'Not running',
   idle: 'Idle',
@@ -25,12 +27,19 @@ function usePersonalAgentSession() {
     .flatMap((kind) => sessionStoreForKind(kind).value.map((session) => ({ ...session, kind })))
     .filter((session) => session.promptProfile === 'personal-agent' && !session.sessionEnded)
     .sort((a, b) => sessionCreatedAt(b) - sessionCreatedAt(a));
-  const [granted, setGranted] = useState([]);
+  const [granted, setGranted] = useState('');
+  const ids = candidates.map((session) => `${session.kind}:${session.id}`).join();
   useEffect(() => {
-    api.get('/agents/personal').then((data) => setGranted((data.sessions || []).map((entry) => `${entry.kind}:${entry.sessionId}`)),
-      (error) => addToast(`Personal agent: ${error.message}`, 'error'));
-  }, [candidates.map((session) => `${session.kind}:${session.id}`).join()]);
-  return candidates.find((session) => granted.includes(`${session.kind}:${session.id}`));
+    if (!ids) return undefined;
+    // A grant can follow the listing, and a server restart drops it, with no change to the list: keep asking. A failed
+    // request leaves the last answer until the next one.
+    const load = () => api.get('/agents/personal')
+      .then((data) => setGranted((data.sessions || []).map((entry) => `${entry.kind}:${entry.sessionId}`).join()), () => {});
+    load();
+    const timer = setInterval(load, GRANT_POLL_MS);
+    return () => clearInterval(timer);
+  }, [ids]);
+  return candidates.find((session) => granted.split(',').includes(`${session.kind}:${session.id}`));
 }
 
 // Voice mode, while on, knows more than the session status does.

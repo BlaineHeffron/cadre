@@ -76,9 +76,12 @@ for (const view of [
     app.post('/api/agents/sessions', (req) => {
       launched.push(req.body);
       sessions.push({ id: 'p1', sessionName: 'claude-p1', promptProfile: 'personal-agent', created: 1700000000000, state: { status: 'ready', capabilities: { canQueueMessage: true } } });
+      // The grant follows the listing, with no further change to the session list.
+      setTimeout(() => { grants = ['p1', 'p2']; }, 1500);
       return { id: 'p1', backendType: 'claude' };
     });
-    app.get('/api/agents/personal', () => ({ sessions: ['p1', 'p2'].map((sessionId) => ({ kind: 'claude', sessionId })) }));
+    let grants = [];
+    app.get('/api/agents/personal', () => ({ sessions: grants.map((sessionId) => ({ kind: 'claude', sessionId })) }));
     app.get('/api/claude/sessions', () => ({ sessions }));
     app.get('/api/claude/sessions/p1', () => personal());
     app.get('/api/claude/sessions/p1/transcript', () => ({ messages }));
@@ -207,6 +210,12 @@ for (const view of [
 
     await page.getByRole('button', { name: 'Open', exact: true }).click();
     await page.waitForURL(`${origin}/claude/p1`);
+
+    // A restarted server drops the grant and lists the same session.
+    await page.goto(origin);
+    await page.locator('.agent-orb[data-state="idle"]').waitFor();
+    grants = [];
+    await page.locator('.agent-orb[data-state="off"]').waitFor();
     assert.deepEqual(errors, []);
   });
 }

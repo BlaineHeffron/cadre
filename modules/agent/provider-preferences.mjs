@@ -199,7 +199,9 @@ export async function updateAgentProviderPreferences(input = {}, { storeFile } =
     if (model !== null && !(isSelectableModel(provider, model) && await isLaunchableModel(provider, model))) throw new TypeError(`defaultModels.${provider} must be a ${provider} model in the catalog, or null for the catalog default`);
   }
   for (const [job, entry] of Object.entries(input.jobProviders || {})) {
-    const problem = !PAIR_KEYS.includes(job) ? 'is not a known job' : entry === null ? '' : await newPairProblem(entry);
+    const problem = !PAIR_KEYS.includes(job) ? 'is not a known job' : entry === null ? ''
+      : entry.provider === 'deepseek' && !JOB_PROVIDER_KEYS.includes(job) ? 'cannot run on DeepSeek, which takes no prompt or MCP profile'
+        : await newPairProblem(entry);
     if (problem) throw new TypeError(`jobProviders.${job} ${problem}, or null for the env default`);
   }
   for (const [name, roles] of Object.entries(input.modelLadders || {})) {
@@ -228,12 +230,21 @@ export async function resolveGraderSettings(defaults = {}, { storeFile } = {}) {
   return { sampleRate: saved.graderSampleRate ?? defaults.sampleRate ?? 0, model: saved.graderModel ?? defaults.model };
 }
 
+// The enabled providers that can run the Personal agent and upkeep: DeepSeek takes no prompt or MCP profile.
+const agentProviders = (preferences) => preferences.availableProviders.filter((id) => id !== 'deepseek'
+  && listAgentProviderDefinitions().find((definition) => definition.id === id)?.supportsInteractiveSessions !== false);
+
+/** Whether the Personal agent or upkeep must be given a pair: one is saved, or the unnamed launch's default cannot run it. */
+export const needsAgentPair = (preferences, job) => Boolean(preferences.jobProviders?.[job])
+  || !agentProviders(preferences).includes(preferences.preferredSingleProvider || 'codex');
+
 // Settings > the job's current env/code pair; a disabled provider runs on an enabled one (Claude first) with one warning. Read on every launch.
 export async function resolveJobProviderModel(job, pair = {}, { storeFile, logger = console, preferences: given } = {}) {
   const preferences = given || await getAgentProviderPreferences({ storeFile });
   const chosen = preferences.jobProviders[job] || { provider: pair.provider || '', model: pair.model || '' };
   if (preferences.availableProviders.includes(chosen.provider)) return chosen;
-  const provider = preferences.availableProviders.includes('claude') ? 'claude' : preferences.availableProviders[0] || 'claude';
+  const usable = agentProviders(preferences);
+  const provider = usable.includes('claude') ? 'claude' : usable[0] || 'claude';
   const model = defaultModelForProvider(provider);
   logger.warn(`${job}: provider ${chosen.provider || '(none)'} is disabled; running on ${provider}/${model}`);
   return { provider, model };

@@ -254,6 +254,40 @@ test('with Claude disabled, a saved Claude pair runs the personal agent and upke
   assert.ok(launched.every(([, model]) => model && model !== pair.model), JSON.stringify(launched));
 });
 
+test('with DeepSeek first among the enabled providers, the personal agent and upkeep run on one that can take their profiles', async (t) => {
+  const notesDir = await tempDir(t);
+  execFileSync('git', ['-C', notesDir, 'init', '-q']);
+  const storeFile = join(await tempDir(t), 'preferences.json');
+  await writeFile(storeFile, JSON.stringify({ claudeEnabled: false, codexEnabled: false, deepseekEnabled: true, piEnabled: true }));
+  const preferences = await getAgentProviderPreferences({ storeFile });
+  assert.equal(preferences.preferredSingleProvider, 'deepseek');
+  let clock = Date.now();
+  const store = buildScheduledAgentStore({ stateStore: { load: async () => null, save: async () => {} }, now: () => clock });
+  const launched = [];
+  const app = Fastify();
+  t.after(() => app.close());
+  await app.register(agentProviderPreferencesPlugin, { storeFile });
+  await app.register(agentInterfacePlugin, { getPreferences: () => getAgentProviderPreferences({ storeFile }) });
+  app.post('/api/:kind/sessions', async (req) => { launched.push(req.params.kind); return { id: 'p1' }; });
+  await app.register(scheduledAgentsPlugin, {
+    store, config: { enabled: false }, rootConfig: { ...config, personalAgent: { notesDir } }, now: () => clock,
+    preferences: { storeFile },
+    sessionLauncher: async ({ provider }) => { launched.push(provider); return { id: 'u1', backendType: provider }; },
+  });
+  const response = await app.inject({ method: 'POST', url: '/api/agents/sessions', payload: { promptProfile: 'personal-agent' } });
+  assert.equal(response.statusCode, 200, response.body);
+  await store.register({ id: 'sched_personal_agent_notes_daily', workDir: notesDir, prompt: 'Upkeep', intervalSeconds: 86400, nextRunAtEpochMs: clock });
+  clock += 1;
+  await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' });
+  assert.equal(launched.length, 2);
+  assert.equal(launched[0], 'pi');
+  assert.ok(preferences.availableProviders.includes(launched[1]) && launched[1] !== 'deepseek', launched[1]);
+  for (const job of ['personalAgent', 'notesUpkeep']) {
+    const saved = await app.inject({ method: 'PUT', url: '/api/agent-provider-preferences', payload: { jobProviders: { [job]: { provider: 'deepseek' } } } });
+    assert.equal(saved.statusCode, 400, saved.body);
+  }
+});
+
 test('a model only discovery offers can be saved and launched by the spawn tool', async (t) => {
   const dir = await tempDir(t);
   const pi = join(dir, 'pi');

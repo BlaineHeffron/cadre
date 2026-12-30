@@ -137,6 +137,9 @@ function weeklyRubrics(trendDays = []) {
   return Object.entries(sums).map(([rubric, sum]) => ({ rubric, count: sum.count, passRate: sum.passed / sum.count }));
 }
 
+// DeepSeek takes no prompt or MCP profile, so it can run neither the Personal agent nor upkeep.
+const agentProviders = (catalog) => catalog.providers.filter((entry) => entry.id !== 'deepseek');
+
 // A saved provider and model pair under jobProviders; no saved provider means `unset`.
 function ProviderModelRow({ prefs, catalog, save, job, label, hint = '', unset, providers }) {
   const saved = prefs.jobProviders?.[job];
@@ -305,7 +308,7 @@ function NotesUpkeep({ prefs, catalog, save }) {
       <span class="setting-switch-text"><span>Upkeep time</span></span>
       <input type="time" class="input" style="width:auto" value=${time} onChange=${(e) => e.currentTarget.value && store(on, e.currentTarget.value)} />
     </label>
-    <${ProviderModelRow} prefs=${prefs} catalog=${catalog} save=${save} job="notesUpkeep" label="Upkeep" unset="Default" providers=${catalog.providers} />
+    <${ProviderModelRow} prefs=${prefs} catalog=${catalog} save=${save} job="notesUpkeep" label="Upkeep" unset="Default" providers=${agentProviders(catalog)} />
   `;
 }
 
@@ -322,7 +325,7 @@ function PersonalAgentCard({ prefs, catalog, save }) {
       <p class="note" style="margin-bottom:8px">
         Provider, model and system prompt for new Personal agent sessions. The rule to confirm merges, deploys and deletions is always added.
       </p>
-      <${ProviderModelRow} prefs=${prefs} catalog=${catalog} save=${save} job="personalAgent" label="Personal agent" unset="Default" providers=${catalog.providers} />
+      <${ProviderModelRow} prefs=${prefs} catalog=${catalog} save=${save} job="personalAgent" label="Personal agent" unset="Default" providers=${agentProviders(catalog)} />
       <textarea class="input" rows="12" style="width:100%; resize:vertical" aria-label="Personal agent system prompt"
         value=${value} disabled=${prefs.loading} onInput=${(e) => setDraft(e.currentTarget.value)}></textarea>
       <div style="display:flex; gap:8px; margin-top:8px">
