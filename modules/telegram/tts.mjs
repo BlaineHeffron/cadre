@@ -47,7 +47,8 @@ function startWorker(startMs = 60000) {
   // Its own process group: `uv run` is a parent of the engine, and a stuck engine must go too.
   const child = spawn('uv', ['run', '--offline', '--script', WORKER], { detached: true });
   const pending = new Map();
-  const current = { child, pending, sequence: 0 };
+  // Requests the engine has not answered, oldest first, each with how long it may take once its turn comes.
+  const current = { child, pending, unanswered: new Map(), sequence: 0 };
   let log = '';
   const startLimit = setTimeout(() => {
     log += '\ndid not start in time';
@@ -56,6 +57,7 @@ function startWorker(startMs = 60000) {
   current.ready = new Promise((resolve, reject) => {
     const fail = (reason) => {
       clearTimeout(startLimit);
+      clearTimeout(current.watchdog);
       if (worker === current) worker = null;
       const error = new Error(`speech engine stopped: ${log.trim().split('\n').at(-1) || reason}`);
       reject(error);
@@ -64,11 +66,18 @@ function startWorker(startMs = 60000) {
     child.on('error', (error) => fail(error.message));
     child.on('close', (code, signal) => fail(signal || code));
     createInterface({ input: child.stdout }).on('line', (line) => {
-      const { ready, id, error } = JSON.parse(line);
-      if (ready) { clearTimeout(startLimit); resolve(); }
-      else if (error) pending.get(id)?.reject(new Error(error));
-      else pending.get(id)?.resolve();
+      let reply;
+      try { reply = JSON.parse(line); } catch { /* `uv` or Python may print before the engine takes stdout. */ }
+      if (reply?.ready) { clearTimeout(startLimit); resolve(); }
+      if (!current.unanswered.delete(reply?.id)) return;
+      watchEngine(current);
+      if (reply.error) pending.get(reply.id)?.reject(new Error(reply.error));
+      else pending.get(reply.id)?.resolve();
     });
+    current.stall = () => {
+      log += '\nstopped answering';
+      stopSpeechEngine(current);
+    };
   });
   current.ready.catch(() => {}); // Each request reports it.
   child.stderr.on('data', (chunk) => { log = `${log}${chunk}`.slice(-2000); });
@@ -79,11 +88,21 @@ function startWorker(startMs = 60000) {
   return current;
 }
 
+// Replaces an engine that stops answering. A caller giving up says nothing about that: it may still be queued.
+function watchEngine(engine) {
+  clearTimeout(engine.watchdog);
+  const [limit] = engine.unanswered.values();
+  if (limit !== undefined) engine.watchdog = setTimeout(engine.stall, limit).unref();
+}
+
 export function stopSpeechEngine(engine = worker) {
   if (!engine) return;
   if (worker === engine) worker = null;
   try { process.kill(-engine.child.pid, 'SIGKILL'); } catch { /* already gone */ }
 }
+
+// A busy engine does not notice its stdin closing, and a restart must not leave it holding the GPU.
+process.on('exit', () => stopSpeechEngine());
 
 // Loads the model ahead of the first reply.
 export function warmSpeechEngine() {
@@ -101,18 +120,16 @@ async function within(promise, ms, message) {
 }
 
 // `timeLeft` is what remains of the caller's budget.
-async function runEngine(request, timeLeft, startMs) {
+async function runEngine(request, timeLeft, { startMs, stallMs = 15000 + 20 * request.text.length }) {
   const engine = startWorker(startMs);
   await within(engine.ready, timeLeft(), 'speech engine is still starting');
   const id = ++engine.sequence;
   const done = new Promise((resolve, reject) => { engine.pending.set(id, { resolve, reject }); });
+  engine.unanswered.set(id, stallMs);
+  if (engine.unanswered.size === 1) watchEngine(engine);
   engine.child.stdin.write(`${JSON.stringify({ id, ...request })}\n`);
   try {
     await within(done, timeLeft(), 'speech engine timed out');
-  } catch (error) {
-    // The oldest request is the one being spoken; one still queued behind it says nothing about the engine.
-    if (error.message === 'speech engine timed out' && worker === engine && engine.pending.keys().next().value === id) stopSpeechEngine();
-    throw error;
   } finally {
     engine.pending.delete(id);
   }
@@ -141,7 +158,7 @@ export async function speechSynthesisAvailable({ execImpl = exec, force = false 
 
 // Telegram voice notes must be Ogg Opus; browsers get MP3. Without `voice`, the one saved in Settings speaks.
 // `timeoutMs` covers the whole call: engine start, speech and conversion.
-export async function synthesizeSpeech(text, { execImpl = exec, mp3 = false, voice, timeoutMs = 90000, startMs } = {}) {
+export async function synthesizeSpeech(text, { execImpl = exec, mp3 = false, voice, timeoutMs = 90000, startMs, stallMs } = {}) {
   const deadline = Date.now() + timeoutMs;
   const timeLeft = () => Math.max(1, deadline - Date.now());
   const speech = String(text || '').trim();
@@ -150,7 +167,7 @@ export async function synthesizeSpeech(text, { execImpl = exec, mp3 = false, voi
   const wavPath = join(workDir, 'speech.wav');
   const outPath = join(workDir, mp3 ? 'speech.mp3' : 'speech.ogg');
   try {
-    await runEngine({ text: speech, voice: voice || (await getAgentProviderPreferences()).speechVoice, out: wavPath }, timeLeft, startMs);
+    await runEngine({ text: speech, voice: voice || (await getAgentProviderPreferences()).speechVoice, out: wavPath }, timeLeft, { startMs, stallMs });
     const codec = mp3 ? ['-c:a', 'libmp3lame', '-b:a', '64k'] : ['-c:a', 'libopus', '-b:a', '48k'];
     const convert = await execImpl('ffmpeg', ['-y', '-i', wavPath, ...codec, outPath], { timeout: timeLeft() });
     if (convert.code !== 0) throw new Error(`ffmpeg failed: ${convert.stderr || convert.code}`);

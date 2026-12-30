@@ -62,7 +62,7 @@ describe('telegram tts', () => {
   it('reports a text the engine cannot speak, and replaces an engine that stops answering', async (t) => {
     const spoken = await engine(t);
     await assert.rejects(() => synthesizeSpeech('unspeakable'), /no phonemes/);
-    await assert.rejects(() => synthesizeSpeech('unanswered', { timeoutMs: 1000 }), /speech engine timed out/);
+    await assert.rejects(() => synthesizeSpeech('unanswered', { stallMs: 500 }), /speech engine stopped: stopped answering/);
     await synthesizeSpeech('still here');
     assert.equal((await spoken()).at(-1).text, 'still here');
   });
@@ -86,6 +86,25 @@ describe('telegram tts', () => {
     await assert.rejects(() => synthesizeSpeech('hello', { execImpl: stalled, timeoutMs: 2000 }));
     assert.ok(Date.now() - started < 4000);
     assert.equal((await synthesizeSpeech('next')).subarray(0, 4).toString(), 'OggS');
+  });
+
+  it('fails only the caller whose time runs out while queued, and keeps the engine', async (t) => {
+    const spoken = await engine(t);
+    await synthesizeSpeech('warm');
+    const busy = synthesizeSpeech('slow one');
+    const impatient = assert.rejects(() => synthesizeSpeech('second', { timeoutMs: 300 }), /speech engine timed out/);
+    const behind = synthesizeSpeech('third', { timeoutMs: 5000 });
+    await Promise.all([busy, impatient, behind]);
+    await synthesizeSpeech('later');
+    assert.deepEqual((await spoken()).map(({ text }) => text).sort(), ['later', 'second', 'slow one', 'third', 'warm']);
+  });
+
+  it('survives lines from the engine that are not replies', async (t) => {
+    const spoken = await engine(t);
+    const uv = join(process.env.PATH.split(':')[0], 'uv');
+    await writeFile(uv, (await readFile(uv, 'utf8')).replace('reply({ ready: true });', "console.log('startup\\nnull\\n5\\n{}'); reply({ ready: true });"));
+    await synthesizeSpeech('hello');
+    assert.equal((await spoken()).at(-1).text, 'hello');
   });
 
   it('reports why the engine stopped', async (t) => {
