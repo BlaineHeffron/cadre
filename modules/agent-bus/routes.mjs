@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { createManagedWorktree, cleanupManagedWorktree, sweepManagedWorktrees } from './managed-worktrees.mjs';
+import { createManagedWorktree, cleanupManagedWorktree, isFailedLaunch, sweepManagedWorktrees } from './managed-worktrees.mjs';
 import { listCodexModels } from '../sessions/codex-models.mjs';
 import { listProviderModels } from '../sessions/model-catalog.mjs';
 import { listAgyModels } from '../sessions/agy-models.mjs';
@@ -81,7 +81,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     try {
       const sessions = [];
       for (const adapter of Object.values(adapters)) for (const summary of await adapter.listSessions(app)) {
-        if (summary.lifecycle === 'ended') continue;
+        if (summary.lifecycle === 'ended' || isFailedLaunch(summary)) continue;
         if (summary.lifecycle === 'interrupted') {
           if (!summary.workDir) throw new Error('interrupted session working directory unknown');
           sessions.push(summary); continue;

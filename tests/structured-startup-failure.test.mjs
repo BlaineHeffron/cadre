@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { AgentBusCredentialStore } from '../modules/agent-bus/mcp-auth.mjs';
 import { claudeStreamJsonSessionsPlugin } from '../modules/sessions/claude-stream-json-sessions.mjs';
+import { reportStartupFailures } from '../modules/sessions/session-service.mjs';
 
 // A test server never routes its agents through the production proxy.
 process.env.CADRE_DISABLE_SIDE_EFFECTS = '1';
@@ -94,4 +95,14 @@ sleep 0.3
   assert.match(resumed.launchError, /resume exploded/);
   assert.doesNotMatch(resumed.launchError, /first attempt noise/);
   assert.equal(reports.length, 1);
+});
+
+test('a task-owned session is left to its task to report', () => {
+  let listener;
+  const reports = [];
+  reportStartupFailures({ subscribe: (fn) => { listener = fn; } }, 'claude', { sessionFailed: async (report) => { reports.push(report.sessionId); } });
+  const failed = { launchError: 'boom', attempts: [{ attemptId: 'a' }] };
+  listener({ ...failed, id: 'task', taskId: 't1' });
+  listener({ ...failed, id: 'plain', attempts: [{ attemptId: 'b' }] });
+  assert.deepEqual(reports, ['plain']);
 });

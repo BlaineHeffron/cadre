@@ -1308,8 +1308,7 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
       });
       invalidateSessionCaches();
       await persistSessions();
-      // A room this launch belongs to is rolled back with it.
-      await _reportStartupDeath?.(id, sessions.get(id), true);
+      await _reportStartupDeath?.(id, sessions.get(id));
     }
     if (sandboxMode === 'nono') await removeSandboxState(id);
     await cleanupMcpCapabilityLaunch({
@@ -2230,7 +2229,12 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
   sessions = reconcileSessionMaps(sessions, baseline, nextSessions);
   const liveDiscovered = discovered.filter((entry) => sessions.has(entry.id));
   if (sessionsChanged) await persistSessions();
-  for (const id of died) await _reportStartupDeath?.(id, sessions.get(id));
+  // A delete or resume during the sweep wins: only a failure that was saved is listed or reported.
+  for (const id of died) {
+    const entry = liveDiscovered.find((item) => item.id === id);
+    if (entry) entry.launchError = sessions.get(id)?.launchError || '';
+    if (sessions.get(id)?.launchError) await _reportStartupDeath?.(id, sessions.get(id));
+  }
   discoveryCache.set(cacheKey, {
     fetchedAt: now,
     list: liveDiscovered.map((entry) => ({ ...entry })),
@@ -3821,8 +3825,7 @@ async function sessionsPlugin(app, {
   _registerSession = () => {
     broadcastSessionList(wsManager);
   };
-  _reportStartupDeath = (id, meta, rollback = false) => app.agentBusLifecycle?.sessionFailed?.({
-    rollback,
+  _reportStartupDeath = (id, meta) => meta?.launchError && app.agentBusLifecycle?.sessionFailed?.({
     kind: config.id, sessionId: id, error: meta.launchError, attempt: `${meta.launchStartedAt}:${meta.resumedAt || ''}`, spawner: meta.metadata?.spawner || meta.metadata?.spawnedBy,
   })?.catch((error) => app.log.warn({ id, err: error.message }, 'Startup failure report failed'));
 

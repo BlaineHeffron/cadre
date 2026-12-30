@@ -219,7 +219,7 @@ export async function deepseekSessionsPlugin(app, {
     },
   });
   await service.init();
-  reportStartupFailures(service, 'deepseek', app.agentBusLifecycle);
+  reportStartupFailures(service, 'deepseek', app.agentBusLifecycle, app.log);
   const unregister = registerProtocolSessionProvider('deepseek', { service, project: projectDeepSeekSession });
 
   async function cleanupAttempt(sessionId, attemptGeneration = 1, reason = 'attempt_ended') {

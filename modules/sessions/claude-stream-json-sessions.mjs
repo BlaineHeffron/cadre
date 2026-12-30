@@ -139,7 +139,7 @@ export async function claudeStreamJsonSessionsPlugin(app, {
     }) : new CodexAppServerTransport({ binary, env: spec.env, supervisor: processSupervisor })),
   });
   await service.init();
-  reportStartupFailures(service, kind, app.agentBusLifecycle);
+  reportStartupFailures(service, kind, app.agentBusLifecycle, app.log);
   // Interactive Codex stays off the task registry; task launches keep their own bounded provider.
   const unregister = claude ? registerProtocolSessionProvider('claude', { service, project }) : () => {};
 

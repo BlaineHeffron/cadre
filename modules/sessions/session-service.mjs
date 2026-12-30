@@ -118,17 +118,17 @@ function startupError(session) {
 }
 
 // Tells the rooms and spawner of a structured session that died at startup, once per attempt.
-export function reportStartupFailures(service, kind, bus) {
+export function reportStartupFailures(service, kind, bus, logger) {
   const told = new Set();
   return service.subscribe((session) => {
     const attempt = session.attempts.at(-1);
-    if (!session.launchError || told.has(attempt.attemptId)) return;
+    // A task's own service publishes its lifecycle results.
+    if (session.taskId || !session.launchError || told.has(attempt.attemptId)) return;
     told.add(attempt.attemptId);
     void bus?.sessionFailed?.({
       kind, sessionId: session.id, error: session.launchError, attempt: attempt.attemptId,
       spawner: session.metadata?.spawner || session.metadata?.spawnedBy,
-      rollback: Boolean(attempt.startError) && attempt.generation === 1,
-    })?.catch(() => {});
+    })?.catch((error) => logger?.warn?.({ id: session.id, err: error.message }, 'Startup failure report failed'));
   });
 }
 
