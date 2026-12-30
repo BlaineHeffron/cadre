@@ -586,6 +586,8 @@ export function buildMonitorMcpServer({ requestImpl }) {
         const id = String(session_id).trim();
         const kind = await resolveSessionBackend(id);
         if (!kind) return { session_id: id, status: 'not_found' };
+        // DeepSeek sessions have no route to switch it on.
+        if (kind === 'deepseek') return { session_id: id, status: 'unsupported' };
         // A read goes through the same ownership check as a switch.
         const result = await request(`/api/${kind}/sessions/${encodeURIComponent(id)}`, { method: 'PUT', body: { returnResults: enabled ?? null } });
         return { session_id: id, returnResults: result.returnResults === true };

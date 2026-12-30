@@ -1015,7 +1015,50 @@ describe('multi-machine slice 7', () => {
     await set(true);
     await turn('codex', id, 'on again');
     await returned('first on', 'on again');
+
+    // The hub keeps the peer's own refusal.
+    await set(false);
+    await restartWorker({ protocol: MACHINE_PROTOCOL + 1 });
+    const put = (returnResults) => hub.app.inject({ method: 'PUT', url: `/api/codex/sessions/${id}`, headers: hub.authHeaders, payload: { returnResults } });
+    const refused = await put(true);
+    assert.equal(refused.json().code, 'machine_protocol_mismatch', refused.body);
+    await restartWorker();
+    // Only the worker's hello unblocks it, and it names one row: drop the earlier slices' pairings with this worker.
+    hubStore.update((state) => { for (const name of Object.keys(state.machines)) if (name !== 'w11') delete state.machines[name]; });
+    await call(`${new URL(hubMcpUrl).origin}/machine/hello`, { method: 'POST', token: workerStore.read().hub.credential });
+    await until(async () => (await put(true)).statusCode === 200, 'the hub reconnects');
     assert.equal((await hub.app.inject({ method: 'DELETE', url: `/api/codex/sessions/${id}`, headers: hub.authHeaders })).statusCode, 200);
+  });
+
+  it('reports a remote session dropped before or during a forwarding switch as not found', async (t) => {
+    const url = (id) => `/api/codex/sessions/${id}`;
+    const put = (id, returnResults) => hub.app.inject({ method: 'PUT', url: url(id), headers: hub.authHeaders, payload: { returnResults } });
+    const notFound = (res) => assert.deepEqual([res.statusCode, res.json().code], [404, 'session_not_found'], res.body);
+    const child = async () => {
+      const { session_id: id } = await spawn({ provider: 'codex', returnResults: false });
+      await running('codex', id);
+      return id;
+    };
+
+    // Deleted while the hub reads the worker's hook log.
+    const deleted = await child();
+    const realFetch = globalThis.fetch;
+    const mock = t.mock.method(globalThis, 'fetch', async (input, init) => {
+      if (String(input).includes(`hook-events?kind=codex&sessionId=${deleted}`)) {
+        await hub.app.inject({ method: 'DELETE', url: url(deleted), headers: hub.authHeaders });
+      }
+      return realFetch(input, init);
+    });
+    notFound(await put(deleted, true));
+    mock.mock.restore();
+
+    // Its machine forgotten: the request retires it, for a read as for a switch.
+    const row = hubStore.read().machines.w11;
+    for (const value of [null, false]) {
+      const id = await child();
+      hubStore.update((state) => { delete state.machines.w11; });
+      try { notFound(await put(id, value)); } finally { hubStore.update((state) => { state.machines.w11 = row; }); }
+    }
   });
 
   it('a structured Claude session runs on the worker with the hub token, takes a DM, returns a result and ends', async () => {

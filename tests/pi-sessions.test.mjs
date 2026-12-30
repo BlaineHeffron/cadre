@@ -81,6 +81,16 @@ describe('Pi sessions', () => {
     assert.doesNotMatch(result.tmuxArgs, /DUENO_PI_MCP_CONFIG/);
   });
 
+  it('checks ownership and the value before saying a Pi session with no MCP servers cannot return results', async () => {
+    const result = await runPiScenario({ action: 'create', puts: [
+      { agent: 'other', returnResults: true }, { agent: 'parent', returnResults: 'yes' }, { agent: 'parent', returnResults: true },
+    ] });
+
+    assert.deepEqual(result.putResponses, [
+      [403, 'return_results_not_owner'], [400, 'return_results_invalid'], [409, 'return_results_unsupported'],
+    ], JSON.stringify(result.response));
+  });
+
   it('launches GLM 5.3 Flash through OpenRouter', async () => {
     const result = await runPiScenario({ action: 'openrouter' });
 
@@ -148,7 +158,7 @@ describe('Pi sessions', () => {
   });
 });
 
-async function runPiScenario({ action, piMode = 'ready', promptProfile = '', cgroupIsolation = false } = {}) {
+async function runPiScenario({ action, piMode = 'ready', promptProfile = '', cgroupIsolation = false, puts = [] } = {}) {
   const tempDir = await mkdtemp(join(tmpdir(), 'dueno-pi-sessions-'));
   tempDirs.push(tempDir);
   const binDir = join(tempDir, 'bin');
@@ -202,6 +212,11 @@ async function runPiScenario({ action, piMode = 'ready', promptProfile = '', cgr
     process.chdir(${JSON.stringify(tempDir)});
     const pluginRef = await import(${JSON.stringify(pluginModuleUrl)});
     const app = Fastify();
+    const as = (agent) => (agent ? { 'x-agent': agent } : {});
+    app.addHook('onRequest', async (req) => {
+      const sessionId = req.headers['x-agent'];
+      if (sessionId) req.duenoAuth = { authenticated: true, principal: { type: 'agent', kind: 'claude', sessionId } };
+    });
     await app.register(pluginRef.piSessionsPlugin, {
       wsManager: { broadcast() {}, onChannel() {}, channels: new Map() },
     });
@@ -210,7 +225,13 @@ async function runPiScenario({ action, piMode = 'ready', promptProfile = '', cgr
       method: 'POST',
       url: ${JSON.stringify(url)},
       payload: ${JSON.stringify(payload)},
+      headers: as(${JSON.stringify(puts.length ? 'parent' : '')}),
     });
+    const putResponses = [];
+    for (const { agent, returnResults } of ${JSON.stringify(puts)}) {
+      const put = await app.inject({ method: 'PUT', url: '/api/pi/sessions/' + response.json().id, headers: as(agent), payload: { returnResults } });
+      putResponses.push([put.statusCode, put.json().code]);
+    }
     const listResponse = await app.inject({
       method: 'GET',
       url: '/api/pi/sessions?includeReadOnly=true',
@@ -224,6 +245,7 @@ async function runPiScenario({ action, piMode = 'ready', promptProfile = '', cgr
       response: { statusCode: response.statusCode, body: response.json() },
       listResponse: { statusCode: listResponse.statusCode, body: listResponse.json() },
       persisted: state[0] || null,
+      putResponses,
       tmuxArgs,
     }));
   `;

@@ -649,28 +649,26 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     if (deleting) await forgetSession(kind, req.params.id);
     // Forwarding is the hub's: it holds spawnedBy and returns the results.
     if (req.method === 'PUT' && suffix === '' && req.body?.returnResults !== undefined) {
-      const enabled = req.body.returnResults;
-      let returnResults;
+      const key = `${kind}:${req.params.id}`;
+      // A retired machine or a concurrent delete drops the session, before this request or while it waits on the worker.
+      const current = () => store.read().sessions?.[key];
+      const gone = () => reply.code(404).send({ error: `Session not found: ${req.params.id}`, code: 'session_not_found' });
       try {
-        const patch = await returnResultsPatch(req.duenoAuth?.principal, entry.metadata, enabled, hookFile(entry));
-        if (!patch) return reply.send({ ok: true, id: req.params.id, returnResults: Boolean(entry.metadata?.spawnedBy) });
+        const patch = await returnResultsPatch(req.duenoAuth?.principal, entry.metadata, req.body.returnResults, hookFile(entry));
         // Turns the worker logged while forwarding was off are mirrored first, so they count as earlier ones.
-        if (patch.spawnedBy) {
-          if ((await reach(entry.machine, row)).code || !await mirrorHooks(entry.machine, row, [entry])) {
-            return unreachable(reply, { code: 'machine_unreachable' });
-          }
+        if (patch?.spawnedBy) {
+          const peer = await reach(entry.machine, row);
+          const mirrored = !peer.code && await mirrorHooks(entry.machine, row, [entry]);
+          if (!current()) return gone();
+          if (!mirrored) return unreachable(reply, peer.code ? peer : { code: 'machine_unreachable' });
           patch.resultsSince = (await readHookEventsSince(hookFile(entry))).events.length;
         }
-        store.update((state) => {
-          const saved = state.sessions?.[`${kind}:${req.params.id}`];
-          if (!saved) return;
-          saved.metadata = { ...saved.metadata, ...patch };
-          returnResults = Boolean(saved.metadata.spawnedBy);
-        });
+        if (patch) store.update((state) => { if (state.sessions?.[key]) state.sessions[key].metadata = { ...state.sessions[key].metadata, ...patch }; });
       } catch (error) {
         return reply.code(error.statusCode || 500).send({ error: error.message, code: error.code || null });
       }
-      return reply.send({ ok: true, id: req.params.id, returnResults });
+      if (!current()) return gone();
+      return reply.send({ ok: true, id: req.params.id, returnResults: Boolean(current().metadata?.spawnedBy) });
     }
     const peer = await reach(entry.machine, row);
     const detail = req.method === 'GET' && suffix === '';
