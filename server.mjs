@@ -58,7 +58,7 @@ import {
   scheduledCoordinatorLaunchAuthContext,
 } from './modules/agent-bus/coordinator-policy.mjs';
 import { buildTelegramSender } from './modules/telegram/sender.mjs';
-import { speechSynthesisAvailable } from './modules/telegram/tts.mjs';
+import { speechSynthesisAvailable, warmSpeechEngine } from './modules/telegram/tts.mjs';
 import { buildTelegramBridgeLoop } from './modules/telegram/bridge-loop.mjs';
 import { buildSentStore, TelegramRelayLoop } from './modules/telegram/relay.mjs';
 import { buildBindingStore } from './modules/telegram/binding.mjs';
@@ -687,6 +687,7 @@ function startTelegramBridge() {
     telegramBridge = null;
     return false;
   }
+  warmSpeechEngine();
   app.log.info('Telegram bridge started in-process');
   return true;
 }

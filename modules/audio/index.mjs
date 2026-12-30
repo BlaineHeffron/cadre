@@ -6,10 +6,11 @@ import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { config } from '../../config.mjs';
+import { SPEECH_VOICES } from '../../public/lib/speech-voices.mjs';
 import { buildAudioRecordingStore, safeAudioRecording } from './recordings.mjs';
 import { expandHomePath, pruneStaleAudio, scanAudioInbox } from './ingest.mjs';
 import { defaultSessionLauncher } from '../fleet/index.mjs';
-import { speechChunks, synthesizeSpeech } from '../telegram/tts.mjs';
+import { speechChunks, synthesizeSpeech, warmSpeechEngine } from '../telegram/tts.mjs';
 
 function normalizeText(value) {
   return String(value || '').trim();
@@ -380,12 +381,19 @@ export async function audioPlugin(app, opts = {}) {
   });
 
   // Voice mode asks for a reply part by part, so the first sentence plays while the rest is synthesized.
+  // Voice mode sends `warm` as it starts; Settings sends `voice` to preview one.
   app.post('/api/audio/speech', async (req, reply) => {
+    if (req.body?.warm) {
+      warmSpeechEngine();
+      return { warming: true };
+    }
     const chunks = speechChunks(req.body?.text, 200, 40);
     const chunk = chunks[Number(req.body?.part) || 0];
     if (!chunk) return reply.code(400).send({ error: 'No speakable text', code: 'invalid_speech' });
     try {
-      const audio = await synthesizeSpeech(chunk, { mp3: true });
+      const voice = SPEECH_VOICES.find(({ id }) => id === req.body.voice)?.id;
+      // Short of a client giving up: a part that takes this long is reported instead.
+      const audio = await synthesizeSpeech(chunk, { mp3: true, voice, timeoutMs: 15000 });
       return { audio: `data:audio/mpeg;base64,${audio.toString('base64')}`, parts: chunks.length };
     } catch (error) {
       log.warn({ reason: error.message }, 'Speech synthesis failed');

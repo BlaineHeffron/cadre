@@ -1700,6 +1700,14 @@ input[type="checkbox"]:not(.switch) {
   gap: 2px;
 }
 
+.voice-choice {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+}
+
 .setting-switch-hint {
   color: var(--text-secondary);
   font-size: var(--fs-base);

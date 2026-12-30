@@ -1,5 +1,5 @@
-// Voice mode on the real session page: recorded speech into the microphone, the real VAD, the real audio routes and
-// reply playback. Only the whisper and gtts-cli binaries and the session behind the API are stand-ins.
+// Voice mode and the voice picker on the real pages: recorded speech into the microphone, the real VAD, the real audio
+// and preference routes and playback. Only whisper, the speech engine and the session behind the API are stand-ins.
 import assert from 'node:assert/strict';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,9 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { chromium } from 'playwright-core';
 import { audioPlugin } from '../modules/audio/index.mjs';
+import { agentProviderPreferencesPlugin } from '../modules/agent/provider-preferences.mjs';
+import { stopSpeechEngine } from '../modules/telegram/tts.mjs';
+import { fakeSpeechEngine } from './helpers/fake-speech-engine.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // John F. Kennedy's 1961 inaugural address (public domain), 11 seconds.
@@ -28,6 +31,7 @@ for (const view of [
     t.after(async () => {
       await browser?.close();
       await app.close();
+      stopSpeechEngine();
       for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
       Object.assign(process.env, previous);
       await rm(dir, { recursive: true, force: true });
@@ -35,13 +39,13 @@ for (const view of [
 
     const executable = async (name, source) => { await writeFile(join(dir, name), source); await chmod(join(dir, name), 0o755); };
     await writeFile(join(dir, 'clips'), '');
-    await writeFile(join(dir, 'spoken'), '');
     await executable('whisper', `#!/bin/sh\nout=; for arg; do [ "$out" = next ] && out=$arg; [ "$arg" = --output_dir ] && out=next; done\n`
       + `od -An -tu4 -j24 -N4 "$1" | tr -d ' \\n' >> '${dir}/clips'; printf ' %s\\n' "$(wc -c < "$1")" >> '${dir}/clips'\n`
       + `echo "[0.00 - 2.00] spoken message $(wc -l < '${dir}/clips' | tr -d ' ')" > "$out/clip.txt"\n`);
-    await executable('gtts-cli', `#!/bin/sh\ncat "$2" >> '${dir}/spoken'; echo >> '${dir}/spoken'; cp '${SPEECH}' "$4"\n`);
-    Object.assign(process.env, { PATH: `${dir}:${previous.PATH}`, FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: join(dir, 'whisper') });
-    const spoken = async () => (await readFile(join(dir, 'spoken'), 'utf8')).split('\n').filter(Boolean);
+    const requests = await fakeSpeechEngine(dir, SPEECH);
+    Object.assign(process.env, { PATH: `${dir}:${previous.PATH}`, FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: join(dir, 'whisper'), AGENT_PROVIDER_PREFERENCES_FILE: join(dir, 'preferences.json') });
+    let previews = 0;
+    const spoken = async () => (await requests()).slice(previews).map(({ text }) => text);
 
     const sockets = new Set();
     const inputs = [];
@@ -56,11 +60,13 @@ for (const view of [
     await app.register(fastifyWebsocket);
     app.get('/ws', { websocket: true }, (socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
     await app.register(audioPlugin, { config: {}, store: {}, sessionLauncher: {} });
+    await app.register(agentProviderPreferencesPlugin);
     await app.register(fastifyStatic, { root: `${root}public`, prefix: '/', index: false, wildcard: false });
     await app.register(fastifyStatic, { root: `${root}node_modules`, prefix: '/vendor/npm/', decorateReply: false });
     const index = await readFile(`${root}public/index.html`, 'utf8');
     app.get('/speech.mp3', async (_req, reply) => reply.type('audio/mpeg').send(await readFile(SPEECH)));
     app.get('/api/auth/status', () => ({ authenticated: true }));
+    app.get('/api/machines', () => ({ machines: [] }));
     const session = () => ({ id: 'a1', sessionName: 'claude-a1', workDir: '/srv/app', state });
     app.get('/api/claude/sessions', () => ({ sessions: [session()] }));
     app.get('/api/claude/sessions/a1', () => ({ ...session(), content: 'pane' }));
@@ -126,6 +132,30 @@ for (const view of [
       setState({ status: 'ready' });
     };
 
+    // Settings offers the voices; each can be heard before it is picked, and the pick is saved.
+    await page.goto(`${origin}/settings`);
+    const voices = page.getByRole('radiogroup', { name: 'Voice' });
+    await voices.getByRole('radio', { name: /^Heart/, checked: true }).waitFor();
+    assert.equal(await voices.getByRole('radio').count(), 8);
+    for (const voice of await voices.getByRole('button').all()) {
+      await voice.scrollIntoViewIfNeeded();
+      const box = await voice.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= view.viewport.width);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await voices.getByRole('button', { name: 'Preview George' }).click();
+    await until(() => page.evaluate(() => window.audible()), 'the preview was never audible');
+    assert.equal((await requests()).at(-1).voice, 'bm_george');
+    assert.equal(await voices.getByRole('radio', { name: /^George/ }).isChecked(), false, 'a preview does not pick');
+    await voices.getByRole('radio', { name: /^Emma/ }).check();
+    await page.getByText('Agent provider settings updated').waitFor();
+    await page.reload();
+    await voices.getByRole('radio', { name: /^Emma/, checked: true }).waitFor();
+    if (process.env.VOICE_SHOTS) {
+      await voices.locator('xpath=ancestor::div[contains(@class,"card")][1]').screenshot({ path: join(process.env.VOICE_SHOTS, `settings-${view.name}.png`) });
+    }
+
+    previews = (await requests()).length;
     await page.goto(`${origin}/claude/a1`);
     await page.getByLabel('Session prompt').fill('an unsent draft');
     const start = page.getByRole('button', { name: 'Voice mode', exact: true });
@@ -193,9 +223,15 @@ for (const view of [
     state = { ...state, status: 'ready' };
     messages.push({ role: 'assistant', text: 'Banana.', timestamp: Date.now() });
     await until(() => page.evaluate(() => window.audible()), 'the short turn was missed');
-    assert.equal((await spoken()).at(-1), 'Banana.');
+    assert.deepEqual((await requests()).at(-1), { text: 'Banana.', voice: 'bf_emma' });
     await page.getByRole('button', { name: 'Stop speaking' }).click();
     await until(async () => !(await page.evaluate(() => window.audible())), 'Stop did not stop the reply');
+
+    // A reply that cannot be spoken is shown and heard to fail, and the next one is spoken.
+    finishTurn('This one is unspeakable.');
+    await page.getByText('Voice mode: Speech synthesis failed').waitFor();
+    await until(() => page.evaluate(() => window.audible()), 'the failure was silent');
+    await until(async () => !(await page.evaluate(() => window.audible())), 'the failure tone did not end');
 
     // Speech cannot approve a prompt; it is queued as a message.
     setState({ status: 'blocked', capabilities: { canQueueMessage: true, canAnswerInteraction: true }, interaction: { kind: 'permission', fingerprint: 'f1', options: [{ key: '1', label: 'Yes' }] } });
@@ -232,20 +268,23 @@ test('the speech route splits a reply at sentence ends and reports what it canno
   const dir = await mkdtemp(join(tmpdir(), 'cadre-speech-route-'));
   const path = process.env.PATH;
   const app = Fastify();
-  t.after(async () => { process.env.PATH = path; await app.close(); await rm(dir, { recursive: true, force: true }); });
-  await writeFile(join(dir, 'gtts-cli'), '#!/bin/sh\ngrep -q unspeakable "$2" && exit 1\ncp "$2" "$4"\n');
-  await chmod(join(dir, 'gtts-cli'), 0o755);
-  process.env.PATH = `${dir}:${path}`;
+  t.after(async () => { stopSpeechEngine(); delete process.env.AGENT_PROVIDER_PREFERENCES_FILE; process.env.PATH = path; await app.close(); await rm(dir, { recursive: true, force: true }); });
+  const requests = await fakeSpeechEngine(dir, SPEECH);
+  Object.assign(process.env, { PATH: `${dir}:${path}`, AGENT_PROVIDER_PREFERENCES_FILE: join(dir, 'preferences.json') });
   await app.register(audioPlugin, { config: {}, store: {}, sessionLauncher: {} });
   const speech = async (payload) => {
     const response = await app.inject({ method: 'POST', url: '/api/audio/speech', payload });
     const { audio, ...body } = response.json();
-    return { status: response.statusCode, ...body, ...(audio ? { heard: Buffer.from(audio.split(',')[1], 'base64').toString() } : {}) };
+    return { status: response.statusCode, ...body, ...(audio ? { heard: (await requests()).at(-1).text } : {}) };
   };
   const text = 'Done. The **retry logic** now lives in the client. Two things are left to look at before the release.';
   assert.deepEqual(await speech({ text }), { status: 200, parts: 2, heard: 'Done. The retry logic now lives in the client.' });
   assert.deepEqual(await speech({ text, part: 1 }), { status: 200, parts: 2, heard: 'Two things are left to look at before the release.' });
   assert.equal((await speech({ text, part: 2 })).code, 'invalid_speech');
   assert.equal((await speech({ text: ' ** ' })).status, 400);
+  assert.deepEqual(await speech({ warm: true }), { status: 200, warming: true });
+  await speech({ text, voice: 'am_puck' });
+  await speech({ text, voice: '../nobody' });
+  assert.deepEqual((await requests()).slice(-2).map(({ voice }) => voice), ['am_puck', 'af_heart']);
   assert.deepEqual(await speech({ text: 'unspeakable' }), { status: 502, error: 'Speech synthesis failed', code: 'speech_failed' });
 });

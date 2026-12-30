@@ -1,7 +1,7 @@
 import { h } from 'preact';
 import { html } from 'htm/preact';
 import { signal } from '@preact/signals';
-import { useMemo, useEffect, useState } from 'preact/hooks';
+import { useMemo, useEffect, useRef, useState } from 'preact/hooks';
 import { loginWithToken, logoutBrowserSession, isAuthenticated, addToast } from '../app/state.mjs';
 import { api } from '../app/api.mjs';
 import { connectWs, disconnectWs } from '../app/ws-client.mjs';
@@ -22,6 +22,7 @@ import {
 } from '../app/notification-prefs.mjs';
 import { encodeQr, qrSvgPath } from '../lib/qrcodegen.mjs';
 import { MachinesCard } from '../components/machines.mjs';
+import { SPEECH_VOICES } from '../lib/speech-voices.mjs';
 import { MAX_SHORT_LIST, NAV_ITEMS, navShortList, saveNavShortList } from '../components/nav.mjs';
 
 function makeSaveToken(inputToken) {
@@ -91,6 +92,62 @@ function ThemeSelect() {
         <option value="dark">Dark</option>
       </select>
     </label>
+  `;
+}
+
+// The voice for voice mode and Telegram voice notes, saved on the server.
+function SpeechVoiceCard({ prefs, save }) {
+  const [loading, setLoading] = useState('');
+  const player = useRef(null);
+  const stop = () => { player.current?.close(); player.current = null; };
+  useEffect(() => stop, []);
+
+  async function preview({ id, label }) {
+    stop();
+    // Made during the tap: phones refuse audio that starts later.
+    const context = new AudioContext();
+    player.current = context;
+    setLoading(id);
+    try {
+      const { audio } = await api.post('/audio/speech', { voice: id, text: `Hi, this is ${label}. I will read your replies aloud, like this.` });
+      const source = context.createBufferSource();
+      source.buffer = await context.decodeAudioData(await (await fetch(audio)).arrayBuffer());
+      if (player.current !== context) return; // Another preview was asked for meanwhile.
+      source.connect(context.destination);
+      source.onended = () => { if (player.current === context) stop(); };
+      source.start();
+    } catch (error) {
+      if (player.current === context) addToast(`Voice preview: ${error.message}`, 'error');
+    } finally {
+      setLoading((current) => (current === id ? '' : current));
+    }
+  }
+
+  return html`
+    <div class="card">
+      <div class="card-header">
+        <span class="card-title">Spoken Replies</span>
+      </div>
+      <p class="note" style="margin-bottom:8px">
+        The voice for voice mode and Telegram voice notes. Speech is made on the Cadre machine.
+      </p>
+      <div role="radiogroup" aria-label="Voice" style="display:grid">
+        ${SPEECH_VOICES.map((voice) => html`
+          <div class="setting-switch" key=${voice.id}>
+            <label class="voice-choice">
+              <input type="radio" name="speech-voice" checked=${prefs.speechVoice === voice.id} disabled=${prefs.loading}
+                onChange=${() => save({ speechVoice: voice.id })} />
+              <span class="setting-switch-text">
+                <span>${voice.label}</span>
+                <span class="setting-switch-hint">${voice.note}</span>
+              </span>
+            </label>
+            <button type="button" class="btn" aria-label=${`Preview ${voice.label}`} disabled=${loading === voice.id}
+              onclick=${() => preview(voice)}>${loading === voice.id ? 'Loading…' : 'Preview'}</button>
+          </div>
+        `)}
+      </div>
+    </div>
   `;
 }
 
@@ -541,6 +598,7 @@ export function SettingsPage({ section }) {
       </div>
 
       ${isAuthenticated.value ? html`<${MachinesCard} />` : null}
+      ${isAuthenticated.value ? html`<${SpeechVoiceCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
       ${isAuthenticated.value ? html`<${PersonalAgentCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
       ${isAuthenticated.value ? html`<${DefaultModelsCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
       ${isAuthenticated.value ? html`<${SessionGradingCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
