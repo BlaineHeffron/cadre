@@ -122,12 +122,24 @@ function openVoice({ onText, onStatus, onError }) {
   };
 }
 
-const BUSY = ['working', 'thinking', 'awaiting_response'];
+export const BUSY = ['working', 'thinking', 'awaiting_response'];
 const replyKey = (reply) => (reply ? `${reply.timestamp} ${reply.text}` : '');
+
+// How VoiceMode reads a session: its newest reply and its status right now.
+export const sessionVoice = (apiBase, id) => ({
+  loadReply: async () => {
+    const { messages } = await api.get(`${apiBase}/sessions/${id}/transcript?limit=20`).catch((error) => {
+      if (error.code === 'transcript_not_found') return {}; // No log yet, so no reply.
+      throw error;
+    });
+    return messages?.findLast((message) => message.role === 'assistant');
+  },
+  loadStatus: async () => (await api.get(`${apiBase}/sessions/${id}?fresh=1`)).state.status,
+});
 
 // Hands-free conversation with a session while mounted. loadReply() resolves to its newest assistant message, if any, and
 // loadStatus() to its status right now. The reply there at the start is not read out.
-export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd }) {
+export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd, onActivity }) {
   const [activity, setActivity] = useState({ starting: true });
   const [heard, setHeard] = useState('');
   const voice = useRef(null);
@@ -172,6 +184,8 @@ export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd }) {
       awake?.then((lock) => lock?.release());
     };
   }, []);
+
+  useEffect(() => { onActivity?.(activity); }, [activity]);
 
   useEffect(() => {
     if (status === 'blocked') voice.current.speak('The session needs your answer on screen.');

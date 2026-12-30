@@ -184,6 +184,8 @@ async function loadAgentSessions(loading, loadError) {
   }
 }
 
+export const launchPersonalAgent = () => api.post('/agents/sessions', { promptProfile: 'personal-agent', mcpProfile: 'dueno', displayName: 'Personal agent' });
+
 async function loadThreads() {
   try {
     const data = await api.get('/agent-bus/threads');
@@ -462,7 +464,7 @@ export function AgentsPage({ focus = '' } = {}) {
     if (creatingSession.value) return;
     creatingSession.value = true;
     try {
-      const data = await api.post('/agents/sessions', { promptProfile: 'personal-agent', mcpProfile: 'dueno', displayName: 'Personal agent' });
+      const data = await launchPersonalAgent();
       route(`/${data.backendType}/${data.id}`);
     } catch (e) {
       addToast(`Personal agent did not start: ${e.message}`, 'error');
