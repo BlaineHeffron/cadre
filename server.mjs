@@ -164,6 +164,9 @@ await app.register(filesPlugin);
 // Skills registry
 await app.register(skillsPlugin);
 
+// The session plugins keep this object to report failures to the agent bus, registered below.
+app.decorate('agentBusLifecycle', {});
+
 // Claude Code sessions
 await app.register(claudeSessionsPlugin, { wsManager, sessionDeliveryAuditStore });
 
@@ -195,7 +198,6 @@ await app.register(agentInterfacePlugin);
 await app.register(researchWorkbenchPlugin, { wsManager });
 
 // Agent collaboration bus
-app.decorate('agentBusLifecycle', {});
 await app.register(agentBusPlugin, { wsManager, sessionDeliveryAuditStore });
 
 await app.register(opsObservabilityPlugin);
@@ -408,6 +410,7 @@ async function listTelegramSessions() {
         name: session.displayName || session.name || '',
         created: Number(session.created || 0),
         cliSessionId: session.cliSessionId || '',
+        ...(session.launchError ? { launchError: session.launchError } : {}),
         busThreadId: busThread?.id || '',
         busThreadTitle: busThread?.title || '',
         ...(session.machine ? { machine: session.machine } : {}),

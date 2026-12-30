@@ -23,7 +23,7 @@ import {
 // Every page, grouped as in the More menu. navShortList names the ones shown in the bar instead.
 const NAV_GROUPS = [
   { label: 'Main', items: [
-    { label: 'Alerts', path: '/' },
+    { label: 'Home', path: '/' },
     { label: 'Queue', path: '/queue', mobileDefault: true },
     { label: 'Rooms', path: '/collab' },
     { label: 'Agents', path: '/agents', mobileDefault: true },
@@ -154,7 +154,7 @@ export function Nav() {
   return html`
     <nav class="nav" aria-label="Main navigation">
       <div class="nav-brand">
-        <span style="margin-right:8px">Cadre</span>
+        <a href="/" style="margin-right:8px; color:inherit; text-decoration:none" onclick=${(event) => onNavClick(event, '/')}>Cadre</a>
         <span class="badge nav-connection-badge ${connectionClass}">
           ${connectionLabel}
         </span>

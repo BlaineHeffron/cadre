@@ -56,7 +56,16 @@ for (const view of [
       for (const socket of sockets) socket.send(JSON.stringify({ channel: 'claude:session:a1', type: 'content', data: { content: 'pane', state } }));
     };
     let workletFails = false;
-    app.addHook('onRequest', async (req, reply) => { if (workletFails && req.url.endsWith('vad.worklet.bundle.min.js')) return reply.code(503).send('failed'); });
+    let turnModel = null; // Set to hold the turn model's download, or to 'fails'.
+    let turnModelAsked = false;
+    app.addHook('onRequest', async (req, reply) => {
+      if (workletFails && req.url.endsWith('vad.worklet.bundle.min.js')) return reply.code(503).send('failed');
+      if (req.url.includes('smart-turn')) {
+        turnModelAsked = true;
+        if (turnModel === 'fails') return reply.code(503).send('failed');
+        await turnModel;
+      }
+    });
     await app.register(fastifyWebsocket);
     app.get('/ws', { websocket: true }, (socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
     await app.register(audioPlugin, { config: {}, store: {}, sessionLauncher: {} });
@@ -80,7 +89,7 @@ for (const view of [
     let rejectInput = false;
     app.post('/api/claude/sessions/a1/input', (req, reply) => { if (rejectInput) return reply.code(500).send({ error: 'Input rejected' }); inputs.push(req.body); setState({ status: 'working' }); return { ok: true, state: 'sent' }; });
     app.post('/api/*', () => ({ ok: true }));
-    app.get('/api/*', () => ({ sessions: [], tasks: [], threads: [], items: [] }));
+    app.get('/api/*', () => ({ sessions: [], tasks: [], threads: [], items: [], machines: [] }));
     app.get('/*', (_req, reply) => reply.type('text/html').send(index));
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
 
@@ -92,15 +101,48 @@ for (const view of [
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(() => {
       // The microphone is a stream the test speaks into; what the page plays is also metered.
+      // Every model session the page opens, with how often it was released.
+      window.models = [];
+      let vad;
+      Object.defineProperty(window, 'vad', {
+        get: () => vad,
+        set: (library) => {
+          const create = library.MicVAD.new;
+          const spied = new WeakSet();
+          library.MicVAD.new = (options) => create({
+            ...options,
+            ortConfig: (runtime) => {
+              options.ortConfig(runtime);
+              const { InferenceSession } = runtime;
+              if (spied.has(InferenceSession)) return;
+              spied.add(InferenceSession);
+              const open = InferenceSession.create.bind(InferenceSession);
+              InferenceSession.create = async (...args) => {
+                const session = await open(...args);
+                const model = { released: 0 };
+                window.models.push(model);
+                const release = session.release.bind(session);
+                session.release = () => { model.released += 1; return release(); };
+                return session;
+              };
+            },
+          });
+          vad = library;
+        },
+      });
+      window.asked = 0;
       navigator.mediaDevices.getUserMedia = async () => {
+        window.asked += 1;
         const context = new AudioContext({ sinkId: { type: 'none' } });
         const microphone = context.createMediaStreamDestination();
         const clip = await context.decodeAudioData(await (await fetch('/speech.mp3')).arrayBuffer());
-        window.say = () => {
+        // By default "ask what you can do for your country", a finished sentence.
+        window.say = (from = 8.1, seconds = 2.6) => {
           const source = context.createBufferSource();
           source.buffer = clip;
           source.connect(microphone);
-          source.start(0, 8.1, 2.6); // "ask what you can do for your country"
+          source.start(0, from, seconds);
+          return new Promise((resolve) => { source.onended = resolve; });
         };
         window.microphone = microphone.stream.getTracks()[0];
         await window.permission;
@@ -161,11 +203,44 @@ for (const view of [
     const start = page.getByRole('button', { name: 'Voice mode', exact: true });
     const released = () => page.evaluate(() => window.microphone.readyState === 'ended');
 
+    const releasedOnce = async (count, what) => {
+      await until(() => page.evaluate((n) => window.models.length === n && window.models.every((m) => m.released > 0), count), `${what} kept a model`);
+      assert.deepEqual(await page.evaluate(() => window.models.map((m) => m.released)), Array(count).fill(1));
+      await page.evaluate(() => { window.models.length = 0; });
+    };
+
     // A start that fails after the microphone opened releases it.
     workletFails = true;
     await start.click();
     await page.getByText(/^Voice mode: /).waitFor();
     await until(released, 'a failed start kept the microphone open');
+    await releasedOnce(2, 'a failed start');
+    workletFails = false;
+
+    // Ended while the turn model loads: the microphone is never asked for.
+    const askedBefore = await page.evaluate(() => window.asked);
+    let loaded;
+    turnModel = new Promise((resolve) => { loaded = resolve; });
+    turnModelAsked = false;
+    await start.click();
+    await until(() => turnModelAsked, 'the turn model was never requested');
+    await page.getByRole('button', { name: 'End voice' }).click();
+    loaded();
+    await releasedOnce(2, 'an early end');
+    assert.equal(await page.evaluate(() => window.asked), askedBefore);
+
+    // Neither is it when that model cannot be loaded.
+    turnModel = 'fails';
+    await start.click();
+    await releasedOnce(1, 'a failed model load');
+    assert.equal(await page.evaluate(() => window.asked), askedBefore);
+    turnModel = null;
+
+    // A refused microphone releases both models.
+    await page.evaluate(() => { window.permission = Promise.reject(new DOMException('refused', 'NotAllowedError')); window.permission.catch(() => {}); });
+    await start.click();
+    await releasedOnce(2, 'a refused microphone');
+    workletFails = true;
 
     // So does ending voice mode before the microphone is granted, even when that start then fails.
     await page.evaluate(() => { window.microphone = null; window.permission = new Promise((resolve) => { window.grant = resolve; }); });
@@ -175,6 +250,7 @@ for (const view of [
     await page.evaluate(() => window.grant());
     await until(released, 'a late grant kept the microphone open');
     workletFails = false;
+    await releasedOnce(2, 'ending before the grant');
 
     // The log cannot be read at first; its old reply is still not read out later.
     logFailure = { status: 500, code: 'transcript_read_failed' };
@@ -193,7 +269,7 @@ for (const view of [
     await status.getByText('Working — still listening').waitFor();
     const [rate, bytes] = (await readFile(join(dir, 'clips'), 'utf8')).trim().split(' ').map(Number);
     assert.equal(rate, 16000);
-    assert.ok(bytes > 3.5 * 16000 * 2 && bytes < 5 * 16000 * 2, `the clip holds the utterance, not ${bytes} bytes`);
+    assert.ok(bytes > 3 * 16000 * 2 && bytes < 4.5 * 16000 * 2, `the clip holds the utterance, not ${bytes} bytes`);
 
     // Nothing is read out mid-turn; then the new reply plays, not what came before it.
     messages.push({ role: 'assistant', text: 'Let me look.', timestamp: 2 });
@@ -247,8 +323,59 @@ for (const view of [
     await page.getByText('Failed: Input rejected').waitFor();
     assert.equal((await page.getByLabel('Session prompt').textContent()).trim(), 'an unsent draft');
 
+    // "And so my fellow", two and a half seconds of thought, then the rest: one message, pause included.
+    rejectInput = false;
+    const heardBefore = inputs.length;
+    const clipsBefore = (await readFile(join(dir, 'clips'), 'utf8')).trim().split('\n').length;
+    if (process.env.SCREENSHOT_DIR) await page.getByText('Failed: Input rejected').waitFor({ state: 'hidden' });
+    await page.evaluate(() => window.say(0.3, 1.3)); // "And so my fellow"
+    await status.getByText('Waiting for you to finish…').waitFor();
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${view.name}-waiting.png`) });
+    // A reply that arrives meanwhile does not play over the continuation.
+    state = { ...state, status: 'ready' };
+    messages.push({ role: 'assistant', text: 'Held back.', timestamp: Date.now() });
+    await until(async () => (await spoken()).at(-1) === 'Held back.', 'the reply was not prepared');
+    await page.waitForTimeout(500);
+    assert.equal(inputs.length, heardBefore, 'sent in the middle of the sentence');
+    const rest = page.evaluate(() => window.say(8.1, 2.6));
+    for (const end = Date.now() + 2000; Date.now() < end; await page.waitForTimeout(25)) {
+      assert.equal(await page.evaluate(() => window.audible()), false, 'the reply played over the speaker');
+    }
+    await rest;
+    await until(() => inputs.length === heardBefore + 1, 'the continued sentence never arrived');
+    const clips = (await readFile(join(dir, 'clips'), 'utf8')).trim().split('\n');
+    assert.equal(clips.length, clipsBefore + 1);
+    assert.ok(Number(clips.at(-1).split(' ')[1]) > 6 * 16000 * 2, 'both halves and the pause are in the one clip');
+
+    // A finished sentence does not wait for the patience to run out.
+    await page.evaluate(() => window.say());
+    const finishedAt = Date.now();
+    await until(() => inputs.length === heardBefore + 2, 'the finished sentence never arrived');
+    assert.ok(Date.now() - finishedAt < 2000, `a finished sentence took ${Date.now() - finishedAt} ms`);
+
     await page.getByRole('button', { name: 'End voice' }).click();
     await until(released, 'the microphone stayed open');
+
+    // The patience set in Settings bounds the wait after an unfinished one.
+    await page.goto(`${origin}/settings`);
+    await page.getByLabel('Patience').selectOption('2');
+    if (process.env.SCREENSHOT_DIR) {
+      await page.getByLabel('Patience').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${view.name}-settings.png`) });
+    }
+    state = { ...state, status: 'ready' };
+    await page.goto(`${origin}/claude/a1`);
+    await start.click();
+    await status.getByText('Listening', { exact: true }).waitFor();
+    await page.waitForTimeout(3000);
+    await page.evaluate(() => window.say(0.3, 1.3));
+    const stoppedAt = Date.now();
+    await until(() => inputs.length === heardBefore + 3, 'the unfinished sentence was never sent');
+    const waited = Date.now() - stoppedAt;
+    assert.ok(waited > 1500 && waited < 3500, `patience of 2 s waited ${waited} ms`);
+    await page.getByRole('button', { name: 'End voice' }).click();
+    await until(released, 'the microphone stayed open');
+    await releasedOnce(2, 'a normal end');
 
     // In a session without a log yet, the first reply is read out.
     setState({ status: 'ready', interaction: null });

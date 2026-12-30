@@ -192,6 +192,33 @@ export async function agentBusPlugin(app, { wsManager, productionControls = getP
     normalizeThreadSummary, deliverMessage: delivery.deliverMessage,
     failDelivery: delivery.failDelivery });
 
+  // Tell a dead session's rooms, their owners and its spawner once.
+  app.agentBusLifecycle.sessionFailed = async ({ kind, sessionId, error, attempt, spawner }) => {
+    const failed = participantKey({ kind, sessionId });
+    const body = `Cadre: ${kind}:${sessionId} failed. ${error}`;
+    const idempotencyKey = `session-failed:${failed}:${attempt}`;
+    const isOther = (ref) => Boolean(adapters[ref?.kind]) && participantKey(ref) !== failed;
+    const toRef = (ref) => [participantKey(ref), { kind: ref.kind, sessionId: ref.sessionId }];
+    const rooms = store.listThreads({ status: 'open' })
+      .filter((thread) => !thread.metadata?.dm && threadHasParticipant(thread, { kind, sessionId }));
+    // Owners and the spawner hear by DM: closing a room, as a rolled-back launch does, fails its queued deliveries.
+    const direct = new Map([...rooms.map((thread) => thread.createdBy), spawner].filter(isOther).map(toRef));
+    // Each notice is stored before the first await, while a room being rolled back is still open.
+    const notices = rooms.map(async (thread) => {
+      const targets = new Map(thread.participants.filter(isOther).map(toRef).filter(([key]) => !direct.has(key)));
+      const notice = await store.createMessage({ threadId: thread.id, from: { kind: 'system', sessionId: 'agent-bus' },
+        targets: [...targets.values()], type: 'result', createdBy: 'agent-bus', body, idempotencyKey });
+      broadcast(wsManager, `agent-bus:thread:${thread.id}`, 'message_created', notice);
+      await broadcastThreadSummary(thread.id);
+    });
+    const messages = [...direct].map(async ([key, target]) => {
+      const sent = await app.agentBusLifecycle.directMessage({ from: { kind, sessionId }, target,
+        type: 'result', body, idempotencyKey, senderEnded: true });
+      if (sent.statusCode >= 400) app.log.warn({ kind, sessionId, target: key, err: sent.payload?.error }, 'Session failure was not delivered');
+    });
+    await Promise.all([...notices, ...messages]);
+  };
+
   const stopSessionDelete = onAgentSessionDeleted(async ({ kind, sessionId }) => {
     const ref = { kind, sessionId };
     const revocation = Promise.resolve().then(() => credentialStore.revoke({

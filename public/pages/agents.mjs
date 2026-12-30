@@ -100,7 +100,7 @@ function sessionSearchHaystack(session = {}) {
 function sessionStateFilter(session = {}) {
   const status = sessionDisplayStatus(session._kind, session);
   if (status === 'done') return 'done';
-  if (status === 'ended') return 'ended';
+  if (status === 'ended' || status === 'failed') return 'ended';
   if (status === 'blocked') return 'needs-approval';
   if (status === 'ready') return 'prompt-ready';
   return 'working';
@@ -183,6 +183,8 @@ async function loadAgentSessions(loading, loadError) {
     loading.value = false;
   }
 }
+
+export const launchPersonalAgent = () => api.post('/agents/sessions', { promptProfile: 'personal-agent', mcpProfile: 'dueno', displayName: 'Personal agent' });
 
 async function loadThreads() {
   try {
@@ -462,7 +464,7 @@ export function AgentsPage({ focus = '' } = {}) {
     if (creatingSession.value) return;
     creatingSession.value = true;
     try {
-      const data = await api.post('/agents/sessions', { promptProfile: 'personal-agent', mcpProfile: 'dueno', displayName: 'Personal agent' });
+      const data = await launchPersonalAgent();
       route(`/${data.backendType}/${data.id}`);
     } catch (e) {
       addToast(`Personal agent did not start: ${e.message}`, 'error');

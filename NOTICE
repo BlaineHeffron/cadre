@@ -47,6 +47,10 @@ The npm package includes its own LICENSE; preserve it when distributing the pack
 Copyright (c) 2022-present ricky0123
 It includes the Silero VAD model (MIT), Copyright (c) 2020-present Silero Team.
 
+Smart Turn v3.2 end-of-turn model (BSD-2-Clause), vendored as public/models/smart-turn-v3.2-cpu.onnx
+from https://huggingface.co/pipecat-ai/smart-turn-v3.
+Copyright (c) 2024-2025, Daily; license text in public/models/smart-turn.LICENSE.
+
 ONNX Runtime Web (MIT), served from the npm package at /vendor/npm/onnxruntime-web/.
 Copyright (c) Microsoft Corporation
 

@@ -3,15 +3,28 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../app/api.mjs';
 import { addToast } from '../app/state.mjs';
 import { transcribeBlob } from './voice-input.mjs';
+import { loadTurnModel, PAUSE_MS, takeTurns } from '../lib/voice-turn.mjs';
 
 const VAD_DIST = '/vendor/npm/@ricky0123/vad-web/dist/';
+const ORT_DIST = '/vendor/npm/onnxruntime-web/dist/';
+const TURN_MODEL = '/models/smart-turn-v3.2-cpu.onnx';
+export const PATIENCE_KEY = 'cadre_voice_patience';
+export const DEFAULT_PATIENCE_S = 4;
+
+function patienceMs() {
+  let seconds;
+  try { seconds = Number(localStorage.getItem(PATIENCE_KEY)); } catch { /* storage may be blocked */ }
+  return (seconds || DEFAULT_PATIENCE_S) * 1000;
+}
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-// The voice loop: MicVAD cuts the microphone into utterances, which are transcribed and passed to onText in order.
-// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { hearing, transcribing, speaking } changes.
+// The voice loop: MicVAD and the turn model cut the microphone into turns, which are transcribed and passed to onText in order.
+// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { hearing, waiting, transcribing, speaking } changes.
 function openVoice({ onText, onStatus, onError }) {
   const context = new AudioContext();
   let mic;
+  let judge;
+  let turns;
   let stream;
   let closed = false;
   let playing = false;
@@ -19,7 +32,7 @@ function openVoice({ onText, onStatus, onError }) {
   let utterances = Promise.resolve();
   let speech = Promise.resolve();
   let quiet = Promise.resolve();
-  let endHearing = () => {};
+  let endHearing = null;
 
   // Another device's clip can hold the server's one transcriber; an utterance waits its turn.
   const transcribe = (blob) => transcribeBlob(blob).catch(async (error) => {
@@ -80,21 +93,37 @@ function openVoice({ onText, onStatus, onError }) {
       onStatus({ preparing: false, speaking: false });
     });
   };
+  // Replies wait while a turn is open, however often speech resumes within it.
   const setHearing = (hearing) => {
-    endHearing();
-    if (hearing) quiet = new Promise((resolve) => { endHearing = resolve; });
-    onStatus({ hearing });
+    if (!hearing) {
+      endHearing?.();
+      endHearing = null;
+    } else if (!endHearing) quiet = new Promise((resolve) => { endHearing = resolve; });
+    onStatus({ hearing, waiting: false });
   };
 
   const releaseMicrophone = () => stream?.getTracks().forEach((track) => track.stop());
+  const send = (samples, utils) => {
+    setHearing(false);
+    utterances = utterances.then(async () => {
+      if (closed) return;
+      onStatus({ transcribing: true });
+      const text = await transcribe(new Blob([utils.encodeWAV(samples, 1, 16000, 1, 16)], { type: 'audio/wav' }));
+      if (text && !closed) await onText(text);
+    }).catch((error) => { if (!closed) onError(error); }).finally(() => onStatus({ transcribing: false }));
+  };
 
   const ready = (async () => {
     await import(`${VAD_DIST}bundle.min.js`); // UMD: sets window.vad
+    if (closed) return; // Checked after each load, so an ended voice mode never asks for the microphone.
     const { MicVAD, utils } = window.vad;
+    let ort; // The voice detector's runtime, which runs the turn model too.
     mic = await MicVAD.new({
+      startOnLoad: false,
+      ortConfig: (runtime) => { ort = runtime; ort.env.logLevel = 'error'; },
       model: 'v6',
       baseAssetPath: VAD_DIST,
-      onnxWASMBasePath: '/vendor/npm/onnxruntime-web/dist/',
+      onnxWASMBasePath: ORT_DIST,
       audioContext: context,
       // Opened here, because a MicVAD that fails to start keeps the stream it opened.
       getStream: async () => {
@@ -102,21 +131,22 @@ function openVoice({ onText, onStatus, onError }) {
         if (closed) releaseMicrophone();
         return stream;
       },
-      redemptionMs: 800,
+      redemptionMs: PAUSE_MS,
       minSpeechMs: 250,
-      onSpeechStart: () => setHearing(true),
+      onFrameProcessed: (_probs, frame) => turns.frame(frame),
+      onSpeechStart: () => { turns.speechStart(); setHearing(true); },
       onSpeechRealStart: stopSpeaking,
-      onVADMisfire: () => setHearing(false),
-      onSpeechEnd: (samples) => {
-        setHearing(false);
-        utterances = utterances.then(async () => {
-          if (closed) return;
-          onStatus({ transcribing: true });
-          const text = await transcribe(new Blob([utils.encodeWAV(samples, 1, 16000, 1, 16)], { type: 'audio/wav' }));
-          if (text && !closed) await onText(text);
-        }).catch((error) => { if (!closed) onError(error); }).finally(() => onStatus({ transcribing: false }));
+      onVADMisfire: () => {
+        if (!turns.misfire()) setHearing(false);
+        else onStatus({ waiting: true });
       },
+      onSpeechEnd: () => { onStatus({ waiting: true }); turns.pause(); },
     });
+    if (closed) return;
+    judge = await loadTurnModel(ort, TURN_MODEL);
+    if (closed) return;
+    turns = takeTurns({ judge, patienceMs: patienceMs(), onEnd: (samples) => send(samples, utils), onError });
+    await mic.start();
     await context.resume();
   })();
 
@@ -127,20 +157,33 @@ function openVoice({ onText, onStatus, onError }) {
     close() {
       closed = true;
       replies.abort();
-      endHearing();
+      endHearing?.();
       releaseMicrophone();
       // A start still under way finishes first, so its model is released too.
-      ready.then(() => mic.destroy()).catch(() => {}).finally(() => context.close());
+      // MicVAD.destroy() throws before releasing the model of one that never started.
+      ready.catch(() => {}).then(() => Promise.all([mic?.destroy().catch(() => mic.model.release()), judge?.release()])).catch(() => {}).finally(() => context.close());
     },
   };
 }
 
-const BUSY = ['working', 'thinking', 'awaiting_response'];
+export const BUSY = ['working', 'thinking', 'awaiting_response'];
 const replyKey = (reply) => (reply ? `${reply.timestamp} ${reply.text}` : '');
+
+// How VoiceMode reads a session: its newest reply and its status right now.
+export const sessionVoice = (apiBase, id) => ({
+  loadReply: async () => {
+    const { messages } = await api.get(`${apiBase}/sessions/${id}/transcript?limit=20`).catch((error) => {
+      if (error.code === 'transcript_not_found') return {}; // No log yet, so no reply.
+      throw error;
+    });
+    return messages?.findLast((message) => message.role === 'assistant');
+  },
+  loadStatus: async () => (await api.get(`${apiBase}/sessions/${id}?fresh=1`)).state.status,
+});
 
 // Hands-free conversation with a session while mounted. loadReply() resolves to its newest assistant message, if any, and
 // loadStatus() to its status right now. The reply there at the start is not read out.
-export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd }) {
+export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd, onActivity }) {
   const [activity, setActivity] = useState({ starting: true });
   const [heard, setHeard] = useState('');
   const voice = useRef(null);
@@ -187,17 +230,20 @@ export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd }) {
     };
   }, []);
 
+  useEffect(() => { onActivity?.(activity); }, [activity]);
+
   useEffect(() => {
     if (status === 'blocked') voice.current.speak('The session needs your answer on screen.');
   }, [status]);
 
   const label = activity.starting ? 'Starting…'
-    : activity.hearing ? 'Hearing you…'
-      : activity.speaking ? 'Speaking — talk to interrupt'
-      : activity.preparing ? 'Preparing speech…'
-        : activity.transcribing ? 'Transcribing…'
-          : status === 'blocked' ? 'Needs your answer'
-            : BUSY.includes(status) ? 'Working — still listening' : 'Listening';
+    : activity.waiting ? 'Waiting for you to finish…'
+      : activity.hearing ? 'Hearing you…'
+        : activity.speaking ? 'Speaking — talk to interrupt'
+          : activity.preparing ? 'Preparing speech…'
+            : activity.transcribing ? 'Transcribing…'
+              : status === 'blocked' ? 'Needs your answer'
+                : BUSY.includes(status) ? 'Working — still listening' : 'Listening';
   return html`
     <div class="control-row voice-mode">
       <span class="voice-mode-status" role="status">${label}</span>

@@ -26,6 +26,7 @@ import { Terminal, CliStatus, stripAnsi } from '../components/terminal.mjs';
 import { claudeLayout } from '../lib/cli-dialects.mjs';
 import { foldAnsweredMenu, liveMenu, splitCliFooter, permissionMode } from '../lib/ansi-to-html.mjs';
 import { AgentControlBar } from '../components/agent-control-bar.mjs';
+import { sessionVoice } from '../components/voice-mode.mjs';
 import { TerminalKeys } from '../components/terminal-keys.mjs';
 import { RenderedTranscript } from '../components/rendered-transcript.mjs';
 import { SessionDecisions } from '../components/queue-item.mjs';
@@ -135,6 +136,13 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         if (data.attention) markSessionAttentionSeen(providerKind, data);
       }
     }, { lines: initialLines });
+    // A pane that dies ends its stream, so a startup failure found later arrives on the session list.
+    const stopFailureWatch = subscribe(`${providerKind}:sessions`, (type, data) => {
+      const failed = data?.sessions?.find((session) => session.id === id)?.launchError;
+      if (!cancelled && failed && failed !== state.value.sessionInfo.launchError) {
+        loadContent(id, state.value.loadedLines, descriptor, () => !cancelled);
+      }
+    });
     // The stream pushes only changes, so a reopened socket (low data mode drops it while hidden) refetches what it missed.
     const opensAtMount = wsOpens.value || 1;
     const stopReopenRefetch = wsOpens.subscribe((opens) => {
@@ -152,6 +160,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       transcriptTimer.current = null;
       document.removeEventListener('visibilitychange', markViewed);
       unsub();
+      stopFailureWatch();
       stopReopenRefetch();
     };
   }, [id, providerKind, providerApiBase]);
@@ -333,16 +342,6 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       addToast(`Failed: ${e.message}`, 'error');
     }
   }
-
-  async function loadReply() {
-    const { messages } = await api.get(`${descriptor.apiBase}/sessions/${id}/transcript?limit=20`).catch((error) => {
-      if (error.code === 'transcript_not_found') return {}; // No log yet, so no reply.
-      throw error;
-    });
-    return messages?.findLast((message) => message.role === 'assistant');
-  }
-
-  const loadStatus = async () => (await api.get(`${descriptor.apiBase}/sessions/${id}?fresh=1`)).state.status;
 
   // Returns false when the draft must survive in the composer: the control bar
   // only clears it on a confirmed schedule.
@@ -788,6 +787,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       h('div', { class: 'new-agent-footer' },
         h('button', { class: 'btn btn-primary', type: 'submit', disabled: handingOff }, handingOff ? 'Handing off…' : 'Hand off'),
         modelCatalogLoading ? h('span', { class: 'new-agent-hint' }, 'Loading models...') : null))) : null,
+    sessionInfo.launchError
+      ? h('div', { class: 'card', role: 'alert' },
+        h('span', { class: 'badge badge-critical' }, 'Failed'),
+        h('pre', { style: 'margin:6px 0 0; white-space:pre-wrap; max-height:30vh; overflow:auto' }, sessionInfo.launchError))
+      : null,
     h('div', { class: 'session-body' },
       h('div', { class: 'session-pane' },
         renderedTranscript
@@ -860,7 +864,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       inputText,
       keys: feed ? null : h(TerminalKeys, { onKey: sendTerminalKey, tray: true }),
       answersOnly: Boolean(feed),
-      voice: feed || machine ? null : { id: `${providerKind}:${id}`, loadReply, loadStatus, onText: sendInput },
+      voice: feed || machine ? null : { id: `${providerKind}:${id}`, ...sessionVoice(descriptor.apiBase, id), onText: sendInput },
     }) : null,
   );
 }

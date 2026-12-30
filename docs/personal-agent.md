@@ -1,6 +1,6 @@
 # Personal agent
 
-The **Personal agent** button on the Agents page starts a fresh session with the `personal-agent` prompt profile. No profile picker or spawn tool offers it, and it refuses another working directory or an isolated worktree. Type to it, or press **Voice mode** on the session page. Edit its prompt in Settings; the rule to confirm a queue answer that merges, deploys or deletes is always appended.
+The **Personal agent** button on the Agents page starts a fresh session with the `personal-agent` prompt profile, as does its panel on the Command Center (Home), which also shows its state and runs voice mode in place. No profile picker or spawn tool offers it, and it refuses another working directory or an isolated worktree. Type to it, or press **Voice mode** on the session page. Edit its prompt in Settings; the rule to confirm a queue answer that merges, deploys or deletes is always appended.
 
 A new session reads the index and the log entries upkeep has not folded in yet. Its memory is a private git repository, `~/projects/cadre-assistant` (`CADRE_PERSONAL_AGENT_DIR`), which is the session's working directory:
 
