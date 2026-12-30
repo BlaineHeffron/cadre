@@ -9,6 +9,7 @@
 import { config } from '../../config.mjs';
 import { hashJson } from '../ops/state-utils.mjs';
 import { isCatalogModel } from '../sessions/models.mjs';
+import { getAgentProviderPreferencesSync, PERSONAL_AGENT_PROMPT } from '../agent/provider-preferences.mjs';
 
 export const PROMPT_PROFILE_CATALOG_VERSION = 1;
 
@@ -105,6 +106,18 @@ Do not make noun clusters of more than three nouns. Repeat the technical name if
 Use articles (a, an, the) unless the text is a label or title.
 Give steps in order, one action in each sentence.
 If you cannot obey a rule without losing a required technical name, keep the technical name and obey the other rules.`;
+
+// Appended to the prompt from Settings, so editing it cannot drop the rule.
+const PERSONAL_AGENT_CONFIRM_RULE = 'Before you submit a queue answer that merges, deploys or deletes anything, name the item and the option, then wait for the operator to confirm that option, spoken or typed. An earlier or general go-ahead is not confirmation.';
+
+function personalAgentProfile() {
+  return profile({
+    id: 'personal-agent',
+    label: 'Personal agent',
+    description: 'Your agent for this machine, with persistent notes. Prompt editable in Settings.',
+    template: `${getAgentProviderPreferencesSync().personalAgentPrompt || PERSONAL_AGENT_PROMPT}\n\n${PERSONAL_AGENT_CONFIRM_RULE}`,
+  });
+}
 
 function profile(input) {
   const defaultModels = input.defaultModels || {};
@@ -206,7 +219,7 @@ function normalizeCustomProfile(id, value) {
 }
 
 export function buildPromptProfileCatalog({ sourceConfig = config } = {}) {
-  const profilesById = { ...BUILTIN_PROFILES };
+  const profilesById = { ...BUILTIN_PROFILES, 'personal-agent': personalAgentProfile() };
   for (const [id, value] of Object.entries(customProfiles(sourceConfig))) {
     const normalized = normalizeCustomProfile(id, value);
     if (normalized.id === 'none') throw new TypeError('The none prompt profile cannot be replaced');
@@ -245,7 +258,8 @@ export function getPublicPromptProfileCatalog(options = {}) {
     catalogVersion: catalog.catalogVersion,
     catalogDigest: catalog.catalogDigest,
     defaultProfileId: catalog.defaultProfileId,
-    profiles: catalog.profiles,
+    // The personal agent starts from its own button, in its own repository, so no picker or spawn tool offers it.
+    profiles: catalog.profiles.filter((entry) => entry.id !== 'personal-agent'),
   });
 }
 

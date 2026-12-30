@@ -289,7 +289,16 @@ export function buildAgentInterface({
       principal: input._serverAuthContext?.principal, preferences: await getPreferences(), request,
     });
     const { selection } = await getSelection(rung || input);
-    const requestedWorkDir = normalizeText(input.workDir);
+    let requestedWorkDir = normalizeText(input.workDir);
+    // The personal agent runs in its notes repository; refused here before a worktree of it is made.
+    if (normalizeText(input.promptProfile) === 'personal-agent') {
+      if (flagEnabled(input.isolatedWorktree)) {
+        const error = new Error('The personal agent takes no isolated worktree');
+        error.statusCode = 400;
+        throw error;
+      }
+      requestedWorkDir ||= config.personalAgent.notesDir;
+    }
     let sessionWorkDir = requestedWorkDir;
     let worktree = null;
     if (flagEnabled(input.isolatedWorktree)) {

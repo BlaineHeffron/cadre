@@ -1,7 +1,7 @@
 import { h } from 'preact';
 import { html } from 'htm/preact';
 import { signal } from '@preact/signals';
-import { useMemo, useEffect } from 'preact/hooks';
+import { useMemo, useEffect, useState } from 'preact/hooks';
 import { loginWithToken, logoutBrowserSession, isAuthenticated, addToast } from '../app/state.mjs';
 import { api } from '../app/api.mjs';
 import { connectWs, disconnectWs } from '../app/ws-client.mjs';
@@ -238,6 +238,29 @@ function JobProvidersCard({ prefs, save }) {
           </label>
         `;
       })}
+    </div>
+  `;
+}
+
+function PersonalAgentCard({ prefs, save }) {
+  const [draft, setDraft] = useState(null);
+  const builtin = prefs.personalAgentPromptDefault || '';
+  const value = draft ?? (prefs.personalAgentPrompt || builtin);
+  const store = async (text) => {
+    if (await save({ personalAgentPrompt: text.trim() === builtin ? '' : text }) !== false) setDraft(null);
+  };
+  return html`
+    <div class="card">
+      <div class="card-header"><span class="card-title">Personal Agent</span></div>
+      <p class="note" style="margin-bottom:8px">
+        System prompt for new Personal agent sessions. The rule to confirm merges, deploys and deletions is always added.
+      </p>
+      <textarea class="input" rows="12" style="width:100%; resize:vertical" aria-label="Personal agent system prompt"
+        value=${value} disabled=${prefs.loading} onInput=${(e) => setDraft(e.currentTarget.value)}></textarea>
+      <div style="display:flex; gap:8px; margin-top:8px">
+        <button class="btn btn-primary" disabled=${draft === null} onclick=${() => store(draft)}>Save prompt</button>
+        <button class="btn" disabled=${!prefs.personalAgentPrompt && draft === null} onclick=${() => store('')}>Reset to built-in</button>
+      </div>
     </div>
   `;
 }
@@ -518,6 +541,7 @@ export function SettingsPage({ section }) {
       </div>
 
       ${isAuthenticated.value ? html`<${MachinesCard} />` : null}
+      ${isAuthenticated.value ? html`<${PersonalAgentCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
       ${isAuthenticated.value ? html`<${DefaultModelsCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
       ${isAuthenticated.value ? html`<${SessionGradingCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
       ${isAuthenticated.value ? html`<${JobProvidersCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}

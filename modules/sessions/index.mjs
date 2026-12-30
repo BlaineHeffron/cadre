@@ -1218,6 +1218,7 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
       promptProfile,
       backendType: config.id,
       sessionId: id,
+      workDir: normalizedWorkDir,
       codexHome: sandboxMode === 'nono' ? join(nonoStatePaths(config.id, id).stateDir, config.id) : '',
     });
     if (initialPromptFile) {
@@ -1522,6 +1523,7 @@ async function resumeAttempt(id, { loopRegistrationPolicy = null, busCredential 
       promptProfile: refreshed.promptProfile?.profileId,
       backendType: config.id,
       sessionId: id,
+      workDir: normalizedWorkDir,
       codexHome: sandboxMode === 'nono' ? join(nonoStatePaths(config.id, id).stateDir, config.id) : '',
     });
     launchLogPath = await prepareLaunchLog(sessionName);

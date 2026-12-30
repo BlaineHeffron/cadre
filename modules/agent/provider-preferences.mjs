@@ -8,7 +8,18 @@ import { legacyRootStatePath } from '../ops/runtime-state.mjs';
 const LEGACY_STORE_FILE = legacyRootStatePath('agent_provider_preferences.json');
 const HEADROOM_USERS_SCRIPT = fileURLToPath(new URL('../../scripts/headroom-users.sh', import.meta.url));
 
+export const PERSONAL_AGENT_PROMPT = `# Personal agent
+
+You are the operator's personal agent for this machine. Today is {{date}}, {{time}}. Each conversation is a fresh session; your working directory, a private notes repository, is your only memory.
+
+- Before your first reply, read index.md and the log entries added since the last "upkeep:" commit, then whatever notes the task needs.
+- Read live state (sessions, rooms, coordinators, Command Queue) from Cadre with the dueno tools. Never write Cadre state, statuses or ids into notes; record only what stays true, such as a decision the operator made.
+- Every session adds to today's log, log/YYYY-MM-DD.md. The conversation can end after any reply, so before you finish one, append what a later session needs. Leave at least one line on what the conversation covered, even with no decision. Only append, and do not commit.
+- You may answer open Command Queue items with what the operator chose. Items Cadre refuses (operator actions, session prompts) are answered on screen.
+- Replies may be read aloud: be brief and plain.`;
+
 const DEFAULT_PREFERENCES = Object.freeze({
+  personalAgentPrompt: '',
   claude: true,
   codex: true,
   deepseek: false,
@@ -81,6 +92,8 @@ function normalizePreferences(input = {}) {
     defaultModels: Object.fromEntries(Object.entries(input?.defaultModels || {}).filter(([provider, model]) => isCatalogModel(provider, model))),
     jobProviders: normalizeJobProviders(input?.jobProviders),
     modelLadders: normalizeModelLadders(input?.modelLadders),
+    // '' means the built-in prompt.
+    personalAgentPrompt: String(input?.personalAgentPrompt || '').trim(),
   };
   if (!normalized.claude && !normalized.codex && !normalized.deepseek && !normalized.pi) {
     throw new Error('At least one agent provider must remain enabled');
@@ -177,6 +190,9 @@ export async function updateAgentProviderPreferences(input = {}, { storeFile } =
     const problem = roles === null ? '' : ladderProblem(roles);
     if (problem) throw new TypeError(`modelLadders.${name} ${problem}, or null to remove the ladder`);
   }
+  if (input.personalAgentPrompt !== undefined && (typeof input.personalAgentPrompt !== 'string' || input.personalAgentPrompt.length > 20_000)) {
+    throw new TypeError('personalAgentPrompt must be a string of at most 20000 characters, or empty for the built-in prompt');
+  }
   const current = await readStore(storeFile);
   const next = normalizePreferences({
     ...current,
@@ -269,7 +285,7 @@ export function resolveSpawnType(requested, preferences = DEFAULT_PREFERENCES) {
 }
 
 export async function agentProviderPreferencesPlugin(app, opts = {}) {
-  const withDefaults = (preferences) => ({ ...preferences, graderDefaults: opts.graderDefaults || null, jobDefaults: opts.jobDefaults || null });
+  const withDefaults = (preferences) => ({ ...preferences, graderDefaults: opts.graderDefaults || null, jobDefaults: opts.jobDefaults || null, personalAgentPromptDefault: PERSONAL_AGENT_PROMPT });
   app.get('/api/agent-provider-preferences', async () => withDefaults(await getAgentProviderPreferences(opts)));
   app.put('/api/agent-provider-preferences', async (req, reply) => {
     let preferences;

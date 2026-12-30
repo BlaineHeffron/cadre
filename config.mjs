@@ -5,6 +5,7 @@ import { resolveCompatibleProviderModelPair } from './modules/agent/provider-int
 import { runtimeStatePath } from './modules/ops/runtime-state.mjs';
 import { MODEL_CATALOG } from './modules/sessions/models.mjs';
 import { readEnv } from './modules/platform/cadre-env.mjs';
+import { expandHomePath } from './modules/sessions/workdir.mjs';
 
 // Tests must not pick up the checkout's deployment .env; node --test sets NODE_TEST_CONTEXT.
 if (!process.env.NODE_TEST_CONTEXT) loadEnv();
@@ -330,6 +331,10 @@ export const config = {
     tickIntervalSec: envInt('DM_SCHEDULED_AGENT_TICK_SECS', 5, { min: 1, max: 60 }),
     idleSessionGraceSec: envInt('DM_SCHEDULED_AGENT_IDLE_GRACE_SECS', 60, { min: 0, max: 3600 }),
     maxConsecutiveSkips: envInt('DM_SCHEDULED_AGENT_MAX_CONSECUTIVE_SKIPS', 3, { min: 0, max: 100 }),
+  },
+
+  personalAgent: {
+    notesDir: resolve(expandHomePath(env('CADRE_PERSONAL_AGENT_DIR', '~/projects/cadre-assistant'))),
   },
 
   // Token-free jobs on the scheduled-agent pump. See docs/upkeep.md.

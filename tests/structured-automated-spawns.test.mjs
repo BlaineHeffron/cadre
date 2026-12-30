@@ -182,6 +182,22 @@ describe('structured automated spawns', () => {
     assert.equal(isStructuredAutomatedSpawnsEnabled('codex', 'claude'), false);
   });
 
+  it('refuses a personal agent outside its notes repository on the session, task and interface routes', async () => {
+    process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS = 'claude';
+    const { app, request, transports } = await buildApp();
+    try {
+      for (const [url, extra] of [['/api/claude/sessions', { structured: true }], ['/api/agents/tasks', { prompt: 'Hi' }], ['/api/agents/sessions', { structured: true }]]) {
+        const res = await request('POST', url, { principal: 'ui', payload: { promptProfile: ' personal-agent ', workDir: root, ...extra } });
+        assert.equal(res.statusCode, 400, `${url} ${res.body}`);
+        assert.match(res.json().error, /personal agent runs only in/);
+      }
+      assert.equal(transports.length, 0);
+    } finally {
+      delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
+      await app.close();
+    }
+  });
+
   it('keeps every create on tmux while the flag is off', async () => {
     delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
     const { app, request } = await buildApp();
