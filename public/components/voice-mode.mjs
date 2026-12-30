@@ -1,0 +1,179 @@
+import { html } from 'htm/preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { api } from '../app/api.mjs';
+import { addToast } from '../app/state.mjs';
+import { transcribeBlob } from './voice-input.mjs';
+
+const VAD_DIST = '/vendor/npm/@ricky0123/vad-web/dist/';
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+// The voice loop: MicVAD cuts the microphone into utterances, which are transcribed and passed to onText in order.
+// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { hearing, transcribing, speaking } changes.
+function openVoice({ onText, onStatus, onError }) {
+  const context = new AudioContext();
+  let mic;
+  let closed = false;
+  let playing = false;
+  let replies = new AbortController();
+  let utterances = Promise.resolve();
+  let speech = Promise.resolve();
+  let quiet = Promise.resolve();
+  let endHearing = () => {};
+
+  // Another device's clip can hold the server's one transcriber; an utterance waits its turn.
+  const transcribe = (blob) => transcribeBlob(blob).catch(async (error) => {
+    if (error.statusCode !== 429 || closed) throw error;
+    await sleep(1000);
+    return transcribe(blob);
+  });
+  const stopSpeaking = () => {
+    if (!playing) return;
+    replies.abort();
+    replies = new AbortController();
+  };
+  const fetchPart = async (text, part) => {
+    const { audio, parts: total } = await api.post('/audio/speech', { text, part });
+    return { total, buffer: await context.decodeAudioData(await (await fetch(audio)).arrayBuffer()) };
+  };
+  const play = (buffer, signal) => new Promise((resolve) => {
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    source.onended = resolve;
+    signal.addEventListener('abort', () => source.stop());
+    source.start();
+  });
+  const speak = (text) => {
+    const { signal } = replies;
+    speech = speech.then(async () => {
+      const parts = [fetchPart(text, 0)];
+      for (let part = 0; part < parts.length; part += 1) {
+        const { buffer, total } = await parts[part];
+        // Two parts ahead, so a slow synthesis does not leave a gap.
+        while (parts.length < Math.min(total, part + 3)) {
+          parts.push(fetchPart(text, parts.length));
+          parts.at(-1).catch(() => {}); // Reported when its turn to play comes.
+        }
+        await quiet;
+        if (signal.aborted) return;
+        playing = true;
+        onStatus({ speaking: true });
+        await play(buffer, signal);
+        if (signal.aborted) return;
+      }
+    }).catch((error) => { if (!closed) onError(error); }).finally(() => {
+      playing = false;
+      onStatus({ speaking: false });
+    });
+  };
+  const setHearing = (hearing) => {
+    endHearing();
+    if (hearing) quiet = new Promise((resolve) => { endHearing = resolve; });
+    onStatus({ hearing });
+  };
+
+  const ready = (async () => {
+    await import(`${VAD_DIST}bundle.min.js`); // UMD: sets window.vad
+    const { MicVAD, utils } = window.vad;
+    mic = await MicVAD.new({
+      model: 'v6',
+      baseAssetPath: VAD_DIST,
+      onnxWASMBasePath: '/vendor/npm/onnxruntime-web/dist/',
+      audioContext: context,
+      redemptionMs: 800,
+      minSpeechMs: 250,
+      onSpeechStart: () => setHearing(true),
+      onSpeechRealStart: stopSpeaking,
+      onVADMisfire: () => setHearing(false),
+      onSpeechEnd: (samples) => {
+        setHearing(false);
+        utterances = utterances.then(async () => {
+          if (closed) return;
+          onStatus({ transcribing: true });
+          const text = await transcribe(new Blob([utils.encodeWAV(samples, 1, 16000, 1, 16)], { type: 'audio/wav' }));
+          if (text && !closed) await onText(text);
+        }).catch((error) => { if (!closed) onError(error); }).finally(() => onStatus({ transcribing: false }));
+      },
+    });
+    await context.resume();
+  })();
+
+  return {
+    ready,
+    speak,
+    stopSpeaking,
+    close() {
+      closed = true;
+      replies.abort();
+      endHearing();
+      // A start still under way finishes first, so the microphone it opens is released too.
+      ready.then(() => mic.destroy()).catch(() => {}).finally(() => context.close());
+    },
+  };
+}
+
+const BUSY = ['working', 'thinking', 'awaiting_response'];
+const replyKey = (reply) => reply && `${reply.timestamp} ${reply.text}`;
+
+// Hands-free conversation with a session while mounted. loadReply() resolves to its newest assistant message and
+// loadStatus() to its status right now. The reply there at the start is not read out.
+export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd }) {
+  const [activity, setActivity] = useState({ starting: true });
+  const [heard, setHeard] = useState('');
+  const voice = useRef(null);
+  const props = useRef({});
+  props.current = { onText, onEnd };
+
+  useEffect(() => {
+    const onStatus = (change) => setActivity((current) => ({ ...current, ...change }));
+    const onError = (error) => addToast(`Voice mode: ${error.message}`, 'error');
+    const session = openVoice({
+      onStatus,
+      onError,
+      onText: (text) => { setHeard(text); return props.current.onText(text); },
+    });
+    voice.current = session;
+    session.ready.then(() => onStatus({ starting: false }), (error) => { onError(error); props.current.onEnd(); });
+    // Hands-free means nobody taps the phone to keep it awake.
+    const awake = navigator.wakeLock?.request('screen').catch(() => null);
+    // The pushed status is up to three seconds old and misses a short turn, so the session log says when there is a
+    // new reply, and a fresh status whether the turn that wrote it is over.
+    (async () => {
+      let last = await loadReply().then(replyKey, () => '');
+      for (; voice.current === session; await sleep(1000)) {
+        try {
+          const isNew = (reply) => reply && replyKey(reply) !== last;
+          if (!isNew(await loadReply()) || BUSY.includes(await loadStatus())) continue;
+          const reply = await loadReply();
+          if (voice.current !== session) return;
+          last = replyKey(reply);
+          session.speak(reply.text);
+        } catch { /* A session without a log yet, or a dropped connection: the next look retries. */ }
+      }
+    })();
+    return () => {
+      voice.current = null;
+      session.close();
+      awake?.then((lock) => lock?.release());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (status === 'blocked') voice.current.speak('The session needs your answer on screen.');
+  }, [status]);
+
+  const label = activity.starting ? 'Starting…'
+    : activity.hearing ? 'Hearing you…'
+      : activity.speaking ? 'Speaking — talk to interrupt'
+        : activity.transcribing ? 'Transcribing…'
+          : status === 'blocked' ? 'Needs your answer'
+            : BUSY.includes(status) ? 'Working — still listening' : 'Listening';
+  return html`
+    <div class="control-row voice-mode">
+      <span class="voice-mode-status" role="status">${label}</span>
+      <span class="voice-mode-heard">${activity.speaking ? '' : heard}</span>
+      ${activity.speaking ? html`<button type="button" class="ctrl-btn ctrl-default" aria-label="Stop speaking" onclick=${() => voice.current.stopSpeaking()}>Stop</button>` : null}
+      <button type="button" class="ctrl-btn ctrl-default" onclick=${onEnd}>End voice</button>
+    </div>
+  `;
+}

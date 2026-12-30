@@ -43,6 +43,13 @@ KaTeX (MIT), served from the npm package at /vendor/npm/katex/.
 Copyright (c) 2013-2020 Khan Academy and other contributors.
 The npm package includes its own LICENSE; preserve it when distributing the package.
 
+@ricky0123/vad-web (ISC), served from the npm package at /vendor/npm/@ricky0123/vad-web/.
+Copyright (c) 2022-present ricky0123
+It includes the Silero VAD model (MIT), Copyright (c) 2020-present Silero Team.
+
+ONNX Runtime Web (MIT), served from the npm package at /vendor/npm/onnxruntime-web/.
+Copyright (c) Microsoft Corporation
+
 AmazingAng/old-coder (MIT)
 Copyright (c) 2026 amazingang
 Test honesty rules in modules/integrations/repo-quality.mjs.

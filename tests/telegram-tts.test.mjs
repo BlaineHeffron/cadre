@@ -11,6 +11,10 @@ describe('telegram tts', () => {
     );
   });
 
+  it('speaks a link by its text', () => {
+    assert.equal(cleanTextForSpeech('See [README.md](file:///srv/app/README.md) and [docs](https://example.com/a).'), 'See README.md and docs.');
+  });
+
   it('replaces code blocks with a placeholder', () => {
     assert.equal(
       cleanTextForSpeech('Before\n```js\nconst x = 1;\n```\nAfter'),

@@ -7,6 +7,7 @@ import { openSkillWriterWithDraft } from '../app/skill-drafts.mjs';
 import { LaunchSkillSelector } from './launch-skill-selector.mjs';
 import { SkillPromptComposer } from './skill-prompt-composer.mjs';
 import { appendTranscript, VoiceInput } from './voice-input.mjs';
+import { VoiceMode } from './voice-mode.mjs';
 
 function haptic(ms = 50) {
   if (navigator.vibrate) navigator.vibrate(ms);
@@ -75,9 +76,13 @@ export function AgentControlBar({
   keys = null,
   // While the bar offers answers, show only those, not the composer.
   answersOnly = false,
+  // Hands-free voice mode: { id, loadReply, loadStatus, onText }. It ends when the page moves to another session.
+  voice = null,
 }) {
   const descriptor = providerDescriptor(provider);
   const skillInsert = useRef(null);
+  const voiceSession = useSignal('');
+  const voiceOn = Boolean(voice) && voiceSession.value === voice.id;
   const showSlash = useSignal(false);
   const showKeys = useSignal(false);
   const selectedDelay = useSignal(0);
@@ -220,6 +225,10 @@ export function AgentControlBar({
       ` : null}
       ${keys && showKeys.value ? keys : null}
 
+      ${voiceOn ? html`
+        <${VoiceMode} status=${sessionStatus} loadReply=${voice.loadReply} loadStatus=${voice.loadStatus} onText=${voice.onText} onEnd=${() => { voiceSession.value = ''; }} />
+      ` : null}
+
       ${answersOnly && answering ? null : html`<form class="control-row-compose" onSubmit=${handleSubmit}>
         <div class="composer-box">
           <${SkillPromptComposer}
@@ -291,7 +300,13 @@ export function AgentControlBar({
           ${keys ? html`
             <button type="button" class="ctrl-btn" aria-pressed=${String(showKeys.value)} title="Terminal keys" onclick=${(e) => togglePanel(e, showKeys, '.terminal-keys-row button')}>Keys</button>
           ` : null}
-          <${VoiceInput} className="ctrl-btn" hotkey onResult=${(text) => { inputText.value = appendTranscript(inputText.value, text); }} />
+          ${voiceOn ? null : html`<${VoiceInput} className="ctrl-btn" hotkey onResult=${(text) => { inputText.value = appendTranscript(inputText.value, text); }} />`}
+          ${voice && !voiceOn && navigator.mediaDevices ? html`
+            <button type="button" class="ctrl-btn" aria-label="Voice mode" title="Voice mode: talk with the session hands-free"
+              disabled=${state?.capabilities?.canQueueMessage !== true} onclick=${() => { voiceSession.value = voice.id; }}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4" /></svg>
+            </button>
+          ` : null}
           <label class="ctrl-btn composer-delay">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
             ${selectedDelay.value ? html`<span>${selectedDelay.value === 'custom' ? 'Custom' : DELAY_OPTIONS.find((o) => o.value === selectedDelay.value)?.label}</span>` : null}

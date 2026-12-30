@@ -9,6 +9,7 @@ import { config } from '../../config.mjs';
 import { buildAudioRecordingStore, safeAudioRecording } from './recordings.mjs';
 import { expandHomePath, pruneStaleAudio, scanAudioInbox } from './ingest.mjs';
 import { defaultSessionLauncher } from '../fleet/index.mjs';
+import { speechChunks, synthesizeSpeech } from '../telegram/tts.mjs';
 
 function normalizeText(value) {
   return String(value || '').trim();
@@ -375,6 +376,20 @@ export async function audioPlugin(app, opts = {}) {
       return reply.code(502).send({ error: 'Transcription failed', code: 'transcription_failed' });
     } finally {
       transcribing = false;
+    }
+  });
+
+  // Voice mode asks for a reply part by part, so the first sentence plays while the rest is synthesized.
+  app.post('/api/audio/speech', async (req, reply) => {
+    const chunks = speechChunks(req.body?.text, 200, 40);
+    const chunk = chunks[Number(req.body?.part) || 0];
+    if (!chunk) return reply.code(400).send({ error: 'No speakable text', code: 'invalid_speech' });
+    try {
+      const audio = await synthesizeSpeech(chunk, { mp3: true });
+      return { audio: `data:audio/mpeg;base64,${audio.toString('base64')}`, parts: chunks.length };
+    } catch (error) {
+      log.warn({ reason: error.message }, 'Speech synthesis failed');
+      return reply.code(502).send({ error: 'Speech synthesis failed', code: 'speech_failed' });
     }
   });
 
