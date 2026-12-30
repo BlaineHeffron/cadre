@@ -1,5 +1,5 @@
-// The real engine: every offered voice through scripts/kokoro-tts.py. It needs uv, ffmpeg and about 2 GB of
-// downloads, so it runs only where CADRE_TTS_DIR names a model directory: CADRE_TTS_DIR=~/.dueno-fleet/tts
+// The real engine: every offered voice through scripts/kokoro-tts.py. It needs uv, ffmpeg and a finished
+// `scripts/kokoro-tts.py --setup`, so it runs only where CADRE_TTS_DIR names its directory: CADRE_TTS_DIR=~/.dueno-fleet/tts
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -14,10 +14,10 @@ test('every offered voice speaks, each differently', { skip: !process.env.CADRE_
   const dir = await mkdtemp(join(tmpdir(), 'cadre-kokoro-'));
   t.after(async () => { stopSpeechEngine(); await rm(dir, { recursive: true, force: true }); });
   const heard = new Set();
-  await synthesizeSpeech('Ready.', { voice: 'af_heart', timeoutMs: 900000 }); // A first run downloads.
-  for (const { id, label } of SPEECH_VOICES) {
+  // The same words for all, so only the voice can tell them apart.
+  for (const { id } of SPEECH_VOICES) {
     const file = join(dir, `${id}.ogg`);
-    const audio = await synthesizeSpeech(`Hi, this is ${label}. The migration is done and every check has passed.`, { voice: id });
+    const audio = await synthesizeSpeech('Hello. The migration is done and every check has passed.', { voice: id });
     await writeFile(file, audio);
     const pcm = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', file, '-f', 's16le', '-ac', '1', '-ar', '16000', '-']);
     const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2);

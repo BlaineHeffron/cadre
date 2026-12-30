@@ -8,7 +8,7 @@
 """Speech worker: Kokoro-82M (Apache-2.0 weights) on the GPU, or the CPU without one.
 
 Reads {"id", "text", "voice", "out"} lines on stdin, writes a WAV to "out" and answers {"id"} or {"id", "error"}.
-"--setup" only fetches the engine and model.
+"--setup" fetches the engine and model and exits; nothing else downloads them.
 """
 import hashlib
 import json
@@ -45,9 +45,11 @@ def main():
     replies = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)
     directory = os.environ.get("CADRE_TTS_DIR") or os.path.expanduser("~/.dueno-fleet/tts")
-    fetch(directory)
     if "--setup" in sys.argv:
+        fetch(directory)
         return
+    if not all(os.path.exists(os.path.join(directory, name)) for name in FILES):
+        raise SystemExit(f"no model in {directory}; run {__file__} --setup")
 
     import numpy as np
     import onnxruntime as ort

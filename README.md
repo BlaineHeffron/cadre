@@ -70,7 +70,8 @@ The Command Queue and Agents screenshots come from a live instance (the queue it
 ## Requirements
 
 - Node.js >= 22.19.0 (see `.node-version`; `npm run check:node` verifies it)
-- For spoken replies: [uv](https://docs.astral.sh/uv/) and `ffmpeg`. The first run downloads the
+- For spoken replies: [uv](https://docs.astral.sh/uv/) and `ffmpeg`. `scripts/kokoro-tts.py --setup`
+  (run by `scripts/server.sh restart`) downloads the
   [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) model (Apache-2.0) and its engine, about 2 GB, to
   `~/.dueno-fleet/tts` and uv's cache; an NVIDIA GPU is used when present, else the CPU.
 - `tmux` on `PATH`

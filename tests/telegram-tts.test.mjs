@@ -1,9 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { exec } from '../lib/exec.mjs';
 import { updateAgentProviderPreferences } from '../modules/agent/provider-preferences.mjs';
 import { cleanTextForSpeech, speechSynthesisAvailable, stopSpeechEngine, synthesizeSpeech } from '../modules/telegram/tts.mjs';
 import { fakeSpeechEngine } from './helpers/fake-speech-engine.mjs';
@@ -64,6 +65,27 @@ describe('telegram tts', () => {
     await assert.rejects(() => synthesizeSpeech('unanswered', { timeoutMs: 1000 }), /speech engine timed out/);
     await synthesizeSpeech('still here');
     assert.equal((await spoken()).at(-1).text, 'still here');
+  });
+
+  it('retires an engine that never becomes ready, and starts another', async (t) => {
+    const spoken = await engine(t);
+    const uv = join(process.env.PATH.split(':')[0], 'uv');
+    const working = await readFile(uv);
+    await writeFile(uv, '#!/bin/sh\nexec sleep 600\n');
+    await assert.rejects(() => synthesizeSpeech('hello', { timeoutMs: 100, startMs: 400 }), /still starting/);
+    await assert.rejects(() => synthesizeSpeech('hello', { timeoutMs: 5000 }), /speech engine stopped: did not start in time/);
+    await writeFile(uv, working);
+    await synthesizeSpeech('back again');
+    assert.equal((await spoken()).at(-1).text, 'back again');
+  });
+
+  it('counts a stalled conversion against the same time budget, and speaks the next reply', async (t) => {
+    await engine(t);
+    const stalled = (_cmd, _args, options) => exec('sleep', ['600'], options);
+    const started = Date.now();
+    await assert.rejects(() => synthesizeSpeech('hello', { execImpl: stalled, timeoutMs: 2000 }));
+    assert.ok(Date.now() - started < 4000);
+    assert.equal((await synthesizeSpeech('next')).subarray(0, 4).toString(), 'OggS');
   });
 
   it('reports why the engine stopped', async (t) => {

@@ -41,15 +41,21 @@ export function speechChunks(text = '', maxChars = MAX_SPEECH_CHARS, minChars = 
 // One engine process for every reply, so the model loads once. It takes requests in turn.
 let worker = null;
 
-function startWorker() {
+function startWorker(startMs = 60000) {
   if (worker) return worker;
+  // Offline: downloads belong to `kokoro-tts.py --setup`, so a start that takes long is stuck.
   // Its own process group: `uv run` is a parent of the engine, and a stuck engine must go too.
-  const child = spawn('uv', ['run', '--script', WORKER], { detached: true });
+  const child = spawn('uv', ['run', '--offline', '--script', WORKER], { detached: true });
   const pending = new Map();
   const current = { child, pending, sequence: 0 };
   let log = '';
+  const startLimit = setTimeout(() => {
+    log += '\ndid not start in time';
+    stopSpeechEngine(current);
+  }, startMs).unref();
   current.ready = new Promise((resolve, reject) => {
     const fail = (reason) => {
+      clearTimeout(startLimit);
       if (worker === current) worker = null;
       const error = new Error(`speech engine stopped: ${log.trim().split('\n').at(-1) || reason}`);
       reject(error);
@@ -59,7 +65,7 @@ function startWorker() {
     child.on('close', (code, signal) => fail(signal || code));
     createInterface({ input: child.stdout }).on('line', (line) => {
       const { ready, id, error } = JSON.parse(line);
-      if (ready) resolve();
+      if (ready) { clearTimeout(startLimit); resolve(); }
       else if (error) pending.get(id)?.reject(new Error(error));
       else pending.get(id)?.resolve();
     });
@@ -73,17 +79,17 @@ function startWorker() {
   return current;
 }
 
-export function stopSpeechEngine() {
-  if (!worker) return;
-  const { child } = worker;
-  worker = null;
-  try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+export function stopSpeechEngine(engine = worker) {
+  if (!engine) return;
+  if (worker === engine) worker = null;
+  try { process.kill(-engine.child.pid, 'SIGKILL'); } catch { /* already gone */ }
 }
 
 // Loads the model ahead of the first reply.
 export function warmSpeechEngine() {
   startWorker();
 }
+
 
 async function within(promise, ms, message) {
   let timer;
@@ -94,15 +100,15 @@ async function within(promise, ms, message) {
   }
 }
 
-async function runEngine(request, timeoutMs) {
-  const engine = startWorker();
-  // A first start downloads the engine, so a slow one is left running.
-  await within(engine.ready, timeoutMs, 'speech engine is still starting');
+// `timeLeft` is what remains of the caller's budget.
+async function runEngine(request, timeLeft, startMs) {
+  const engine = startWorker(startMs);
+  await within(engine.ready, timeLeft(), 'speech engine is still starting');
   const id = ++engine.sequence;
   const done = new Promise((resolve, reject) => { engine.pending.set(id, { resolve, reject }); });
   engine.child.stdin.write(`${JSON.stringify({ id, ...request })}\n`);
   try {
-    await within(done, timeoutMs, 'speech engine timed out');
+    await within(done, timeLeft(), 'speech engine timed out');
   } catch (error) {
     // The oldest request is the one being spoken; one still queued behind it says nothing about the engine.
     if (error.message === 'speech engine timed out' && worker === engine && engine.pending.keys().next().value === id) stopSpeechEngine();
@@ -134,16 +140,19 @@ export async function speechSynthesisAvailable({ execImpl = exec, force = false 
 }
 
 // Telegram voice notes must be Ogg Opus; browsers get MP3. Without `voice`, the one saved in Settings speaks.
-export async function synthesizeSpeech(text, { execImpl = exec, mp3 = false, voice, timeoutMs = 60000 } = {}) {
+// `timeoutMs` covers the whole call: engine start, speech and conversion.
+export async function synthesizeSpeech(text, { execImpl = exec, mp3 = false, voice, timeoutMs = 90000, startMs } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  const timeLeft = () => Math.max(1, deadline - Date.now());
   const speech = String(text || '').trim();
   if (!speech) throw new Error('no speakable text');
   const workDir = await mkdtemp(join(tmpdir(), 'telegram-tts-'));
   const wavPath = join(workDir, 'speech.wav');
   const outPath = join(workDir, mp3 ? 'speech.mp3' : 'speech.ogg');
   try {
-    await runEngine({ text: speech, voice: voice || (await getAgentProviderPreferences()).speechVoice, out: wavPath }, timeoutMs);
+    await runEngine({ text: speech, voice: voice || (await getAgentProviderPreferences()).speechVoice, out: wavPath }, timeLeft, startMs);
     const codec = mp3 ? ['-c:a', 'libmp3lame', '-b:a', '64k'] : ['-c:a', 'libopus', '-b:a', '48k'];
-    const convert = await execImpl('ffmpeg', ['-y', '-i', wavPath, ...codec, outPath], { timeout: 60000 });
+    const convert = await execImpl('ffmpeg', ['-y', '-i', wavPath, ...codec, outPath], { timeout: timeLeft() });
     if (convert.code !== 0) throw new Error(`ffmpeg failed: ${convert.stderr || convert.code}`);
     return await readFile(outPath);
   } finally {

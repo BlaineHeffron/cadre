@@ -61,7 +61,7 @@ install_agent_slice() {
 
 # Fetches the speech engine and model, so the first spoken reply does not wait for gigabytes.
 setup_speech() {
-    uv run --script "$(live_dir)/scripts/kokoro-tts.py" --setup || echo 'Speech engine unavailable; replies will not be spoken.' >&2
+    timeout -k 10 30m uv run --script "$(live_dir)/scripts/kokoro-tts.py" --setup || echo 'Speech engine unavailable; replies will not be spoken.' >&2
 }
 
 case "$ACTION" in
