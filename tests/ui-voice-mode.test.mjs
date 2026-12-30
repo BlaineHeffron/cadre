@@ -221,9 +221,17 @@ for (const view of [
     await page.evaluate(() => window.say(0.3, 1.3)); // "And so my fellow"
     await status.getByText('Waiting for you to finish…').waitFor();
     if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${view.name}-waiting.png`) });
-    await page.waitForTimeout(2500);
+    // A reply that arrives meanwhile does not play over the continuation.
+    state = { ...state, status: 'ready' };
+    messages.push({ role: 'assistant', text: 'Held back.', timestamp: Date.now() });
+    await until(async () => (await spoken()).at(-1) === 'Held back.', 'the reply was not prepared');
+    await page.waitForTimeout(500);
     assert.equal(inputs.length, heardBefore, 'sent in the middle of the sentence');
-    await page.evaluate(() => window.say());
+    const rest = page.evaluate(() => window.say(8.1, 2.6));
+    for (const end = Date.now() + 2000; Date.now() < end; await page.waitForTimeout(25)) {
+      assert.equal(await page.evaluate(() => window.audible()), false, 'the reply played over the speaker');
+    }
+    await rest;
     await until(() => inputs.length === heardBefore + 1, 'the continued sentence never arrived');
     const clips = (await readFile(join(dir, 'clips'), 'utf8')).trim().split('\n');
     assert.equal(clips.length, clipsBefore + 1);

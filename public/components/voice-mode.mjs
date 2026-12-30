@@ -32,7 +32,7 @@ function openVoice({ onText, onStatus, onError }) {
   let utterances = Promise.resolve();
   let speech = Promise.resolve();
   let quiet = Promise.resolve();
-  let endHearing = () => {};
+  let endHearing = null;
 
   // Another device's clip can hold the server's one transcriber; an utterance waits its turn.
   const transcribe = (blob) => transcribeBlob(blob).catch(async (error) => {
@@ -80,9 +80,12 @@ function openVoice({ onText, onStatus, onError }) {
       onStatus({ speaking: false });
     });
   };
+  // Replies wait while a turn is open, however often speech resumes within it.
   const setHearing = (hearing) => {
-    endHearing();
-    if (hearing) quiet = new Promise((resolve) => { endHearing = resolve; });
+    if (!hearing) {
+      endHearing?.();
+      endHearing = null;
+    } else if (!endHearing) quiet = new Promise((resolve) => { endHearing = resolve; });
     onStatus({ hearing, waiting: false });
   };
 
@@ -119,7 +122,10 @@ function openVoice({ onText, onStatus, onError }) {
       onFrameProcessed: (_probs, frame) => turns.frame(frame),
       onSpeechStart: () => { turns.speechStart(); setHearing(true); },
       onSpeechRealStart: stopSpeaking,
-      onVADMisfire: () => { if (!turns.misfire()) setHearing(false); },
+      onVADMisfire: () => {
+        if (!turns.misfire()) setHearing(false);
+        else onStatus({ waiting: true });
+      },
       onSpeechEnd: () => { onStatus({ waiting: true }); turns.pause(); },
     });
     judge = await loadTurnModel(ort, TURN_MODEL);
@@ -135,7 +141,7 @@ function openVoice({ onText, onStatus, onError }) {
     close() {
       closed = true;
       replies.abort();
-      endHearing();
+      endHearing?.();
       releaseMicrophone();
       // A start still under way finishes first, so its model is released too.
       ready.catch(() => {}).then(() => Promise.all([mic?.destroy(), judge?.release()])).catch(() => {}).finally(() => context.close());

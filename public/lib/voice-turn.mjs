@@ -1,7 +1,8 @@
 // End of turn by how the speech sounds: Pipecat's Smart Turn model (BSD-2-Clause) judges each pause.
 
-export const PAUSE_MS = 700; // Silence after which the model is asked.
-const FINISHED = 0.9; // The model's probability above which the turn is over at once.
+export const PAUSE_MS = 500; // Silence after which the model is asked.
+const SEND_MS = 700; // Silence after which a turn it calls finished is sent; the gap covers its running time.
+const FINISHED = 0.9; // The probability above which it calls the turn finished.
 
 const RATE = 16000;
 const N_FFT = 400;
@@ -95,28 +96,28 @@ const join = (frames) => {
   return audio;
 };
 
-// Gathers the voice detector's frames and speech events into turns. A pause the model calls finished ends the turn at
-// once; any other pause ends it after patienceMs of silence. onEnd gets the whole turn, pauses included.
-export function takeTurns({ judge, patienceMs, pauseMs = PAUSE_MS, onEnd, onError }) {
+// Gathers the voice detector's frames and speech events into turns. A turn the model calls finished ends after sendMs
+// of silence, any other after patienceMs. onEnd gets the whole turn, pauses included.
+export function takeTurns({ judge, patienceMs, pauseMs = PAUSE_MS, sendMs = SEND_MS, onEnd, onError }) {
   let lead = []; // The 800 ms before speech.
   let turn = null;
-  let paused = false; // Some speech of this turn has been heard out.
-  let silentMs = null; // null while speaking.
+  let silentMs = null; // Since the last speech; null until some speech of the turn has been heard out.
+  let speaking = false;
+  let finished = false;
   let generation = 0;
-  const end = () => {
-    const audio = join(turn);
+  const reset = () => {
     turn = null;
-    paused = false;
     silentMs = null;
-    lead = [];
+    speaking = false;
+    finished = false;
     generation += 1;
-    onEnd(audio);
   };
-  const pause = () => {
-    paused = true;
-    silentMs = pauseMs; // The voice detector reports a pause this long after the speech stopped.
-    const asked = generation += 1;
-    judge(join(turn)).then((finished) => { if (finished > FINISHED && asked === generation) end(); }).catch(onError);
+  const endIfDue = () => {
+    if (!turn || speaking || silentMs === null || silentMs < (finished ? sendMs : patienceMs)) return;
+    const audio = join(turn);
+    reset();
+    lead = [];
+    onEnd(audio);
   };
   return {
     frame(frame) {
@@ -128,19 +129,34 @@ export function takeTurns({ judge, patienceMs, pauseMs = PAUSE_MS, onEnd, onErro
       turn.push(frame);
       if (silentMs === null) return;
       silentMs += frame.length / 16;
-      if (silentMs >= patienceMs) end();
+      endIfDue();
     },
     speechStart() {
       turn ||= [...lead];
-      silentMs = null;
-      generation += 1;
+      speaking = true;
     },
-    pause,
-    // A sound too short to be speech: nothing to send by itself, and no reason to drop what was said before it.
+    // The voice detector reports a pause pauseMs after the speech stopped.
+    pause() {
+      speaking = false;
+      finished = false;
+      silentMs = pauseMs;
+      const asked = generation += 1;
+      // The model hears the silence there will be by the time its answer is used.
+      judge(join([...turn, new Float32Array((sendMs - pauseMs) * 16)])).then((probability) => {
+        if (asked !== generation) return;
+        finished = probability > FINISHED;
+        endIfDue();
+      }).catch(onError);
+    },
+    // A sound too short to be speech leaves the pause, its verdict and its deadline as they were.
     misfire() {
-      if (paused) pause();
-      else { turn = null; silentMs = null; }
-      return paused; // Whether a turn is still waiting.
+      speaking = false;
+      if (silentMs === null) {
+        reset();
+        return false;
+      }
+      endIfDue();
+      return turn !== null; // Whether a turn is still waiting.
     },
   };
 }

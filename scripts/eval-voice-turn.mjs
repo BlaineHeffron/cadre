@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Measures voice mode's end of turn on recorded clips, through the voice detector and turn model the browser runs.
-// Usage: node scripts/eval-voice-turn.mjs <dir> [patience seconds]
+// Usage: node scripts/eval-voice-turn.mjs <dir> [patience seconds] [--fixed]
+// --fixed measures what voice mode did before the turn model: every 800 ms of silence ends the turn.
+// The held-out clips are the ids in scripts/voice-turn-heldout.txt: of the English, non-synthetic clips in rows 0-99,
+// 1500-1599, ..., 28500-28599 of the data set's train split, those with an odd SHA-1 of the id (the even ones tuned).
 // <dir> holds the clips and rows.json: [{ file, endpoint_bool }], endpoint_bool false for a sentence cut off midway, as in
 // https://huggingface.co/datasets/pipecat-ai/smart-turn-data-v3.2-test. Needs ffmpeg.
 import { execFileSync } from 'node:child_process';
@@ -16,7 +19,10 @@ const { FrameProcessor } = vad('frame-processor.js');
 const { Silero } = vad('models/index.js');
 const { Message } = vad('messages.js');
 
-const [dir, patience = 4] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const fixed = args.includes('--fixed');
+const [dir, patience = 4] = args.filter((arg) => arg !== '--fixed');
+const pauseMs = fixed ? 800 : PAUSE_MS;
 const FRAME = 512;
 const silero = await Silero.new(ort, async () => readFileSync(require.resolve('@ricky0123/vad-web/dist/silero_vad_v6.onnx')).buffer);
 const judge = await loadTurnModel(ort, readFileSync(new URL('../public/models/smart-turn-v3.2-cpu.onnx', import.meta.url)));
@@ -27,20 +33,28 @@ async function run(audio) {
   let verdict = null;
   let now = 0;
   let lastSpeech = 0;
+  let readyAt = 0; // When the model's last verdict is there, its running time counted.
   const ends = [];
   const turns = takeTurns({
     patienceMs: patience * 1000,
+    ...(fixed ? { pauseMs, sendMs: pauseMs } : {}),
     judge: (samples) => {
+      if (fixed) return (verdict = Promise.resolve(1));
       const started = performance.now();
-      verdict = judge(samples).then((p) => { judgeMs.push(performance.now() - started); return p; });
+      const asked = now;
+      verdict = judge(samples).then((p) => {
+        judgeMs.push(performance.now() - started);
+        readyAt = asked + judgeMs.at(-1);
+        return p;
+      });
       return verdict;
     },
-    onEnd: () => ends.push({ at: now, speechEnd: lastSpeech }),
+    onEnd: () => ends.push({ at: now, sentAt: Math.max(now, readyAt) }),
     onError: (error) => { throw error; },
   });
   silero.reset_state();
   const processor = new FrameProcessor(silero.process, silero.reset_state, {
-    positiveSpeechThreshold: 0.3, negativeSpeechThreshold: 0.25, preSpeechPadMs: 800, redemptionMs: PAUSE_MS, minSpeechMs: 250, submitUserSpeechOnPause: false,
+    positiveSpeechThreshold: 0.3, negativeSpeechThreshold: 0.25, preSpeechPadMs: 800, redemptionMs: pauseMs, minSpeechMs: 250, submitUserSpeechOnPause: false,
   }, FRAME / 16);
   processor.resume();
   const input = new Float32Array(audio.length + 16000 * (Number(patience) + 2));
@@ -55,7 +69,7 @@ async function run(audio) {
       else if (event.msg === Message.VADMisfire) turns.misfire();
       else if (event.msg === Message.SpeechEnd) turns.pause();
     });
-    // The model takes under a quarter second; here its verdict lands before the next frame.
+    // The verdict lands before the next frame here; a turn is not sent sooner than the model would have answered.
     if (verdict) { await verdict; await null; verdict = null; }
   }
   return { ends, speechEnd: lastSpeech };
@@ -72,7 +86,7 @@ for (const row of JSON.parse(readFileSync(join(dir, 'rows.json')))) {
   const last = ends.at(-1);
   // A turn that ended while more of the clip was still to be spoken split the utterance.
   const split = ends.some((end) => end.at < speechEnd);
-  results.push({ ...row, split, waitMs: last.at - speechEnd });
+  results.push({ ...row, split, waitMs: last.sentAt - speechEnd });
 }
 
 const heard = results.filter((r) => !r.silent);
