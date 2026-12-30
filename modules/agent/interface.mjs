@@ -1,4 +1,3 @@
-import { resolve } from 'node:path';
 import { config } from '../../config.mjs';
 import { buildInternalBypassHeaders } from '../platform/auth.mjs';
 import { buildAgentProviderCatalog, resolveAgentProviderSelection } from './provider-interface.mjs';
@@ -291,15 +290,14 @@ export function buildAgentInterface({
     });
     const { selection } = await getSelection(rung || input);
     let requestedWorkDir = normalizeText(input.workDir);
-    // The personal agent writes its memory where it runs, so it runs only in its notes repository.
-    if (input.promptProfile === 'personal-agent') {
-      const { notesDir } = config.personalAgent;
-      if (flagEnabled(input.isolatedWorktree) || (requestedWorkDir && resolve(expandHomePath(requestedWorkDir)) !== notesDir)) {
-        const error = new Error(`The personal agent runs only in ${notesDir}, without an isolated worktree`);
+    // The personal agent runs in its notes repository; refused here before a worktree of it is made.
+    if (normalizeText(input.promptProfile) === 'personal-agent') {
+      if (flagEnabled(input.isolatedWorktree)) {
+        const error = new Error('The personal agent takes no isolated worktree');
         error.statusCode = 400;
         throw error;
       }
-      requestedWorkDir = notesDir;
+      requestedWorkDir ||= config.personalAgent.notesDir;
     }
     let sessionWorkDir = requestedWorkDir;
     let worktree = null;

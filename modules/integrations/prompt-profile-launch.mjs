@@ -1,8 +1,9 @@
 import { chmod, lstat, mkdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { config } from '../../config.mjs';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
-import { resolvePromptProfile } from './prompt-profile-catalog.mjs';
+import { PromptProfileError, resolvePromptProfile } from './prompt-profile-catalog.mjs';
 
 function text(value) {
   return String(value || '').trim();
@@ -42,10 +43,16 @@ export async function preparePromptProfileLaunch({
   promptProfile,
   backendType,
   sessionId,
+  workDir,
   codexHome = '',
   now = new Date(),
 } = {}) {
   const resolved = resolvePromptProfile({ promptProfile, now });
+  // The personal agent writes its memory where it runs. Every launch route prepares its prompt here.
+  const { notesDir } = config.personalAgent;
+  if (resolved.profileId === 'personal-agent' && resolve(workDir || '') !== notesDir) {
+    throw new PromptProfileError('prompt_profile_workdir', `The personal agent runs only in ${notesDir}`);
+  }
   if (!resolved.body) {
     return {
       resolved,

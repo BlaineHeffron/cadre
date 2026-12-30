@@ -798,7 +798,7 @@ export function AgentsPage({ focus = '' } = {}) {
           </div>
         ` : null}
       ` : html`
-      <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px">
+      <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px">
         <h1 class="page-title" style="margin-right:auto">Agents</h1>
         <button class="btn btn-icon" aria-label="Refresh" title="Refresh" onclick=${() => loadAgentSessions(loading, loadError)}>↻</button>
         ${personalAgentButton}

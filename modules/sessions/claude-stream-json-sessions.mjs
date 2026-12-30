@@ -176,7 +176,7 @@ export async function claudeStreamJsonSessionsPlugin(app, {
       error.statusCode = 503; error.code = `${kind}_mcp_credential_required`; throw error;
     }
     const promptLaunch = generation > 1 ? null : (await preparePromptProfileLaunch({
-      promptProfile: body.promptProfile, backendType: kind, sessionId: id,
+      promptProfile: body.promptProfile, backendType: kind, sessionId: id, workDir,
     })).prepared;
     const promptArgs = buildPromptLaunchArgs({ runtime: kind, promptLaunch });
     const headroom = await prepareHeadroomLaunch(kind);

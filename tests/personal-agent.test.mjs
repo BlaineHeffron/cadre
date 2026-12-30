@@ -17,6 +17,7 @@ import { agentInterfacePlugin } from '../modules/agent/interface.mjs';
 import { agentProviderPreferencesPlugin } from '../modules/agent/provider-preferences.mjs';
 import { commandCenterAIPlugin } from '../modules/integrations/command-center-ai.mjs';
 import { launchMcpToolScope } from '../modules/integrations/mcp-launch-preflight.mjs';
+import { preparePromptProfileLaunch } from '../modules/integrations/prompt-profile-launch.mjs';
 import { getPublicPromptProfileCatalog, resolvePromptProfile } from '../modules/integrations/prompt-profile-catalog.mjs';
 import { buildScheduledAgentStore } from '../modules/integrations/scheduled-agents.mjs';
 import { scheduledAgentsPlugin } from '../modules/integrations/scheduled-agents-plugin.mjs';
@@ -47,11 +48,14 @@ test('a personal agent session starts in the notes repository, with the prompt f
   assert.equal(launched[0].workDir, config.personalAgent.notesDir);
   assert.equal(launched[0].promptProfile, 'personal-agent');
   assert.equal(launchMcpToolScope({ promptProfile: 'personal-agent' }), 'full');
-  for (const conflict of [{ workDir: dir }, { isolatedWorktree: true }, { workDir: config.personalAgent.notesDir, isolatedWorktree: true }]) {
-    const refused = await app.inject({ method: 'POST', url: '/api/agents/sessions', payload: { promptProfile: 'personal-agent', ...conflict } });
+  for (const promptProfile of ['personal-agent', ' personal-agent ']) {
+    const refused = await app.inject({ method: 'POST', url: '/api/agents/sessions', payload: { promptProfile, isolatedWorktree: true } });
     assert.equal(refused.statusCode, 400, refused.body);
   }
   assert.equal(launched.length, 1);
+  for (const backendType of ['claude', 'codex']) {
+    await assert.rejects(preparePromptProfileLaunch({ promptProfile: ' personal-agent ', backendType, sessionId: 'p2', workDir: dir }), { code: 'prompt_profile_workdir' });
+  }
   assert.equal(getPublicPromptProfileCatalog().profiles.some((entry) => entry.id === 'personal-agent'), false);
 
   assert.match(resolvePromptProfile({ promptProfile: 'personal-agent' }).body, /read index\.md and the log entries added since the last "upkeep:" commit/);
