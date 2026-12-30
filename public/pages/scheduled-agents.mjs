@@ -7,6 +7,7 @@ import { addToast } from '../app/state.mjs';
 import { EmptyState, ErrorState, LoadingState } from '../components/page-state.mjs';
 import { McpCapabilitySelector } from '../components/mcp-capability-selector.mjs';
 import { LocalPath } from '../components/local-path.mjs';
+import { ModelSelect, loadModelCatalog } from '../components/provider-model-picker.mjs';
 
 const DEFAULT_FORM = {
   id: '',
@@ -174,6 +175,9 @@ function TaskCard({ task, state }) {
 
 function AddTaskForm({ state }) {
   const form = state.form.value;
+  const catalog = state.catalog.value;
+  // Before the catalog loads, the form still shows its own provider.
+  const providers = catalog.providers.length ? catalog.providers : [{ id: form.provider, label: form.provider }];
   const setForm = (patch) => { state.form.value = { ...state.form.value, ...patch }; };
   return html`
     <form class="card" onsubmit=${(event) => saveTask(state, event)}>
@@ -193,18 +197,21 @@ function AddTaskForm({ state }) {
         </label>
         <label>
           <span class="fleet-meta">Provider</span>
-          <select class="input" value=${form.provider} onchange=${(event) => setForm({ provider: event.currentTarget.value })}>
-            <option value="codex">codex</option>
-            <option value="claude">claude</option>
+          <select class="input" value=${form.provider} key=${providers.map((entry) => entry.id).join()}
+            onchange=${(event) => setForm({ provider: event.currentTarget.value, model: '' })}>
+            ${providers.map((entry) => html`<option value=${entry.id}>${entry.label}</option>`)}
           </select>
         </label>
         <label>
           <span class="fleet-meta">Model</span>
-          <input class="input" value=${form.model} placeholder="default" oninput=${(event) => setForm({ model: event.currentTarget.value })} />
+          <span style="display:grid">
+            <${ModelSelect} catalog=${catalog} provider=${form.provider} value=${form.model} unset="Provider default" label="Model"
+              onChange=${(model) => setForm({ model })} />
+          </span>
         </label>
         <label>
           <span class="fleet-meta">Interval hours</span>
-          <input class="input" type="number" min="0.0042" max="360" step="0.25" value=${form.intervalHours} oninput=${(event) => setForm({ intervalHours: event.currentTarget.value })} required />
+          <input class="input" type="number" min="0.0042" max="360" step="any" value=${form.intervalHours} oninput=${(event) => setForm({ intervalHours: event.currentTarget.value })} required />
         </label>
         <label>
           <span class="fleet-meta">Max runs</span>
@@ -240,9 +247,14 @@ export function ScheduledAgentsPage() {
   const stepBusy = useMemo(() => signal(false), []);
   const busyTask = useMemo(() => signal(''), []);
   const form = useMemo(() => signal({ ...DEFAULT_FORM }), []);
-  const state = { tasks, loading, error, formBusy, stepBusy, busyTask, form };
+  const catalog = useMemo(() => signal({ providers: [], models: {} }), []);
+  const catalogLoading = useMemo(() => signal(false), []);
+  const state = { tasks, loading, error, formBusy, stepBusy, busyTask, form, catalog };
 
-  useEffect(() => { loadTasks(state); }, []);
+  useEffect(() => {
+    loadTasks(state);
+    loadModelCatalog(catalog, catalogLoading);
+  }, []);
 
   return html`
     <div class="page fleet-page">

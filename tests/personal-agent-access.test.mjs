@@ -140,7 +140,7 @@ test('a Personal agent started from the browser has every tool and answers opera
   const waiting = await launch({ workDir: root });
   const listed = await personal.tools();
   // The others hold the same tool scope, so only the grant separates them below.
-  assert.deepEqual(monitorMcp.listTools().map((tool) => tool.name).filter((name) => !listed.includes(name)), []);
+  assert.deepEqual(mcp.tools.map((tool) => tool.name).filter((name) => !listed.includes(name)), []);
   assert.equal(isPersonalAgent(personal.principal), true);
   assert.equal(isPersonalAgent(claimed.principal), false);
 

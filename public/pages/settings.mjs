@@ -21,7 +21,7 @@ import {
   setBrowserNotificationsEnabled,
 } from '../app/notification-prefs.mjs';
 import { encodeQr, qrSvgPath } from '../lib/qrcodegen.mjs';
-import { loadModelCatalog, withDefaultModelChoice } from '../components/provider-model-picker.mjs';
+import { ModelSelect, loadModelCatalog } from '../components/provider-model-picker.mjs';
 import { MachinesCard } from '../components/machines.mjs';
 import { MAX_SHORT_LIST, NAV_ITEMS, navShortList, saveNavShortList } from '../components/nav.mjs';
 
@@ -110,21 +110,6 @@ function weeklyRubrics(trendDays = []) {
     }
   }
   return Object.entries(sums).map(([rubric, sum]) => ({ rubric, count: sum.count, passRate: sum.passed / sum.count }));
-}
-
-// The models the new-session picker offers for a provider, so every list here matches it.
-function ModelSelect({ catalog, provider, value, unset, label, disabled, onChange }) {
-  const key = provider === 'codex-app-server' ? 'codex' : provider;
-  const choices = withDefaultModelChoice(key, catalog.models[key], catalog);
-  // A saved model the provider no longer offers still shows as saved.
-  const shown = !value || choices.some((entry) => entry.id === value) ? choices : [...choices, { id: value, label: value }];
-  return html`
-    <select class="input" style="width:auto; max-width:100%" aria-label=${label} value=${value} disabled=${disabled} key=${shown.map((entry) => entry.id).join()}
-      onChange=${(e) => onChange(e.currentTarget.value)}>
-      <option value="">${unset}</option>
-      ${shown.map((entry) => html`<option value=${entry.id}>${entry.label || entry.id}</option>`)}
-    </select>
-  `;
 }
 
 // A saved provider and model pair under jobProviders; no saved provider means `unset`.

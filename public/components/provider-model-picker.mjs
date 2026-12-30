@@ -87,6 +87,21 @@ export async function loadModelCatalog(modelCatalogState, modelCatalogLoading) {
   }
 }
 
+// The models the new-session picker offers for a provider, so every list here matches it.
+export function ModelSelect({ catalog, provider, value, unset, label, disabled, onChange }) {
+  const key = provider === 'codex-app-server' ? 'codex' : provider;
+  const choices = withDefaultModelChoice(key, catalog.models[key], catalog);
+  // A saved model the provider no longer offers still shows as saved.
+  const shown = !value || choices.some((entry) => entry.id === value) ? choices : [...choices, { id: value, label: value }];
+  return html`
+    <select class="input" style="width:auto; max-width:100%" aria-label=${label} value=${value} disabled=${disabled} key=${shown.map((entry) => entry.id).join()}
+      onChange=${(e) => onChange(e.currentTarget.value)}>
+      <option value="">${unset}</option>
+      ${shown.map((entry) => html`<option value=${entry.id}>${entry.label || entry.id}</option>`)}
+    </select>
+  `;
+}
+
 // `value` is { provider, model, thinkingLevel }; onChange gets the whole next value. `afterProvider`
 // renders between the provider and model fields (the new-session form's Run on).
 export function ProviderModelFields({ catalog, value, onChange, promptProfile = '', afterProvider = null }) {

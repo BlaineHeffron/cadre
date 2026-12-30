@@ -12,7 +12,7 @@ import { buildAgentModelCatalog } from '../modules/agent-bus/routes.mjs';
 import { buildAgentProviderCatalog } from '../modules/agent/provider-interface.mjs';
 import { agentProviderPreferencesPlugin } from '../modules/agent/provider-preferences.mjs';
 import { getPublicPromptProfileCatalog } from '../modules/integrations/prompt-profile-catalog.mjs';
-import { MODEL_CATALOG, catalogModels } from '../modules/sessions/models.mjs';
+import { MODEL_CATALOG } from '../modules/sessions/models.mjs';
 
 test('a default saved in Settings is what the new-session form offers, even when the form opens before the catalog loads', { skip: !process.env.CHROMIUM_BIN, timeout: 30000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'cadre-ui-models-'));
@@ -31,8 +31,9 @@ test('a default saved in Settings is what the new-session form offers, even when
     import { AgentsPage } from '/pages/agents.mjs';
     import { DashboardPage } from '/pages/dashboard.mjs';
     import { SettingsPage } from '/pages/settings.mjs';
+    import { ScheduledAgentsPage } from '/pages/scheduled-agents.mjs';
     isAuthenticated.value = true;
-    render(h({ agents: AgentsPage, dashboard: DashboardPage, settings: SettingsPage }['${req.params.page}'], {}), document.getElementById('app'));
+    render(h({ agents: AgentsPage, dashboard: DashboardPage, settings: SettingsPage, scheduled: ScheduledAgentsPage }['${req.params.page}'], {}), document.getElementById('app'));
   </script>`)));
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -73,8 +74,30 @@ test('a default saved in Settings is what the new-session form offers, even when
     assert.deepEqual(listed[provider], await picker.getByLabel('Model').locator('option').allInnerTexts(), provider);
   }
 
+  // The schedule form offers the same providers and models, and a provider change drops the model picked for the last one.
+  await page.goto(`${origin}/fixture/scheduled`);
+  const schedule = page.locator('form', { hasText: 'Add scheduled agent' });
+  const scheduleProvider = schedule.locator('label', { hasText: 'Provider' }).locator('select').first();
+  const scheduleModel = schedule.getByRole('combobox', { name: 'Model' });
+  await scheduleModel.locator('option[value="gpt-6.1-sol"]').waitFor({ state: 'attached' });
+  assert.deepEqual(await scheduleProvider.locator('option').evaluateAll((all) => all.map((el) => el.value)), offered);
+  for (const provider of offered) {
+    await scheduleProvider.selectOption(provider);
+    assert.deepEqual((await scheduleModel.locator('option').allInnerTexts()).slice(1), listed[provider], provider);
+  }
+  await scheduleProvider.selectOption('codex');
+  await scheduleModel.selectOption('gpt-6.1-sol');
+  await scheduleProvider.selectOption('claude');
+  assert.equal(await scheduleModel.inputValue(), '');
+  await scheduleModel.selectOption('claude-haiku-5-5');
+  await schedule.getByLabel('Workdir').fill('/tmp/x');
+  await schedule.getByLabel('Prompt').fill('check');
+  await Promise.all([page.waitForResponse(/agents\/scheduled$/), schedule.getByRole('button', { name: 'Save' }).click()]);
+  const { provider, model } = posted.pop();
+  assert.deepEqual([provider, model], ['claude', 'claude-haiku-5-5']);
+
   holding = true;
-  await page.reload();
+  await page.goto(`${origin}/fixture/agents`);
   await page.getByRole('button', { name: 'New session', exact: true }).first().click();
   const form = page.locator('form.new-agent-form');
   assert.equal(await form.getByLabel('Model').innerText(), 'Loading models...');

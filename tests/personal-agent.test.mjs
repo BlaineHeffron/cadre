@@ -186,6 +186,29 @@ test('notes upkeep runs daily at the set time on the saved provider and model, u
   assert.equal(mine().length, 2);
 });
 
+test('upkeep skips a stored task whose notes repository is gone or no longer configured', async (t) => {
+  const notesDir = await tempDir(t);
+  const elsewhere = await tempDir(t);
+  execFileSync('git', ['-C', elsewhere, 'init', '-q']);
+  let clock = Date.now();
+  const store = buildScheduledAgentStore({ stateStore: { load: async () => null, save: async () => {} }, now: () => clock });
+  const launched = [];
+  const app = Fastify();
+  t.after(() => app.close());
+  await app.register(scheduledAgentsPlugin, {
+    store, config: { enabled: false }, rootConfig: { ...config, personalAgent: { notesDir } }, now: () => clock,
+    sessionLauncher: async (input) => { launched.push(input.workDir); return { id: 'u1', backendType: 'claude' }; },
+  });
+  // A directory that is no repository, then a repository other than the configured one.
+  for (const workDir of [notesDir, elsewhere]) {
+    await store.register({ id: 'sched_personal_agent_notes_daily', workDir, prompt: 'Upkeep', intervalSeconds: 86400, nextRunAtEpochMs: clock });
+    clock += 1;
+    const step = await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' });
+    assert.equal(step.json().tasks[0].action, 'notesUnavailable', step.body);
+  }
+  assert.deepEqual(launched, []);
+});
+
 test('a personal agent launch takes the provider and model saved in Settings, unless it names its own', async (t) => {
   process.env.AGENT_PROVIDER_PREFERENCES_FILE = join(await tempDir(t), 'preferences.json');
   const app = Fastify();

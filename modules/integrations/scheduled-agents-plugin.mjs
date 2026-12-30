@@ -830,10 +830,18 @@ async function defaultReadUpstreamManifest() {
   return readFile(resolve(OWN_CHECKOUT, SKILLS_UPSTREAM_MANIFEST_REL), 'utf8');
 }
 
+function isNotesRepo(rootConfig, dir) {
+  const notesDir = rootConfig.personalAgent?.notesDir;
+  return Boolean(notesDir) && resolve(dir || '') === resolve(notesDir) && existsSync(resolve(notesDir, '.git'));
+}
+
 function buildShouldLaunchDispatcher({ rootConfig, gitRunner, lsRemoteRunner, readManifest, logger } = {}) {
   return async (task, context = {}) => {
-    // Notes go stale with time, so upkeep runs every day, changes or not.
-    if (task?.id === NOTES_UPKEEP_TASK_ID) return { launch: true };
+    // Notes go stale with time, so upkeep runs every day, changes or not. A stored task can outlive its repository, and
+    // the session prunes, commits and pushes, so it runs only in the configured notes repository.
+    if (task?.id === NOTES_UPKEEP_TASK_ID) {
+      return isNotesRepo(rootConfig, task.workDir) ? { launch: true } : { launch: false, action: 'notesUnavailable' };
+    }
     if (task?.id === SKILLS_UPSTREAM_TASK_ID) {
       return shouldLaunchSkillsUpstreamTask(task, {
         ...context,
@@ -1450,9 +1458,8 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
   }
   // Register the notes upkeep where the notes repository exists; an operator-cancelled task stays cancelled.
   const notesDir = rootConfig.personalAgent?.notesDir;
-  const hasNotes = Boolean(notesDir) && existsSync(resolve(notesDir, '.git'));
   const notesUpkeepInput = { id: NOTES_UPKEEP_TASK_ID, workDir: notesDir, prompt: NOTES_UPKEEP_PROMPT, intervalSeconds: 86400, mcpProfile: 'dueno' };
-  if (sourceConfig.enabled === true && hasNotes) {
+  if (sourceConfig.enabled === true && isNotesRepo(rootConfig, notesDir)) {
     const existing = await store.get(NOTES_UPKEEP_TASK_ID);
     if (!existing) await store.register({ ...notesUpkeepInput, nextRunAtEpochMs: now() + DAY_MS });
     else if (existing.status === 'active') await store.update(NOTES_UPKEEP_TASK_ID, notesUpkeepInput);
@@ -1500,7 +1507,7 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
     if (typeof enabled !== 'boolean' || (time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))) {
       return reply.code(400).send({ error: 'enabled must be a boolean and time HH:MM' });
     }
-    if (!hasNotes) return reply.code(400).send({ error: `No notes repository at ${notesDir}` });
+    if (!isNotesRepo(rootConfig, notesDir)) return reply.code(400).send({ error: `No notes repository at ${notesDir}` });
     const existing = await store.get(NOTES_UPKEEP_TASK_ID);
     const at = time || existing?.metadata?.time;
     const task = {
