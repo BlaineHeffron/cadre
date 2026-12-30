@@ -52,7 +52,16 @@ for (const view of [
       for (const socket of sockets) socket.send(JSON.stringify({ channel: 'claude:session:a1', type: 'content', data: { content: 'pane', state } }));
     };
     let workletFails = false;
-    app.addHook('onRequest', async (req, reply) => { if (workletFails && req.url.endsWith('vad.worklet.bundle.min.js')) return reply.code(503).send('failed'); });
+    let turnModel = null; // Set to hold the turn model's download, or to 'fails'.
+    let turnModelAsked = false;
+    app.addHook('onRequest', async (req, reply) => {
+      if (workletFails && req.url.endsWith('vad.worklet.bundle.min.js')) return reply.code(503).send('failed');
+      if (req.url.includes('smart-turn')) {
+        turnModelAsked = true;
+        if (turnModel === 'fails') return reply.code(503).send('failed');
+        await turnModel;
+      }
+    });
     await app.register(fastifyWebsocket);
     app.get('/ws', { websocket: true }, (socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
     await app.register(audioPlugin, { config: {}, store: {}, sessionLauncher: {} });
@@ -86,7 +95,38 @@ for (const view of [
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(() => {
       // The microphone is a stream the test speaks into; what the page plays is also metered.
+      // Every model session the page opens, with how often it was released.
+      window.models = [];
+      let vad;
+      Object.defineProperty(window, 'vad', {
+        get: () => vad,
+        set: (library) => {
+          const create = library.MicVAD.new;
+          const spied = new WeakSet();
+          library.MicVAD.new = (options) => create({
+            ...options,
+            ortConfig: (runtime) => {
+              options.ortConfig(runtime);
+              const { InferenceSession } = runtime;
+              if (spied.has(InferenceSession)) return;
+              spied.add(InferenceSession);
+              const open = InferenceSession.create.bind(InferenceSession);
+              InferenceSession.create = async (...args) => {
+                const session = await open(...args);
+                const model = { released: 0 };
+                window.models.push(model);
+                const release = session.release.bind(session);
+                session.release = () => { model.released += 1; return release(); };
+                return session;
+              };
+            },
+          });
+          vad = library;
+        },
+      });
+      window.asked = 0;
       navigator.mediaDevices.getUserMedia = async () => {
+        window.asked += 1;
         const context = new AudioContext({ sinkId: { type: 'none' } });
         const microphone = context.createMediaStreamDestination();
         const clip = await context.decodeAudioData(await (await fetch('/speech.mp3')).arrayBuffer());
@@ -133,11 +173,44 @@ for (const view of [
     const start = page.getByRole('button', { name: 'Voice mode', exact: true });
     const released = () => page.evaluate(() => window.microphone.readyState === 'ended');
 
+    const releasedOnce = async (count, what) => {
+      await until(() => page.evaluate((n) => window.models.length === n && window.models.every((m) => m.released > 0), count), `${what} kept a model`);
+      assert.deepEqual(await page.evaluate(() => window.models.map((m) => m.released)), Array(count).fill(1));
+      await page.evaluate(() => { window.models.length = 0; });
+    };
+
     // A start that fails after the microphone opened releases it.
     workletFails = true;
     await start.click();
     await page.getByText(/^Voice mode: /).waitFor();
     await until(released, 'a failed start kept the microphone open');
+    await releasedOnce(2, 'a failed start');
+    workletFails = false;
+
+    // Ended while the turn model loads: the microphone is never asked for.
+    const askedBefore = await page.evaluate(() => window.asked);
+    let loaded;
+    turnModel = new Promise((resolve) => { loaded = resolve; });
+    turnModelAsked = false;
+    await start.click();
+    await until(() => turnModelAsked, 'the turn model was never requested');
+    await page.getByRole('button', { name: 'End voice' }).click();
+    loaded();
+    await releasedOnce(2, 'an early end');
+    assert.equal(await page.evaluate(() => window.asked), askedBefore);
+
+    // Neither is it when that model cannot be loaded.
+    turnModel = 'fails';
+    await start.click();
+    await releasedOnce(1, 'a failed model load');
+    assert.equal(await page.evaluate(() => window.asked), askedBefore);
+    turnModel = null;
+
+    // A refused microphone releases both models.
+    await page.evaluate(() => { window.permission = Promise.reject(new DOMException('refused', 'NotAllowedError')); window.permission.catch(() => {}); });
+    await start.click();
+    await releasedOnce(2, 'a refused microphone');
+    workletFails = true;
 
     // So does ending voice mode before the microphone is granted, even when that start then fails.
     await page.evaluate(() => { window.microphone = null; window.permission = new Promise((resolve) => { window.grant = resolve; }); });
@@ -147,6 +220,7 @@ for (const view of [
     await page.evaluate(() => window.grant());
     await until(released, 'a late grant kept the microphone open');
     workletFails = false;
+    await releasedOnce(2, 'ending before the grant');
 
     // The log cannot be read at first; its old reply is still not read out later.
     logFailure = { status: 500, code: 'transcript_read_failed' };
@@ -265,6 +339,7 @@ for (const view of [
     assert.ok(waited > 1500 && waited < 3500, `patience of 2 s waited ${waited} ms`);
     await page.getByRole('button', { name: 'End voice' }).click();
     await until(released, 'the microphone stayed open');
+    await releasedOnce(2, 'a normal end');
 
     // In a session without a log yet, the first reply is read out.
     setState({ status: 'ready', interaction: null });

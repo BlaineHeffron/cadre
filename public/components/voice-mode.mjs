@@ -102,6 +102,7 @@ function openVoice({ onText, onStatus, onError }) {
 
   const ready = (async () => {
     await import(`${VAD_DIST}bundle.min.js`); // UMD: sets window.vad
+    if (closed) return; // Checked after each load, so an ended voice mode never asks for the microphone.
     const { MicVAD, utils } = window.vad;
     let ort; // The voice detector's runtime, which runs the turn model too.
     mic = await MicVAD.new({
@@ -128,7 +129,9 @@ function openVoice({ onText, onStatus, onError }) {
       },
       onSpeechEnd: () => { onStatus({ waiting: true }); turns.pause(); },
     });
+    if (closed) return;
     judge = await loadTurnModel(ort, TURN_MODEL);
+    if (closed) return;
     turns = takeTurns({ judge, patienceMs: patienceMs(), onEnd: (samples) => send(samples, utils), onError });
     await mic.start();
     await context.resume();
@@ -144,7 +147,8 @@ function openVoice({ onText, onStatus, onError }) {
       endHearing?.();
       releaseMicrophone();
       // A start still under way finishes first, so its model is released too.
-      ready.catch(() => {}).then(() => Promise.all([mic?.destroy(), judge?.release()])).catch(() => {}).finally(() => context.close());
+      // MicVAD.destroy() throws before releasing the model of one that never started.
+      ready.catch(() => {}).then(() => Promise.all([mic?.destroy().catch(() => mic.model.release()), judge?.release()])).catch(() => {}).finally(() => context.close());
     },
   };
 }
