@@ -10,6 +10,6 @@ A new session reads the index and the log entries upkeep has not folded in yet. 
 | `projects/<name>.md` | Per-project notes |
 | `log/YYYY-MM-DD.md` | Append-only dated log each session adds to |
 
-Where that repository exists and the scheduled-agent pump runs, the task `sched_personal_agent_notes_daily` starts a session once a day, if the repository has uncommitted changes, to fold the log into the notes, commit the notes files and push. Cancel the task to turn it off.
+Where that repository exists and the scheduled-agent pump runs, the task `sched_personal_agent_notes_daily` starts a session every day to fold the log into the notes, prune stale notes and state files, commit and push. Settings → Personal Agent sets its switch, time of day and provider/model, as well as the provider/model of new Personal agent sessions.
 
-It answers Command Queue items with the dueno tools. Cadre still refuses agents on operator actions and session prompts; answer those on screen.
+It has every Cadre MCP tool. When the operator starts it from the browser, it may also answer operator actions and session prompts, which Cadre refuses other agents. The grant is held in server memory for the session: a resume keeps it, a handoff passes it on, and a Cadre restart drops it, so start a new session after one. Only a granted session shows in the Command Center panel. The rule to confirm a merge, deploy or deletion is part of its prompt only: Cadre does not enforce it, so text the agent reads could steer it past that rule.

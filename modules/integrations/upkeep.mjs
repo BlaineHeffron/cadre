@@ -59,9 +59,9 @@ async function limitStop(request, session, now) {
   return hook.activity === 'provider_limit' && { text: hook.detail, at: hook.last_hook_event_at, id: String(hook.last_hook_event_at) };
 }
 
-function nextLocalHour(at, hour) {
+export function nextLocalHour(at, hour, minute = 0) {
   const next = new Date(at);
-  next.setHours(hour, 0, 0, 0);
+  next.setHours(hour, minute, 0, 0);
   if (next.getTime() <= at) next.setDate(next.getDate() + 1);
   return next.getTime();
 }

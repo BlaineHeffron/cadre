@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { buildAgentProviderCatalog, isModelCompatibleWithProvider, listAgentProviderDefinitions } from './provider-interface.mjs';
-import { MODEL_CATALOG, catalogModels, defaultModelForProvider, isCatalogModel, preferencesFile } from '../sessions/models.mjs';
+import { buildAgentProviderCatalog, isLaunchableModel, listAgentProviderDefinitions } from './provider-interface.mjs';
+import { defaultModelForProvider, findModel, isSelectableModel, preferencesFile } from '../sessions/models.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { legacyRootStatePath } from '../ops/runtime-state.mjs';
 import { SPEECH_VOICES } from '../../public/lib/speech-voices.mjs';
@@ -16,7 +16,7 @@ You are the operator's personal agent for this machine. Today is {{date}}, {{tim
 - Before your first reply, read index.md and the log entries added since the last "upkeep:" commit, then whatever notes the task needs.
 - Read live state (sessions, rooms, coordinators, Command Queue) from Cadre with the dueno tools. Never write Cadre state, statuses or ids into notes; record only what stays true, such as a decision the operator made.
 - Every session adds to today's log, log/YYYY-MM-DD.md. The conversation can end after any reply, so before you finish one, append what a later session needs. Leave at least one line on what the conversation covered, even with no decision. Only append, and do not commit.
-- You may answer open Command Queue items with what the operator chose. Items Cadre refuses (operator actions, session prompts) are answered on screen.
+- You may answer open Command Queue items, including operator actions and session prompts, with what the operator chose.
 - Replies may be read aloud: be brief and plain.`;
 
 const DEFAULT_PREFERENCES = Object.freeze({
@@ -40,28 +40,37 @@ const isSpeechVoice = (id) => SPEECH_VOICES.some((voice) => voice.id === id);
 
 // Jobs whose provider/model come from envProviderModel in config.mjs; Settings can override each one.
 export const JOB_PROVIDER_KEYS = ['githubAgents', 'fleetHygiene', 'dependencyWatch', 'skillsUpstream', 'jobOpportunities', 'repoQuality', 'architectureWatch'];
+// The same kind of pair for the personal agent and its notes upkeep, which have no env default.
+const PAIR_KEYS = [...JOB_PROVIDER_KEYS, 'personalAgent', 'notesUpkeep'];
 
 function jobProviderProblem(entry) {
   if (!listAgentProviderDefinitions().some((definition) => definition.id === entry?.provider)) return 'provider must be a known agent provider';
-  if (entry.model != null && (typeof entry.model !== 'string' || (entry.model && !isModelCompatibleWithProvider(entry.provider, entry.model)))) {
-    return `model must be empty or a ${entry.provider} model`;
-  }
+  if (entry.model != null && (typeof entry.model !== 'string' || entry.model !== entry.model.trim() || findModel(entry.provider, entry.model)?.removed)) return modelProblem(entry);
   return '';
 }
 
+const modelProblem = ({ provider }) => `model must be empty or a ${provider} model`;
+
+// Checked on save only: discovery may be needed, and a saved pair must survive it being unavailable.
+async function newPairProblem(entry) {
+  return jobProviderProblem(entry) || (entry.model && !await isLaunchableModel(entry.provider, entry.model) ? modelProblem(entry) : '');
+}
+
 function normalizeJobProviders(input = {}) {
-  return Object.fromEntries(JOB_PROVIDER_KEYS
+  return Object.fromEntries(PAIR_KEYS
     .filter((job) => input?.[job] && !jobProviderProblem(input[job]))
     .map((job) => [job, { provider: input[job].provider, model: input[job].model || '' }]));
 }
 
 // { <ladder>: { <role>: [{ provider, model }, ...] } }, most preferred rung first; see model-ladders.mjs.
-function ladderProblem(roles) {
+async function ladderProblem(roles) {
   if (!roles || typeof roles !== 'object' || Array.isArray(roles) || !Object.keys(roles).length) return 'must map at least one role to a list of rungs';
   for (const [role, rungs] of Object.entries(roles)) {
     if (!Array.isArray(rungs) || !rungs.length) return `${role} must be a non-empty list of { provider, model }`;
-    const problem = rungs.map((rung, index) => jobProviderProblem(rung) && `${role}[${index}] ${jobProviderProblem(rung)}`).find(Boolean);
-    if (problem) return problem;
+    for (const [index, rung] of rungs.entries()) {
+      const problem = await newPairProblem(rung);
+      if (problem) return `${role}[${index}] ${problem}`;
+    }
   }
   return '';
 }
@@ -78,7 +87,6 @@ function normalizeModelLadders(input = {}) {
   return ladders;
 }
 
-const MODEL_CHOICES = Object.fromEntries(Object.keys(MODEL_CATALOG).map((provider) => [provider, catalogModels(provider)]));
 const validRate = (value) => typeof value === 'number' && value >= 0 && value <= 1;
 
 // The Command Center layout: panel order and the hidden panels, both by id; null shows every panel.
@@ -95,11 +103,11 @@ function normalizePreferences(input = {}) {
     headroomEnabled: input?.headroomEnabled !== false,
     // null falls back to the env defaults in config.githubAgents.
     graderSampleRate: validRate(input?.graderSampleRate) ? input.graderSampleRate : null,
-    graderModel: isCatalogModel('claude', input?.graderModel) ? input.graderModel : null,
+    graderModel: isSelectableModel('claude', input?.graderModel) ? input.graderModel : null,
     claudeCodeMode: input?.claudeCodeMode === true,
     commandCenter: validLayout(input?.commandCenter) ? { order: input.commandCenter.order, hidden: input.commandCenter.hidden } : null,
     // A saved model the catalog has since removed is dropped, so the catalog default applies.
-    defaultModels: Object.fromEntries(Object.entries(input?.defaultModels || {}).filter(([provider, model]) => isCatalogModel(provider, model))),
+    defaultModels: Object.fromEntries(Object.entries(input?.defaultModels || {}).filter(([provider, model]) => isSelectableModel(provider, model))),
     jobProviders: normalizeJobProviders(input?.jobProviders),
     modelLadders: normalizeModelLadders(input?.modelLadders),
     // '' means the built-in prompt.
@@ -126,7 +134,6 @@ function defaultMetadata(preferences) {
     preferredSingleAgent: preferredSingleAgent(normalized),
     preferredSingleProvider: preferredSingleProvider(normalized),
     providerCatalog: buildAgentProviderCatalog(normalized),
-    modelChoices: MODEL_CHOICES,
   };
 }
 
@@ -190,18 +197,20 @@ export async function updateAgentProviderPreferences(input = {}, { storeFile } =
   if (input.graderSampleRate != null && !validRate(input.graderSampleRate)) {
     throw new TypeError('graderSampleRate must be a number from 0 to 1, or null for the env default');
   }
-  if (input.graderModel != null && !isCatalogModel('claude', input.graderModel)) {
-    throw new TypeError(`graderModel must be one of ${MODEL_CHOICES.claude.map((entry) => entry.id).join(', ')}, or null for the env default`);
+  if (input.graderModel != null && !(isSelectableModel('claude', input.graderModel) && await isLaunchableModel('claude', input.graderModel))) {
+    throw new TypeError('graderModel must be a claude model, or null for the env default');
   }
   for (const [provider, model] of Object.entries(input.defaultModels || {})) {
-    if (model !== null && !isCatalogModel(provider, model)) throw new TypeError(`defaultModels.${provider} must be a ${provider} model in the catalog, or null for the catalog default`);
+    if (model !== null && !(isSelectableModel(provider, model) && await isLaunchableModel(provider, model))) throw new TypeError(`defaultModels.${provider} must be a ${provider} model in the catalog, or null for the catalog default`);
   }
   for (const [job, entry] of Object.entries(input.jobProviders || {})) {
-    const problem = !JOB_PROVIDER_KEYS.includes(job) ? 'is not a known job' : entry === null ? '' : jobProviderProblem(entry);
+    const problem = !PAIR_KEYS.includes(job) ? 'is not a known job' : entry === null ? ''
+      : entry.provider === 'deepseek' && !JOB_PROVIDER_KEYS.includes(job) ? 'cannot run on DeepSeek, which takes no prompt or MCP profile'
+        : await newPairProblem(entry);
     if (problem) throw new TypeError(`jobProviders.${job} ${problem}, or null for the env default`);
   }
   for (const [name, roles] of Object.entries(input.modelLadders || {})) {
-    const problem = roles === null ? '' : ladderProblem(roles);
+    const problem = roles === null ? '' : await ladderProblem(roles);
     if (problem) throw new TypeError(`modelLadders.${name} ${problem}, or null to remove the ladder`);
   }
   if (input.personalAgentPrompt !== undefined && (typeof input.personalAgentPrompt !== 'string' || input.personalAgentPrompt.length > 20_000)) {
@@ -229,14 +238,24 @@ export async function resolveGraderSettings(defaults = {}, { storeFile } = {}) {
   return { sampleRate: saved.graderSampleRate ?? defaults.sampleRate ?? 0, model: saved.graderModel ?? defaults.model };
 }
 
-// Settings > the job's current env/code pair; a disabled provider runs on the Claude default with one warning. Read on every launch.
-export async function resolveJobProviderModel(job, pair = {}, { storeFile, logger = console } = {}) {
-  const preferences = await getAgentProviderPreferences({ storeFile });
+// The enabled providers that can run the Personal agent and upkeep: DeepSeek takes no prompt or MCP profile.
+const agentProviders = (preferences) => preferences.availableProviders.filter((id) => id !== 'deepseek'
+  && listAgentProviderDefinitions().find((definition) => definition.id === id)?.supportsInteractiveSessions !== false);
+
+/** Whether the Personal agent or upkeep must be given a pair: one is saved, or the unnamed launch's default cannot run it. */
+export const needsAgentPair = (preferences, job) => Boolean(preferences.jobProviders?.[job])
+  || !agentProviders(preferences).includes(preferences.preferredSingleProvider || 'codex');
+
+// Settings > the job's current env/code pair; a disabled provider runs on an enabled one (Claude first) with one warning. Read on every launch.
+export async function resolveJobProviderModel(job, pair = {}, { storeFile, logger = console, preferences: given } = {}) {
+  const preferences = given || await getAgentProviderPreferences({ storeFile });
   const chosen = preferences.jobProviders[job] || { provider: pair.provider || '', model: pair.model || '' };
   if (preferences.availableProviders.includes(chosen.provider)) return chosen;
-  const model = defaultModelForProvider('claude');
-  logger.warn(`${job}: provider ${chosen.provider || '(none)'} is disabled; running on claude/${model}`);
-  return { provider: 'claude', model };
+  const usable = agentProviders(preferences);
+  const provider = usable.includes('claude') ? 'claude' : usable[0] || 'claude';
+  const model = defaultModelForProvider(provider);
+  logger.warn(`${job}: provider ${chosen.provider || '(none)'} is disabled; running on ${provider}/${model}`);
+  return { provider, model };
 }
 
 export function availableSpawnTypes(preferences = DEFAULT_PREFERENCES, capabilityOptions = {}) {

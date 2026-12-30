@@ -1,6 +1,6 @@
 import { config as appConfig } from '../../config.mjs';
 import { resolveCompatibleProviderModelPair } from '../agent/provider-interface.mjs';
-import { resolveJobProviderModel } from '../agent/provider-preferences.mjs';
+import { getAgentProviderPreferences, needsAgentPair, resolveJobProviderModel } from '../agent/provider-preferences.mjs';
 import {
   buildScheduledAgentStore,
   resolveIdleSessionGraceMs,
@@ -53,7 +53,7 @@ import {
   shouldDispatchRepoQualityFix,
 } from './repo-quality.mjs';
 import { expandSkillTokens } from './launch-skills.mjs';
-import { buildUpkeepJobs } from './upkeep.mjs';
+import { buildUpkeepJobs, nextLocalHour } from './upkeep.mjs';
 import { buildDelegatedScheduledAgentInput } from '../agent-bus/coordinator-policy.mjs';
 import { buildImprovePrompt, hasFailingRubric } from '../sessions/session-grading.mjs';
 
@@ -69,8 +69,7 @@ const JOB_OPPORTUNITIES_TASK_ID = 'sched_job_opportunities_daily';
 const DEFAULT_JOB_OPPORTUNITIES_INTERVAL_SECONDS = 86400;
 const SESSION_IMPROVE_TASK_ID = 'sched_session_improve_daily';
 const NOTES_UPKEEP_TASK_ID = 'sched_personal_agent_notes_daily';
-const NOTES_FILES = ['index.md', 'projects', 'log'];
-const NOTES_UPKEEP_PROMPT = 'Upkeep of the personal agent notes in this repository. Follow AGENTS.md. Fold the log entries added since the last "upkeep:" commit into the notes and index.md, without editing the log. Commit only index.md, projects/ and log/ as "upkeep: <summary>" and push.';
+const NOTES_UPKEEP_PROMPT = 'Upkeep of the personal agent notes in this repository. Follow AGENTS.md. Fold the log entries added since the last "upkeep:" commit into the notes and index.md. Then prune what is stale: outdated notes, log files already folded in and state files no longer needed. Keep the notes compact. Commit as "upkeep: <summary>", leaving no uncommitted changes, and push if there is a remote.';
 const DAY_MS = 86_400_000;
 const SKILLS_UPSTREAM_BRANCH_PREFIX = 'dueno-fleet/skill-sync';
 const ARCHITECTURE_WATCH_TASK_ID = 'sched_architecture_watch_daily';
@@ -831,12 +830,17 @@ async function defaultReadUpstreamManifest() {
   return readFile(resolve(OWN_CHECKOUT, SKILLS_UPSTREAM_MANIFEST_REL), 'utf8');
 }
 
+function isNotesRepo(rootConfig, dir) {
+  const notesDir = rootConfig.personalAgent?.notesDir;
+  return Boolean(notesDir) && resolve(dir || '') === resolve(notesDir) && existsSync(resolve(notesDir, '.git'));
+}
+
 function buildShouldLaunchDispatcher({ rootConfig, gitRunner, lsRemoteRunner, readManifest, logger } = {}) {
   return async (task, context = {}) => {
-    // Sessions leave their notes uncommitted, so a clean repository has nothing new.
+    // Notes go stale with time, so upkeep runs every day, changes or not. A stored task can outlive its repository, and
+    // the session prunes, commits and pushes, so it runs only in the configured notes repository.
     if (task?.id === NOTES_UPKEEP_TASK_ID) {
-      const { code, stdout } = await exec('git', ['-C', task.workDir, 'status', '--porcelain', '--', ...NOTES_FILES]);
-      return code === 0 && stdout.trim() ? { launch: true } : { launch: false, action: code === 0 ? 'noNewNotes' : 'notesUnreadable' };
+      return isNotesRepo(rootConfig, task.workDir) ? { launch: true } : { launch: false, action: 'notesUnavailable' };
     }
     if (task?.id === SKILLS_UPSTREAM_TASK_ID) {
       return shouldLaunchSkillsUpstreamTask(task, {
@@ -1362,12 +1366,24 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
       return { skip: true, action: 'failed' };
     }
   }
+  async function launchNotesUpkeep(input) {
+    const options = { ...opts.preferences, logger: opts.log || app.log };
+    const preferences = await getAgentProviderPreferences(options);
+    // Unsaved, the launch takes its own default when that can run upkeep.
+    const pair = needsAgentPair(preferences, 'notesUpkeep')
+      ? await resolveJobProviderModel('notesUpkeep', {}, { ...options, preferences }) : { provider: undefined, model: undefined };
+    const session = await jobLauncher({ ...input, ...pair });
+    // Keeps the set time of day across daylight saving changes.
+    const { time } = (await store.get(NOTES_UPKEEP_TASK_ID)).metadata;
+    return time ? { ...session, nextRunAtEpochMs: nextTimeOfDay(time) } : session;
+  }
+  const nextTimeOfDay = (time) => nextLocalHour(now(), ...time.split(':').map(Number));
+
   // Every job launch resolves its provider/model here: the Settings value, else the job's current env/code pair
   // (not the pair stored on the task at registration).
   const sessionLauncher = async (input = {}) => {
     if (upkeepJobs[input.taskId]) return runUpkeep(input.taskId);
-    // The store defaults a task to codex, which Settings may have disabled; unnamed, the launch picks an enabled provider.
-    if (input.taskId === NOTES_UPKEEP_TASK_ID) return jobLauncher({ ...input, provider: undefined, model: undefined });
+    if (input.taskId === NOTES_UPKEEP_TASK_ID) return launchNotesUpkeep(input);
     const job = JOB_BY_TASK_ID[input.taskId];
     if (!job) return jobLauncher(input);
     return jobLauncher({ ...input, ...await resolveJobProviderModel(job, jobProviderPair(rootConfig, job), { ...opts.preferences, logger: opts.log || app.log }) });
@@ -1443,11 +1459,11 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
   }
   // Register the notes upkeep where the notes repository exists; an operator-cancelled task stays cancelled.
   const notesDir = rootConfig.personalAgent?.notesDir;
-  if (sourceConfig.enabled === true && notesDir && existsSync(resolve(notesDir, '.git'))) {
+  const notesUpkeepInput = { id: NOTES_UPKEEP_TASK_ID, workDir: notesDir, prompt: NOTES_UPKEEP_PROMPT, intervalSeconds: 86400, mcpProfile: 'dueno' };
+  if (sourceConfig.enabled === true && isNotesRepo(rootConfig, notesDir)) {
     const existing = await store.get(NOTES_UPKEEP_TASK_ID);
-    const input = { id: NOTES_UPKEEP_TASK_ID, workDir: notesDir, prompt: NOTES_UPKEEP_PROMPT, intervalSeconds: 86400, mcpProfile: 'dueno' };
-    if (!existing) await store.register({ ...input, nextRunAtEpochMs: now() + DAY_MS });
-    else if (existing.status === 'active') await store.update(NOTES_UPKEEP_TASK_ID, input);
+    if (!existing) await store.register({ ...notesUpkeepInput, nextRunAtEpochMs: now() + DAY_MS });
+    else if (existing.status === 'active') await store.update(NOTES_UPKEEP_TASK_ID, notesUpkeepInput);
   }
   loop.start();
 
@@ -1484,6 +1500,24 @@ export async function scheduledAgentsPlugin(app, opts = {}) {
       return reply.code(404).send({ error: 'Scheduled agent task not found', code: 'scheduled_agent_not_found' });
     }
     return safeTask(task);
+  });
+
+  // The Settings switch and time of day for the notes upkeep; time is local HH:MM.
+  app.put('/api/agents/scheduled/notes-upkeep', async (req, reply) => {
+    const { enabled, time } = req.body || {};
+    if (typeof enabled !== 'boolean' || (time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))) {
+      return reply.code(400).send({ error: 'enabled must be a boolean and time HH:MM' });
+    }
+    if (!isNotesRepo(rootConfig, notesDir)) return reply.code(400).send({ error: `No notes repository at ${notesDir}` });
+    const existing = await store.get(NOTES_UPKEEP_TASK_ID);
+    const at = time || existing?.metadata?.time;
+    const task = {
+      ...notesUpkeepInput,
+      status: enabled ? 'active' : 'canceled',
+      nextRunAtEpochMs: at ? nextTimeOfDay(at) : now() + DAY_MS,
+      metadata: { ...existing?.metadata, ...(at ? { time: at } : {}) },
+    };
+    return safeTask(await (existing ? store.update(NOTES_UPKEEP_TASK_ID, task) : store.register(task)));
   });
 
   app.post('/api/agents/scheduled/step-now', async () => {

@@ -14,6 +14,7 @@ import {
   AGENT_BUS_MCP_IN_PROCESS_CONTEXT_HEADER,
   consumeAgentBusMcpInProcessRequestContext,
   currentAgentBusMcpAuthContext,
+  getAgentBusCredentialStore,
 } from '../agent-bus/mcp-auth.mjs';
 
 const AUTH_MAX_FAILURES = 10;
@@ -224,6 +225,9 @@ export function buildInternalBypassHeaders({
 
 export const HUB_OPERATOR_HEADER = 'x-cadre-hub-operator';
 
+// The sessions the operator started as the Personal agent are the only agents with operator authority.
+export const isPersonalAgent = (principal) => getAgentBusCredentialStore().isPersonalAgent(principal);
+
 export function permissionAuthorityForRequest(request, {
   tool = '',
   scope = 'permission.approve',
@@ -240,11 +244,13 @@ export function permissionAuthorityForRequest(request, {
   // A hub relays an operator's answer to a worker with its worker credential, and flags it only after its own check.
   const operatorApproved = auth?.authenticated === true
     && (principal?.type === 'ui' || (principal?.type === 'hub-peer' && auth.hubOperator === true));
-  const decision = operatorApproved || automationApproved ? 'allowed' : 'denied';
+  const personalAgent = auth?.authenticated === true && isPersonalAgent(principal);
+  const decision = operatorApproved || personalAgent || automationApproved ? 'allowed' : 'denied';
   const audit = {
     actor: principal ? `${principal.kind}:${principal.sessionId}` : 'unauthenticated',
     principalType: principal?.type || 'unknown',
-    policy: operatorApproved ? (principal.type === 'hub-peer' ? 'hub_relayed_operator' : 'authenticated_operator') : (policy || 'none'),
+    policy: operatorApproved ? (principal.type === 'hub-peer' ? 'hub_relayed_operator' : 'authenticated_operator')
+      : (personalAgent ? 'personal_agent' : (policy || 'none')),
     tool: String(tool || ''),
     scope: String(scope || ''),
     risk: String(risk || ''),

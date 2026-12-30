@@ -1,12 +1,13 @@
 import { h } from 'preact';
 import { html } from 'htm/preact';
 import { signal } from '@preact/signals';
-import { useEffect, useMemo } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo } from 'preact/hooks';
 import { api } from '../app/api.mjs';
 import { addToast } from '../app/state.mjs';
 import { EmptyState, ErrorState, LoadingState } from '../components/page-state.mjs';
 import { McpCapabilitySelector } from '../components/mcp-capability-selector.mjs';
 import { LocalPath } from '../components/local-path.mjs';
+import { ModelSelect, loadModelCatalog } from '../components/provider-model-picker.mjs';
 
 const DEFAULT_FORM = {
   id: '',
@@ -174,7 +175,15 @@ function TaskCard({ task, state }) {
 
 function AddTaskForm({ state }) {
   const form = state.form.value;
+  const catalog = state.catalog.value;
+  // Before the catalog loads, the form still shows its own provider.
+  const providers = catalog.providers.length ? catalog.providers : [{ id: form.provider, label: form.provider }];
   const setForm = (patch) => { state.form.value = { ...state.form.value, ...patch }; };
+  // The form's default provider may be disabled, on first load and again after a save resets the form.
+  const offered = catalog.providers.some((entry) => entry.id === form.provider);
+  useLayoutEffect(() => {
+    if (!offered && catalog.providers.length) setForm({ provider: catalog.providers[0].id, model: '' });
+  }, [offered, catalog]);
   return html`
     <form class="card" onsubmit=${(event) => saveTask(state, event)}>
       <div class="card-header">
@@ -182,7 +191,7 @@ function AddTaskForm({ state }) {
           <h2 class="card-title" style="font-size:var(--fs-md)">Add scheduled agent</h2>
           <div class="fleet-meta">Fresh session each run. No external sends unless the prompt explicitly asks and you approve inside the session.</div>
         </div>
-        <button class="btn" disabled=${state.formBusy.value}>
+        <button class="btn" disabled=${state.formBusy.value || !offered}>
           ${state.formBusy.value ? 'Saving...' : 'Save'}
         </button>
       </div>
@@ -193,18 +202,21 @@ function AddTaskForm({ state }) {
         </label>
         <label>
           <span class="fleet-meta">Provider</span>
-          <select class="input" value=${form.provider} onchange=${(event) => setForm({ provider: event.currentTarget.value })}>
-            <option value="codex">codex</option>
-            <option value="claude">claude</option>
+          <select class="input" value=${form.provider} key=${providers.map((entry) => entry.id).join()}
+            onchange=${(event) => setForm({ provider: event.currentTarget.value, model: '' })}>
+            ${providers.map((entry) => html`<option value=${entry.id}>${entry.label}</option>`)}
           </select>
         </label>
         <label>
           <span class="fleet-meta">Model</span>
-          <input class="input" value=${form.model} placeholder="default" oninput=${(event) => setForm({ model: event.currentTarget.value })} />
+          <span style="display:grid">
+            <${ModelSelect} catalog=${catalog} provider=${form.provider} value=${form.model} unset="Provider default" label="Model"
+              onChange=${(model) => setForm({ model })} />
+          </span>
         </label>
         <label>
           <span class="fleet-meta">Interval hours</span>
-          <input class="input" type="number" min="0.0042" max="360" step="0.25" value=${form.intervalHours} oninput=${(event) => setForm({ intervalHours: event.currentTarget.value })} required />
+          <input class="input" type="number" min="0.0042" max="360" step="any" value=${form.intervalHours} oninput=${(event) => setForm({ intervalHours: event.currentTarget.value })} required />
         </label>
         <label>
           <span class="fleet-meta">Max runs</span>
@@ -240,9 +252,14 @@ export function ScheduledAgentsPage() {
   const stepBusy = useMemo(() => signal(false), []);
   const busyTask = useMemo(() => signal(''), []);
   const form = useMemo(() => signal({ ...DEFAULT_FORM }), []);
-  const state = { tasks, loading, error, formBusy, stepBusy, busyTask, form };
+  const catalog = useMemo(() => signal({ providers: [], models: {} }), []);
+  const catalogLoading = useMemo(() => signal(false), []);
+  const state = { tasks, loading, error, formBusy, stepBusy, busyTask, form, catalog };
 
-  useEffect(() => { loadTasks(state); }, []);
+  useEffect(() => {
+    loadTasks(state);
+    loadModelCatalog(catalog, catalogLoading);
+  }, []);
 
   return html`
     <div class="page fleet-page">

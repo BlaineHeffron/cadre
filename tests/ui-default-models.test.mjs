@@ -31,13 +31,16 @@ test('a default saved in Settings is what the new-session form offers, even when
     import { AgentsPage } from '/pages/agents.mjs';
     import { DashboardPage } from '/pages/dashboard.mjs';
     import { SettingsPage } from '/pages/settings.mjs';
+    import { ScheduledAgentsPage } from '/pages/scheduled-agents.mjs';
     isAuthenticated.value = true;
-    render(h({ agents: AgentsPage, dashboard: DashboardPage, settings: SettingsPage }['${req.params.page}'], {}), document.getElementById('app'));
+    render(h({ agents: AgentsPage, dashboard: DashboardPage, settings: SettingsPage, scheduled: ScheduledAgentsPage }['${req.params.page}'], {}), document.getElementById('app'));
   </script>`)));
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  app.get('/api/agent-bus/model-catalog', async () => { await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}), listAgyModelsImpl: async () => catalogModels('agy') }); });
-  app.get('/api/agents/providers', () => ({ providers: buildAgentProviderCatalog({}, { agyAvailable: true }) }));
+  let holding = false;
+  let providerPrefs = {};
+  app.get('/api/agent-bus/model-catalog', async () => { if (holding) await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}), listAgyModelsImpl: async () => [...catalogModels('agy'), { id: 'gemini-discovered', label: 'Discovered Gemini' }] }); });
+  app.get('/api/agents/providers', () => ({ providers: buildAgentProviderCatalog(providerPrefs, { agyAvailable: true }) }));
   app.get('/api/agents/prompt-profiles', () => getPublicPromptProfileCatalog());
   const posted = [];
   app.post('/api/*', (req) => { posted.push(req.body); return { id: 'x1' }; });
@@ -53,10 +56,63 @@ test('a default saved in Settings is what the new-session form offers, even when
   await page.goto(`${origin}/fixture/settings`);
   const setting = page.getByRole('combobox', { name: 'codex default model' });
   await page.getByText(`In use: ${MODEL_CATALOG.codex.defaultModel}.`).waitFor();
-  assert.deepEqual(await setting.locator('option').allInnerTexts(), ['Catalog default', ...catalogModels('codex').map((entry) => entry.label)]);
   await setting.selectOption('gpt-6.1-sol');
   await page.getByText('In use: gpt-6.1-sol.').waitFor();
 
+  // Every list in Settings offers what the new-session form offers, for every enabled provider.
+  const listed = {};
+  for (const name of await page.getByRole('combobox', { name: / default model$/ }).evaluateAll((all) => all.map((el) => el.getAttribute('aria-label')))) {
+    listed[name.replace(' default model', '')] = (await page.getByRole('combobox', { name }).locator('option').allInnerTexts()).slice(1);
+  }
+  await page.goto(`${origin}/fixture/agents`);
+  await page.getByRole('button', { name: 'New session', exact: true }).first().click();
+  const picker = page.locator('form.new-agent-form');
+  await picker.locator('option[value="gpt-6.1-sol"]').waitFor({ state: 'attached' });
+  const offered = await picker.getByLabel('Provider').locator('option').evaluateAll((all) => all.map((el) => el.value));
+  assert.deepEqual(Object.keys(listed), offered);
+  // Only discovery offers this one: a failed discovery would leave both lists on the same fallback.
+  assert.ok(listed.agy.includes('Discovered Gemini'), listed.agy.join());
+  for (const provider of offered) {
+    await picker.getByLabel('Provider').selectOption(provider);
+    assert.deepEqual(listed[provider], await picker.getByLabel('Model').locator('option').allInnerTexts(), provider);
+  }
+
+  // The schedule form offers the same providers and models, and a provider change drops the model picked for the last one.
+  await page.goto(`${origin}/fixture/scheduled`);
+  const schedule = page.locator('form', { hasText: 'Add scheduled agent' });
+  const scheduleProvider = schedule.locator('label', { hasText: 'Provider' }).locator('select').first();
+  const scheduleModel = schedule.getByRole('combobox', { name: 'Model' });
+  await scheduleModel.locator('option[value="gpt-6.1-sol"]').waitFor({ state: 'attached' });
+  assert.deepEqual(await scheduleProvider.locator('option').evaluateAll((all) => all.map((el) => el.value)), offered);
+  for (const provider of offered) {
+    await scheduleProvider.selectOption(provider);
+    assert.deepEqual((await scheduleModel.locator('option').allInnerTexts()).slice(1), listed[provider], provider);
+  }
+  await scheduleProvider.selectOption('codex');
+  await scheduleModel.selectOption('gpt-6.1-sol');
+  await scheduleProvider.selectOption('claude');
+  assert.equal(await scheduleModel.inputValue(), '');
+  await scheduleModel.selectOption('claude-haiku-5-5');
+  await schedule.getByLabel('Workdir').fill('/tmp/x');
+  await schedule.getByLabel('Prompt').fill('check');
+  await Promise.all([page.waitForResponse(/agents\/scheduled$/), schedule.getByRole('button', { name: 'Save' }).click()]);
+  const { provider, model } = posted.pop();
+  assert.deepEqual([provider, model], ['claude', 'claude-haiku-5-5']);
+
+  // With the form's default provider disabled, it saves an offered one without a Provider pick, also after a save.
+  providerPrefs = { codexEnabled: false };
+  await page.goto(`${origin}/fixture/scheduled`);
+  const save = schedule.getByRole('button', { name: 'Save' });
+  for (const round of ['first', 'after a save']) {
+    await schedule.getByLabel('Workdir').fill('/tmp/x');
+    await schedule.getByLabel('Prompt').fill('check');
+    await Promise.all([page.waitForResponse(/agents\/scheduled$/), save.click()]);
+    assert.equal(posted.pop().provider, 'claude', round);
+    await page.waitForFunction(() => document.querySelector('textarea').value === '');
+  }
+  providerPrefs = {};
+
+  holding = true;
   await page.goto(`${origin}/fixture/agents`);
   await page.getByRole('button', { name: 'New session', exact: true }).first().click();
   const form = page.locator('form.new-agent-form');

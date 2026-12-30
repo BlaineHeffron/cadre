@@ -32,6 +32,18 @@ async function makeStoreFile() {
 }
 
 describe('agent provider preferences', () => {
+  it('refuses blank or padded model ids, and drops ones already saved', async () => {
+    const storeFile = await makeStoreFile();
+    for (const body of [{ defaultModels: { claude: '   ' } }, { graderModel: '   ' }, { graderModel: ' claude-haiku-5-5' },
+      { jobProviders: { personalAgent: { provider: 'claude', model: '   ' } } }]) {
+      await assert.rejects(updateAgentProviderPreferences(body, { storeFile }), undefined, JSON.stringify(body));
+    }
+    await writeFile(storeFile, JSON.stringify({ defaultModels: { claude: '   ' }, graderModel: '  ',
+      jobProviders: { notesUpkeep: { provider: 'claude', model: '  ' } } }));
+    const loaded = await getAgentProviderPreferences({ storeFile });
+    assert.deepEqual([loaded.defaultModels, loaded.graderModel, loaded.jobProviders], [{}, null, {}]);
+  });
+
   it('toggles every provider off, on and off again through the Settings route', async () => {
     const storeFile = await makeStoreFile();
     const app = Fastify();
@@ -124,7 +136,6 @@ describe('session grading settings', () => {
     const initial = (await app.inject({ method: 'GET', url: '/api/agent-provider-preferences' })).json();
     assert.equal(initial.graderSampleRate, null);
     assert.deepEqual(initial.graderDefaults, env);
-    assert.ok(initial.modelChoices.claude.some((entry) => entry.id === 'claude-haiku-5-5'));
     assert.deepEqual(await resolveGraderSettings(env, { storeFile }), env);
 
     for (const body of [{ graderSampleRate: 1.5 }, { graderSampleRate: -0.1 }, { graderSampleRate: '0.5' }, { graderModel: 'gpt-6.1-sol' }]) {
@@ -194,7 +205,7 @@ describe('model ladder settings', () => {
   it('drops only the saved rung that is no longer valid', async () => {
     const storeFile = await makeStoreFile();
     await writeFile(storeFile, JSON.stringify({ codexEnabled: false, modelLadders: {
-      cheap: { default: [{ provider: 'codex', model: 'gpt-retired' }, ladder.default[0]], reviewer: [null] }, broken: 7 } }));
+      cheap: { default: [{ provider: 'codex', model: 'gpt-5.3-codex' }, ladder.default[0]], reviewer: [null] }, broken: 7 } }));
     const loaded = await getAgentProviderPreferences({ storeFile });
     assert.equal(loaded.codexEnabled, false);
     assert.deepEqual(loaded.modelLadders, { cheap: { default: [ladder.default[0]] } });

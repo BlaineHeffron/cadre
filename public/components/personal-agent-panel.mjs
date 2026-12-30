@@ -1,5 +1,5 @@
 import { html } from 'htm/preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { route } from 'preact-router';
 import { api } from '../app/api.mjs';
 import { addToast, sessionStoreForKind } from '../app/state.mjs';
@@ -7,6 +7,8 @@ import { providerDescriptor } from '../app/providers.mjs';
 import { loadUnifiedAgentSessions, sessionCreatedAt } from '../app/agent-session-nav.mjs';
 import { launchPersonalAgent } from '../pages/agents.mjs';
 import { BUSY, sessionVoice, VoiceMode } from './voice-mode.mjs';
+
+const GRANT_POLL_MS = 5000;
 
 const LABELS = {
   off: 'Not running',
@@ -18,12 +20,26 @@ const LABELS = {
   unknown: 'State unknown',
 };
 
-// The newest live Personal agent session, from the pushed session lists.
-function personalAgentSession() {
-  return ['claude', 'codex', 'pi', 'agy']
+// The newest live Personal agent session, from the pushed session lists. Any launch may name the profile, so only one
+// the server granted counts.
+function usePersonalAgentSession() {
+  const candidates = ['claude', 'codex', 'pi', 'agy']
     .flatMap((kind) => sessionStoreForKind(kind).value.map((session) => ({ ...session, kind })))
     .filter((session) => session.promptProfile === 'personal-agent' && !session.sessionEnded)
-    .sort((a, b) => sessionCreatedAt(b) - sessionCreatedAt(a))[0];
+    .sort((a, b) => sessionCreatedAt(b) - sessionCreatedAt(a));
+  const [granted, setGranted] = useState('');
+  const ids = candidates.map((session) => `${session.kind}:${session.id}`).join();
+  useEffect(() => {
+    if (!ids) return undefined;
+    // A grant can follow the listing, and a server restart drops it, with no change to the list: keep asking. A failed
+    // request leaves the last answer until the next one.
+    const load = () => api.get('/agents/personal')
+      .then((data) => setGranted((data.sessions || []).map((entry) => `${entry.kind}:${entry.sessionId}`).join()), () => {});
+    load();
+    const timer = setInterval(load, GRANT_POLL_MS);
+    return () => clearInterval(timer);
+  }, [ids]);
+  return candidates.find((session) => granted.split(',').includes(`${session.kind}:${session.id}`));
 }
 
 // Voice mode, while on, knows more than the session status does.
@@ -39,7 +55,7 @@ function phaseOf(session, voice) {
 }
 
 export function PersonalAgentPanel() {
-  const session = personalAgentSession();
+  const session = usePersonalAgentSession();
   // Keyed, so voice mode chosen for one session never carries to another.
   return html`<${SessionPanel} key=${session?.id || ''} session=${session} />`;
 }

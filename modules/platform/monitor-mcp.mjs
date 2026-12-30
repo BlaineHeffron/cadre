@@ -128,24 +128,24 @@ export function buildMonitorMcpServer({ requestImpl }) {
     return normalizeAgentProvider(value);
   }
 
-  function modelForParticipantProvider(provider, participantModel = '', defaultModel = '') {
+  async function modelForParticipantProvider(provider, participantModel = '', defaultModel = '') {
     const explicitModel = String(participantModel || '').trim();
     if (explicitModel) {
-      assertMcpProviderModel(provider, explicitModel);
+      await assertMcpProviderModel(provider, explicitModel);
       return explicitModel;
     }
 
     const fallbackModel = String(defaultModel || '').trim();
     if (!fallbackModel) return '';
     try {
-      assertMcpProviderModel(provider, fallbackModel);
+      await assertMcpProviderModel(provider, fallbackModel);
       return fallbackModel;
     } catch {
       return '';
     }
   }
 
-  function normalizeParticipant(participant = {}, defaults = {}) {
+  async function normalizeParticipant(participant = {}, defaults = {}) {
     const sessionId = String(participant.session_id || participant.sessionId || '').trim();
     const ladder = defaults.ladder || '';
     const selection = resolveAgentProviderSelection({
@@ -153,7 +153,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
       model: '',
       fallbackProvider: defaults.provider || '',
     });
-    const model = modelForParticipantProvider(selection.provider, participant.model, defaults.model);
+    const model = await modelForParticipantProvider(selection.provider, participant.model, defaults.model);
     // With no provider or model, the bootstrap route picks a rung of the given or inherited ladder.
     const open = defaults.roomSpawn === true && !sessionId && !participant.provider && !participant.kind && !participant.model && (ladder || !defaults.model);
     const kind = open ? '' : selection.backendType;
@@ -198,11 +198,11 @@ export function buildMonitorMcpServer({ requestImpl }) {
     };
   }
 
-  function normalizeManagerLoopRoles(participants = [], defaults = {}, controlMode = 'manager') {
+  async function normalizeManagerLoopRoles(participants = [], defaults = {}, controlMode = 'manager') {
     if (!Array.isArray(participants) || participants.length < 1 || participants.length > 2) {
       throw new Error('participants must contain one or two entries');
     }
-    const normalized = participants.map((participant) => normalizeParticipant(participant, defaults));
+    const normalized = await Promise.all(participants.map((participant) => normalizeParticipant(participant, defaults)));
     const roles = normalized.map((participant, index) => ({
       ...participant,
       role: String(participants[index]?.role || '').trim().toLowerCase(),
@@ -510,7 +510,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
         additionalProperties: false,
       },
       handler: async ({ provider, ladder, role, workDir, displayName, model, thinkingLevel, initialPrompt, parentThreadId, returnResults = false, machine, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, codeMode }) => {
-        if (provider || model) assertMcpProviderModel(provider, model);
+        if (provider || model) await assertMcpProviderModel(provider, model);
         const returnToSpawner = returnResults === true && !parentThreadId;
         const result = await request('/api/agents/sessions', {
           method: 'POST',
@@ -560,7 +560,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
         additionalProperties: false,
       },
       handler: async ({ session_id, provider, model, thinkingLevel }) => {
-        assertMcpProviderModel(provider, model);
+        await assertMcpProviderModel(provider, model);
         const result = await request(`/api/agents/sessions/${encodeURIComponent(String(session_id).trim())}/handoff`, {
           method: 'POST',
           // Automated handoff: the structured runtime serves it when CADRE_STRUCTURED_AUTOMATED_SPAWNS is on.
@@ -720,7 +720,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
         additionalProperties: false,
       },
       handler: async ({ provider, prompt, workDir, displayName, model, thinkingLevel, timeoutMs, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills }) => {
-        assertMcpProviderModel(provider, model);
+        await assertMcpProviderModel(provider, model);
         const result = await request('/api/agents/tasks', {
           method: 'POST',
           body: {
@@ -787,7 +787,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
         additionalProperties: false,
       },
       handler: async (args = {}) => {
-        assertMcpProviderModel(args.provider || 'codex', args.model);
+        await assertMcpProviderModel(args.provider || 'codex', args.model);
         return request('/api/agents/scheduled', { method: 'POST', body: { mcpProfile: 'dueno', ...args } }).then((task) => ({ id: task.id, status: task.status }));
       },
     },
@@ -1222,9 +1222,9 @@ export function buildMonitorMcpServer({ requestImpl }) {
         additionalProperties: false,
       },
       handler: async ({ title, projectKey, workDir, worktree, initialTask, ladder, model, thinkingLevel, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, participants }) => {
-        const normalizedParticipants = participants.map((participant) =>
+        const normalizedParticipants = await Promise.all(participants.map((participant) =>
           normalizeParticipant(participant, { roomSpawn: true, ladder, model, thinkingLevel, displayName: title, workDir, mcpProfile, mcpServers, codexPlugins, promptProfile })
-        );
+        ));
         const providerStatus = await getAgentProviderStatus();
         assertParticipantsEnabled(normalizedParticipants, providerStatus);
         const payload = await request('/api/agent-bus/bootstrap', {
@@ -1274,9 +1274,9 @@ export function buildMonitorMcpServer({ requestImpl }) {
         additionalProperties: false,
       },
       handler: async ({ title, projectKey, workDir, worktree, initialTask, model, thinkingLevel, mcpProfile = 'dueno', mcpServers, codexPlugins, promptProfile, skills, participants }) => {
-        const normalizedParticipants = participants.map((participant) =>
+        const normalizedParticipants = await Promise.all(participants.map((participant) =>
           normalizeParticipant(participant, { roomSpawn: true, model, thinkingLevel, displayName: title, workDir, mcpProfile, mcpServers, codexPlugins, promptProfile })
-        );
+        ));
         const providerStatus = await getAgentProviderStatus();
         assertParticipantsEnabled(normalizedParticipants, providerStatus);
         const payload = await request('/api/agent-bus/bootstrap', {

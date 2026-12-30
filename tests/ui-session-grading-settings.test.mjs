@@ -27,7 +27,7 @@ test('session grading card saves grader settings, toggles the improver and summa
   const calls = [];
   let prefs = {
     claudeEnabled: true, codexEnabled: true, piEnabled: true, headroomEnabled: true, availableSpawnTypes: ['claude', 'codex'],
-    graderSampleRate: null, graderModel: null, modelChoices: { claude: [{ id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' }, { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' }] },
+    graderSampleRate: null, graderModel: null,
     graderDefaults: { sampleRate: 0.25, model: 'claude-sonnet-5-5' },
   };
   let improver = null;
@@ -47,6 +47,8 @@ test('session grading card saves grader settings, toggles the improver and summa
     { repo: 'octo/demo', number: 7, gradedAt: `${today}T01:00:00Z`, grade: { scores: { efficiency: { score: 0.4, pass: false }, verbosity: { score: 1, pass: true } } } },
     { repo: 'octo/demo', number: 6, gradedAt: `${today}T00:00:00Z`, grade: null, gradeError: 'malformed grade' },
   ] }));
+  app.get('/api/agent-bus/model-catalog', () => ({ providers: [{ id: 'claude' }], models: { claude: [{ id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' }, { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' }] } }));
+  app.get('/api/agents/providers', () => ({ providers: [{ id: 'claude', enabled: true }] }));
   app.get('/api/machines', () => ({ role: 'hub', canAdd: false, machines: [] }));
   app.get('/api/*', () => ({}));
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
