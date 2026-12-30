@@ -714,7 +714,7 @@ export class SessionService {
       tool: text(authority?.tool) || interaction.toolCall?.title || 'unknown',
       scope: text(authority?.scope) || 'permission.approve',
       risk: text(authority?.risk) || 'provider_tool_execution',
-      decision: authority?.decision === 'allowed' && text(authority?.principalType) !== 'agent'
+      decision: authority?.decision === 'allowed' && (text(authority?.principalType) !== 'agent' || authority?.policy === 'personal_agent')
         ? 'allowed'
         : 'denied',
       attemptId: session.activeAttemptId,
@@ -755,7 +755,7 @@ export class SessionService {
       throw error;
     }
     const authorityAudit = await this.#recordInteractionAuthority(sessionId, { interactionId, authority });
-    if (authorityAudit.decision !== 'allowed' || authorityAudit.principalType === 'agent') {
+    if (authorityAudit.decision !== 'allowed') {
       const error = new Error('Permission interactions require an authenticated operator or a pre-approved automation policy');
       error.code = 'permission_authority_required';
       error.statusCode = 403;

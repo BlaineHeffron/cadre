@@ -265,6 +265,13 @@ export function resolveCompatibleProviderModelPair({
   return { provider: resolved.provider, model: '' };
 }
 
+/** Whether a launch accepts the model: a catalog id, or one the provider's discovery offers now. */
+export async function isLaunchableModel(provider, model = '') {
+  if (isModelCompatibleWithProvider(provider, model)) return true;
+  if (!getAgentProviderDefinition(provider)) return false;
+  return assertAgentProviderModelPair(provider, model).then(() => true, () => false);
+}
+
 export async function assertAgentProviderModelPair(provider, model = '', options = {}) {
   const selection = resolveAgentProviderSelection({ provider, model });
   if (['codex', 'codex-app-server'].includes(selection.backendType)) {

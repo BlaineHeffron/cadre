@@ -1,6 +1,6 @@
 import { normalizeModelId } from '../sessions/model-catalog.mjs';
-import { catalogModels, isCatalogModel } from '../sessions/models.mjs';
-import { getAgentProviderDefinition, normalizeAgentProvider } from '../agent/provider-interface.mjs';
+import { catalogModels } from '../sessions/models.mjs';
+import { getAgentProviderDefinition, isLaunchableModel, normalizeAgentProvider } from '../agent/provider-interface.mjs';
 
 export const MCP_AGENT_PROVIDERS = Object.freeze(['claude', 'codex', 'xai', 'google', 'opencode-go', 'openrouter']);
 
@@ -11,7 +11,7 @@ export const MCP_PROVIDER_SCHEMA = Object.freeze({
 
 export const MCP_AGENT_MODEL_SCHEMA = Object.freeze({ type: 'string' });
 
-export function assertMcpProviderModel(provider = '', model = '', { allowEmpty = true } = {}) {
+export async function assertMcpProviderModel(provider = '', model = '', { allowEmpty = true } = {}) {
   const normalizedProvider = normalizeAgentProvider(provider);
   const normalizedModel = normalizeModelId(model);
   if (!getAgentProviderDefinition(normalizedProvider)) {
@@ -24,7 +24,7 @@ export function assertMcpProviderModel(provider = '', model = '', { allowEmpty =
     throw unsupportedModelError(normalizedProvider, normalizedModel);
   }
   if (!['claude', 'codex'].includes(normalizedProvider)) return normalizedModel;
-  if (!isCatalogModel(normalizedProvider, normalizedModel)) {
+  if (!await isLaunchableModel(normalizedProvider, normalizedModel)) {
     throw unsupportedModelError(normalizedProvider, normalizedModel);
   }
   return normalizedModel;

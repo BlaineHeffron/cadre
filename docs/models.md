@@ -11,7 +11,7 @@ the UI (through `GET /api/agent-bus/model-catalog` and `GET /api/agent-provider-
 - **Change a shipped default:** edit the provider's `defaultModel` (`graderModel` for session grading).
 - **Change a default on a running instance:** Settings → Default Models, or
   `PUT /api/agent-provider-preferences` with `{"defaultModels": {"codex": "<id>"}}` (`null` returns to the catalog
-  default). It applies from the next launch, without a restart or deploy. The model must be in the catalog.
+  default). It applies from the next launch, without a restart or deploy. The model must be in the catalog or offered by the provider now (see [Runtime discovery](#runtime-discovery)).
 
 Precedence for a launch: the model it names, then the job's saved or env model, then the prompt profile's `defaultModels`
 entry for the provider, then the Settings default, then the catalog default. A job with no model of its own stores none and

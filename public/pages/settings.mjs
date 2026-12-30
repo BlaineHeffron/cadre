@@ -21,6 +21,7 @@ import {
   setBrowserNotificationsEnabled,
 } from '../app/notification-prefs.mjs';
 import { encodeQr, qrSvgPath } from '../lib/qrcodegen.mjs';
+import { loadModelCatalog, withDefaultModelChoice } from '../components/provider-model-picker.mjs';
 import { MachinesCard } from '../components/machines.mjs';
 import { MAX_SHORT_LIST, NAV_ITEMS, navShortList, saveNavShortList } from '../components/nav.mjs';
 
@@ -111,8 +112,47 @@ function weeklyRubrics(trendDays = []) {
   return Object.entries(sums).map(([rubric, sum]) => ({ rubric, count: sum.count, passRate: sum.passed / sum.count }));
 }
 
+// The models the new-session picker offers for a provider, so every list here matches it.
+function ModelSelect({ catalog, provider, value, unset, label, disabled, onChange }) {
+  const key = provider === 'codex-app-server' ? 'codex' : provider;
+  const choices = withDefaultModelChoice(key, catalog.models[key], catalog);
+  // A saved model the provider no longer offers still shows as saved.
+  const shown = !value || choices.some((entry) => entry.id === value) ? choices : [...choices, { id: value, label: value }];
+  return html`
+    <select class="input" style="width:auto; max-width:100%" aria-label=${label} value=${value} disabled=${disabled} key=${shown.map((entry) => entry.id).join()}
+      onChange=${(e) => onChange(e.currentTarget.value)}>
+      <option value="">${unset}</option>
+      ${shown.map((entry) => html`<option value=${entry.id}>${entry.label || entry.id}</option>`)}
+    </select>
+  `;
+}
+
+// A saved provider and model pair under jobProviders; no saved provider means `unset`.
+function ProviderModelRow({ prefs, catalog, save, job, label, hint = '', unset, providers }) {
+  const saved = prefs.jobProviders?.[job];
+  const store = (entry) => save({ jobProviders: { [job]: entry } });
+  const listed = !saved || providers.some((entry) => entry.id === saved.provider) ? providers : [...providers, { id: saved.provider, label: saved.provider }];
+  return html`
+    <div class="setting-switch">
+      <span class="setting-switch-text">
+        <span>${label}</span>
+        ${hint ? html`<span class="setting-switch-hint">${hint}</span>` : null}
+      </span>
+      <span style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; min-width:0">
+        <select class="input" style="width:auto" aria-label=${`${label} provider`} value=${saved?.provider || ''} disabled=${prefs.loading} key=${listed.map((entry) => entry.id).join()}
+          onChange=${(e) => store(e.currentTarget.value ? { provider: e.currentTarget.value, model: '' } : null)}>
+          <option value="">${unset}</option>
+          ${listed.map((entry) => html`<option value=${entry.id}>${entry.label}${entry.enabled === false ? ' (disabled)' : ''}</option>`)}
+        </select>
+        ${saved ? html`<${ModelSelect} catalog=${catalog} provider=${saved.provider} label=${`${label} model`} unset="Provider default" value=${saved.model}
+          disabled=${prefs.loading} onChange=${(model) => store({ provider: saved.provider, model })} />` : null}
+      </span>
+    </div>
+  `;
+}
+
 // Grading settings live in the provider preferences; the improver is the scheduled task the setup route registers.
-function SessionGradingCard({ prefs, save }) {
+function SessionGradingCard({ prefs, catalog, save }) {
   const improver = useMemo(() => signal(null), []);
   const rubrics = useMemo(() => signal([]), []);
   const recent = useMemo(() => signal([]), []);
@@ -176,11 +216,8 @@ function SessionGradingCard({ prefs, save }) {
           <span>Grader model</span>
           <span class="setting-switch-hint">Env default: ${defaults.model || 'unknown'}.</span>
         </span>
-        <select class="input" style="width:auto" value=${prefs.graderModel || ''} disabled=${prefs.loading}
-          onChange=${(e) => save({ graderModel: e.currentTarget.value || null })}>
-          <option value="">Env default</option>
-          ${(prefs.modelChoices?.claude || []).map(({ id }) => html`<option value=${id}>${id}</option>`)}
-        </select>
+        <${ModelSelect} catalog=${catalog} provider="claude" label="Grader model" unset="Env default" value=${prefs.graderModel || ''} disabled=${prefs.loading}
+          onChange=${(model) => save({ graderModel: model || null })} />
       </label>
       <${SettingSwitch} label="Daily improver"
         hint=${improverOn ? `Next run ${new Date(improver.value.nextRunAtEpochMs).toLocaleString()}.` : 'Turns each day\'s failing grades into fix PRs.'}
@@ -210,7 +247,7 @@ function SessionGradingCard({ prefs, save }) {
 }
 
 // One provider/model pair per job in the provider preferences; launches read it, so no restart is needed.
-function JobProvidersCard({ prefs, save }) {
+function JobProvidersCard({ prefs, catalog, save }) {
   const defaults = prefs.jobDefaults || {};
   const defaultModel = (provider) => prefs.providerCatalog?.find((entry) => entry.id === provider)?.defaultModel || 'provider default';
   return html`
@@ -220,29 +257,48 @@ function JobProvidersCard({ prefs, save }) {
         Provider and model for each scheduled job. A saved value overrides the env default from the next launch; a disabled provider runs on claude / ${defaultModel('claude')}.
       </p>
       ${Object.keys(defaults).map((job) => {
-        const saved = prefs.jobProviders?.[job];
         const fallback = defaults[job].provider ? `${defaults[job].provider} / ${defaults[job].model || defaultModel(defaults[job].provider)}` : 'inherited';
-        return html`
-          <label class="setting-switch">
-            <span class="setting-switch-text">
-              <span>${job}</span>
-              <span class="setting-switch-hint">Env default: ${fallback}.</span>
-            </span>
-            <select class="input" style="width:auto" aria-label=${`${job} provider`} value=${saved?.provider || ''} disabled=${prefs.loading}
-              onChange=${(e) => save({ jobProviders: { [job]: e.currentTarget.value ? { provider: e.currentTarget.value, model: '' } : null } })}>
-              <option value="">Env default</option>
-              ${(prefs.providerCatalog || []).map((entry) => html`<option value=${entry.id}>${entry.label}${entry.enabled ? '' : ' (disabled)'}</option>`)}
-            </select>
-            ${saved ? html`<input class="input" style="width:160px" aria-label=${`${job} model`} placeholder="provider default" value=${saved.model}
-              disabled=${prefs.loading} onChange=${(e) => save({ jobProviders: { [job]: { provider: saved.provider, model: e.currentTarget.value.trim() } } })} />` : null}
-          </label>
-        `;
+        return html`<${ProviderModelRow} prefs=${prefs} catalog=${catalog} save=${save} job=${job} label=${job}
+          hint=${`Env default: ${fallback}.`} unset="Env default" providers=${prefs.providerCatalog || []} />`;
       })}
     </div>
   `;
 }
 
-function PersonalAgentCard({ prefs, save }) {
+const NOTES_UPKEEP_ID = 'sched_personal_agent_notes_daily';
+const clockTime = (at) => `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+
+// The scheduled task holds the switch and the time of day.
+function NotesUpkeep({ prefs, catalog, save }) {
+  const [task, setTask] = useState(null);
+  useEffect(() => {
+    api.get('/agents/scheduled').then((data) => setTask(data.tasks?.find((entry) => entry.id === NOTES_UPKEEP_ID) || null),
+      (error) => addToast(`Notes upkeep: ${error.message}`, 'error'));
+  }, []);
+  const on = task?.status === 'active';
+  const time = task?.metadata?.time || (task ? clockTime(new Date(task.nextRunAtEpochMs)) : '');
+  async function store(enabled, at) {
+    try {
+      setTask(await api.put('/agents/scheduled/notes-upkeep', { enabled, ...(at ? { time: at } : {}) }));
+      addToast('Notes upkeep saved', 'success');
+    } catch (error) {
+      addToast(`Notes upkeep: ${error.message}`, 'error');
+      return false;
+    }
+  }
+  return html`
+    <${SettingSwitch} label="Daily notes upkeep"
+      hint=${on ? `Next run ${new Date(task.nextRunAtEpochMs).toLocaleString()}.` : 'Folds the log into the notes and prunes stale files.'}
+      checked=${on} onChange=${(enabled) => store(enabled, time)} />
+    <label class="setting-switch">
+      <span class="setting-switch-text"><span>Upkeep time</span></span>
+      <input type="time" class="input" style="width:auto" value=${time} onChange=${(e) => e.currentTarget.value && store(on, e.currentTarget.value)} />
+    </label>
+    <${ProviderModelRow} prefs=${prefs} catalog=${catalog} save=${save} job="notesUpkeep" label="Upkeep" unset="Default" providers=${catalog.providers} />
+  `;
+}
+
+function PersonalAgentCard({ prefs, catalog, save }) {
   const [draft, setDraft] = useState(null);
   const builtin = prefs.personalAgentPromptDefault || '';
   const value = draft ?? (prefs.personalAgentPrompt || builtin);
@@ -253,39 +309,40 @@ function PersonalAgentCard({ prefs, save }) {
     <div class="card">
       <div class="card-header"><span class="card-title">Personal Agent</span></div>
       <p class="note" style="margin-bottom:8px">
-        System prompt for new Personal agent sessions. The rule to confirm merges, deploys and deletions is always added.
+        Provider, model and system prompt for new Personal agent sessions. The rule to confirm merges, deploys and deletions is always added.
       </p>
+      <${ProviderModelRow} prefs=${prefs} catalog=${catalog} save=${save} job="personalAgent" label="Personal agent" unset="Default" providers=${catalog.providers} />
       <textarea class="input" rows="12" style="width:100%; resize:vertical" aria-label="Personal agent system prompt"
         value=${value} disabled=${prefs.loading} onInput=${(e) => setDraft(e.currentTarget.value)}></textarea>
       <div style="display:flex; gap:8px; margin-top:8px">
         <button class="btn btn-primary" disabled=${draft === null} onclick=${() => store(draft)}>Save prompt</button>
         <button class="btn" disabled=${!prefs.personalAgentPrompt && draft === null} onclick=${() => store('')}>Reset to built-in</button>
       </div>
+      <div style="border-top:1px solid var(--border); margin-top:8px; padding-top:8px">
+        <${NotesUpkeep} prefs=${prefs} catalog=${catalog} save=${save} />
+      </div>
     </div>
   `;
 }
 
 // The model a launch gets when none is named; saved per provider, read on every launch.
-function DefaultModelsCard({ prefs, save }) {
+function DefaultModelsCard({ prefs, catalog, save }) {
   return html`
     <div class="card">
       <div class="card-header"><span class="card-title">Default Models</span></div>
       <p class="note" style="margin-bottom:8px">
         The model used when a session, task or job names none. Applies from the next launch.
       </p>
-      ${Object.entries(prefs.modelChoices || {}).map(([provider, models]) => {
+      ${catalog.providers.map(({ id: provider, label }) => {
         const entry = prefs.providerCatalog?.find((item) => item.id === provider);
         return html`
           <label class="setting-switch">
             <span class="setting-switch-text">
-              <span>${entry?.label || provider}</span>
+              <span>${label}</span>
               <span class="setting-switch-hint">In use: ${entry?.defaultModel || 'unknown'}.</span>
             </span>
-            <select class="input" style="width:auto" aria-label=${`${provider} default model`} value=${prefs.defaultModels?.[provider] || ''} disabled=${prefs.loading}
-              onChange=${(e) => save({ defaultModels: { [provider]: e.currentTarget.value || null } })}>
-              <option value="">Catalog default</option>
-              ${models.map(({ id, label }) => html`<option value=${id}>${label}</option>`)}
-            </select>
+            <${ModelSelect} catalog=${catalog} provider=${provider} label=${`${provider} default model`} unset="Catalog default"
+              value=${prefs.defaultModels?.[provider] || ''} disabled=${prefs.loading} onChange=${(model) => save({ defaultModels: { [provider]: model || null } })} />
           </label>
         `;
       })}
@@ -315,6 +372,8 @@ export function SettingsPage({ section }) {
     availableSpawnTypes: ['claude', 'codex', 'pi', 'collab'],
     preferredSingleAgent: 'codex',
   }), []);
+  const modelCatalog = useMemo(() => signal({ providers: [], models: {} }), []);
+  const modelCatalogLoading = useMemo(() => signal(false), []);
   async function loadAgentProviderPreferences() {
     if (!isAuthenticated.value) {
       agentProviders.value = { ...agentProviders.value, loading: false };
@@ -434,6 +493,11 @@ export function SettingsPage({ section }) {
     loadAgentProviderPreferences();
   }, [isAuthenticated.value]);
 
+  // Reloaded when a provider is switched on or off.
+  useEffect(() => {
+    if (isAuthenticated.value && !agentProviders.value.loading) loadModelCatalog(modelCatalog, modelCatalogLoading);
+  }, [isAuthenticated.value, agentProviders.value.loading, agentProviders.value.availableProviders?.join()]);
+
   return html`
     <div class="page">
       <div class="settings-shell">
@@ -541,10 +605,10 @@ export function SettingsPage({ section }) {
       </div>
 
       ${isAuthenticated.value ? html`<${MachinesCard} />` : null}
-      ${isAuthenticated.value ? html`<${PersonalAgentCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
-      ${isAuthenticated.value ? html`<${DefaultModelsCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
-      ${isAuthenticated.value ? html`<${SessionGradingCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
-      ${isAuthenticated.value ? html`<${JobProvidersCard} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
+      ${isAuthenticated.value ? html`<${PersonalAgentCard} catalog=${modelCatalog.value} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
+      ${isAuthenticated.value ? html`<${DefaultModelsCard} catalog=${modelCatalog.value} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
+      ${isAuthenticated.value ? html`<${SessionGradingCard} catalog=${modelCatalog.value} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
+      ${isAuthenticated.value ? html`<${JobProvidersCard} catalog=${modelCatalog.value} prefs=${agentProviders.value} save=${saveAgentProviderPreferences} />` : null}
 
       <div class="card">
         <div class="card-header">

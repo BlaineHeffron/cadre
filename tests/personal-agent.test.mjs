@@ -21,6 +21,7 @@ import { preparePromptProfileLaunch } from '../modules/integrations/prompt-profi
 import { getPublicPromptProfileCatalog, resolvePromptProfile } from '../modules/integrations/prompt-profile-catalog.mjs';
 import { buildScheduledAgentStore } from '../modules/integrations/scheduled-agents.mjs';
 import { scheduledAgentsPlugin } from '../modules/integrations/scheduled-agents-plugin.mjs';
+import { catalogModels } from '../modules/sessions/models.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -131,38 +132,97 @@ test('the agent reads an open queue item and answers it through to the waiting s
   await assert.rejects(call('monitor_answer_human_queue_item', { id: action.id, optionId: 'approve' }), /authenticated operator/);
 });
 
-test('notes upkeep runs a session only when the notes repository has new work', async (t) => {
+test('notes upkeep runs daily at the set time on the saved provider and model, until switched off', async (t) => {
   const notesDir = await tempDir(t);
-  const git = (...args) => execFileSync('git', ['-C', notesDir, ...args]);
-  git('init', '-q');
-  const store = buildScheduledAgentStore({ stateStore: { load: async () => null, save: async () => {} }, now: () => clock });
-  let clock = Date.now();
+  execFileSync('git', ['-C', notesDir, 'init', '-q']);
+  const storeFile = join(await tempDir(t), 'preferences.json');
+  let saved = null;
+  const stateStore = { load: async () => saved, save: async (state) => { saved = state; } };
+  let clock = new Date(2030, 0, 1, 12, 0).getTime();
   const launches = [];
+  const start = async () => {
+    const app = Fastify();
+    t.after(() => app.close());
+    await app.register(agentProviderPreferencesPlugin, { storeFile });
+    await app.register(scheduledAgentsPlugin, {
+      store: buildScheduledAgentStore({ stateStore, now: () => clock }),
+      config: { enabled: true, tickIntervalSec: 3600 },
+      rootConfig: { ...config, personalAgent: { notesDir }, fleet: { repoPaths: {} }, githubAgents: { repoPaths: {} }, fleetHygiene: { repoPaths: {} } },
+      preferences: { storeFile },
+      now: () => clock,
+      lookupSessionState: async () => ({ lifecycle: 'ended' }),
+      sessionLauncher: async (input) => { launches.push(input); return { id: 'u1', backendType: 'claude' }; },
+    });
+    return app;
+  };
+  let app = await start();
+  const mine = () => launches.filter((input) => input.taskId === 'sched_personal_agent_notes_daily');
+  const step = async (...at) => { clock = new Date(...at).getTime(); assert.equal((await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' })).statusCode, 200); };
+  const put = (payload) => app.inject({ method: 'PUT', url: '/api/agents/scheduled/notes-upkeep', payload });
+
+  assert.equal((await put({ enabled: true, time: '25:00' })).statusCode, 400);
+  const task = (await put({ enabled: true, time: '03:30' })).json();
+  assert.equal(task.nextRunAtEpochMs, new Date(2030, 0, 2, 3, 30).getTime());
+  await app.inject({ method: 'PUT', url: '/api/agent-provider-preferences', payload: { jobProviders: { notesUpkeep: { provider: 'claude', model: 'claude-haiku-5-5' } } } });
+  await step(2030, 0, 2, 3, 29);
+  assert.equal(mine().length, 0);
+  // A clean repository still runs: committed notes go stale too.
+  await step(2030, 0, 2, 3, 31);
+  assert.deepEqual(mine().map(({ provider, model, workDir }) => [provider, model, workDir]), [['claude', 'claude-haiku-5-5', notesDir]]);
+  assert.match(mine()[0].prompt, /prune.*commit/is);
+
+  // A restart keeps the time of day, and a run that started late does not move it.
+  await app.close();
+  app = await start();
+  await step(2030, 0, 3, 9, 0);
+  assert.equal(mine().length, 2);
+  const next = (await app.inject('/api/agents/scheduled')).json().tasks.find((entry) => entry.id === task.id).nextRunAtEpochMs;
+  assert.equal(next, new Date(2030, 0, 4, 3, 30).getTime());
+
+  assert.equal((await put({ enabled: false })).json().status, 'canceled');
+  await app.close();
+  app = await start();
+  await step(2030, 0, 5, 9, 0);
+  assert.equal(mine().length, 2);
+});
+
+test('a personal agent launch takes the provider and model saved in Settings, unless it names its own', async (t) => {
+  process.env.AGENT_PROVIDER_PREFERENCES_FILE = join(await tempDir(t), 'preferences.json');
   const app = Fastify();
   t.after(() => app.close());
-  await app.register(scheduledAgentsPlugin, {
-    store,
-    config: { enabled: true, tickIntervalSec: 3600 },
-    rootConfig: { ...config, personalAgent: { notesDir }, fleet: { repoPaths: {} }, githubAgents: { repoPaths: {} }, fleetHygiene: { repoPaths: {} } },
-    now: () => clock,
-    sessionLauncher: async (input) => { launches.push(input); return { id: 'u1', backendType: 'claude' }; },
-  });
-  const step = async () => { clock += DAY + 1; assert.equal((await app.inject({ method: 'POST', url: '/api/agents/scheduled/step-now' })).statusCode, 200); };
-  const mine = () => launches.filter((input) => input.taskId === 'sched_personal_agent_notes_daily');
+  const launched = [];
+  await app.register(agentProviderPreferencesPlugin);
+  await app.register(agentInterfacePlugin);
+  app.post('/api/:kind/sessions', async (req) => { launched.push([req.params.kind, req.body.model]); return { id: 'p1', sessionName: 'p1' }; });
+  const start = (payload) => app.inject({ method: 'POST', url: '/api/agents/sessions', payload: { mcpProfile: 'dueno', ...payload } });
+  await app.inject({ method: 'PUT', url: '/api/agent-provider-preferences', payload: { jobProviders: { personalAgent: { provider: 'claude', model: 'claude-sonnet-5-6' } } } });
 
-  await step();
-  assert.equal(mine().length, 0);
-  await writeFile(join(notesDir, 'stray.tmp'), 'runtime artifact\n');
-  await step();
-  assert.equal(mine().length, 0);
-  await writeFile(join(notesDir, 'index.md'), 'decided\n');
-  await step();
-  assert.equal(mine().length, 1);
-  assert.equal(mine()[0].workDir, notesDir);
-  // The stored task says codex; the launch leaves the provider to Settings.
-  assert.equal((await store.get('sched_personal_agent_notes_daily')).provider, 'codex');
-  assert.equal(mine()[0].provider, undefined);
-  assert.match(mine()[0].prompt, /commit.*push/is);
+  await start({ promptProfile: 'personal-agent' });
+  await start({ promptProfile: 'personal-agent', provider: 'codex', model: 'gpt-5.5' });
+  await start({ provider: 'codex', model: 'gpt-5.5' });
+  assert.deepEqual(launched, [['claude', 'claude-sonnet-5-6'], ['codex', 'gpt-5.5'], ['codex', 'gpt-5.5']]);
+});
+
+test('a model only discovery offers can be saved and launched by the spawn tool', async (t) => {
+  const dir = await tempDir(t);
+  const pi = join(dir, 'pi');
+  await writeFile(pi, '#!/bin/sh\nprintf "provider  model\\nxai  grok-9-new\\n"\n', { mode: 0o755 });
+  const before = { ...process.env };
+  Object.assign(process.env, { AGENT_PROVIDER_PREFERENCES_FILE: join(dir, 'preferences.json'), PI_BIN: pi, PI_MODEL_CATALOG_CACHE_FILE: join(dir, 'models.json') });
+  t.after(() => { process.env = before; });
+  const app = Fastify();
+  t.after(() => app.close());
+  await app.register(agentProviderPreferencesPlugin);
+  const put = (payload) => app.inject({ method: 'PUT', url: '/api/agent-provider-preferences', payload });
+  const saved = await put({ defaultModels: { xai: 'grok-9-new' }, jobProviders: { personalAgent: { provider: 'xai', model: 'grok-9-new' } } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.equal(saved.json().providerCatalog.find((entry) => entry.id === 'xai').defaultModel, 'grok-9-new');
+  assert.equal((await put({ defaultModels: { xai: 'grok-0-missing' } })).statusCode, 400);
+
+  const posted = [];
+  const mcp = buildMonitorMcpServer({ requestImpl: async (path, options) => { posted.push(options?.body); return { id: 'x1', providers: [] }; } });
+  await mcp.handleToolCall('spawn_session', { provider: 'xai', model: 'grok-9-new', workDir: dir });
+  assert.equal(posted.at(-1).model, 'grok-9-new');
 });
 
 for (const view of [{ name: 'desktop', viewport: { width: 1280, height: 800 } }, { name: 'phone', viewport: { width: 390, height: 844 } }]) {
@@ -175,6 +235,14 @@ for (const view of [{ name: 'desktop', viewport: { width: 1280, height: 800 } },
     await app.register(fastifyStatic, { root: `${root}public`, prefix: '/' });
     await app.register(fastifyStatic, { root: `${root}node_modules`, prefix: '/vendor/npm/', decorateReply: false });
     await app.register(agentProviderPreferencesPlugin);
+    execFileSync('git', ['-C', dir, 'init', '-q']);
+    await app.register(scheduledAgentsPlugin, {
+      store: buildScheduledAgentStore({ stateStore: { load: async () => null, save: async () => {} } }),
+      config: { enabled: false },
+      rootConfig: { ...config, personalAgent: { notesDir: dir } },
+    });
+    app.get('/api/agent-bus/model-catalog', () => ({ providers: [{ id: 'claude', label: 'Claude' }], models: { claude: catalogModels('claude') } }));
+    app.get('/api/agents/providers', () => ({ providers: [{ id: 'claude' }] }));
     const index = await readFile(`${root}public/index.html`, 'utf8');
     app.get('/fixture/:page', (req, reply) => reply.type('text/html').send(index.replace('<script type="module" src="/app/app.mjs"></script>', `<script type="module">
       import { h, render } from 'preact';
@@ -206,6 +274,21 @@ for (const view of [{ name: 'desktop', viewport: { width: 1280, height: 800 } },
     await page.waitForFunction(() => document.querySelector('textarea[aria-label="Personal agent system prompt"]')?.value === 'Answer in French.');
     await page.getByRole('button', { name: 'Reset to built-in' }).click();
     await page.waitForFunction(() => document.querySelector('textarea[aria-label="Personal agent system prompt"]')?.value.startsWith('# Personal agent'));
+
+    for (const [label, model] of [['Personal agent', 'claude-sonnet-5-6'], ['Upkeep', 'claude-haiku-5-5']]) {
+      await page.getByRole('combobox', { name: `${label} provider` }).selectOption('claude');
+      await page.getByRole('combobox', { name: `${label} model` }).selectOption(model);
+    }
+    await page.getByRole('switch', { name: /Daily notes upkeep/ }).check();
+    await page.getByText(/^Next run /).waitFor();
+    await page.getByLabel('Upkeep time').fill('03:30');
+    await page.getByText(/Next run .*3:30/).waitFor();
+    await page.reload();
+    await page.getByText(/Next run .*3:30/).waitFor();
+    assert.equal(await page.getByLabel('Upkeep time').inputValue(), '03:30');
+    await page.waitForFunction(() => document.querySelector('select[aria-label="Upkeep model"]')?.value === 'claude-haiku-5-5');
+    assert.equal(await page.getByRole('combobox', { name: 'Personal agent model' }).inputValue(), 'claude-sonnet-5-6');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
 
     await page.goto(`${origin}/fixture/agents`);
     await page.getByRole('button', { name: 'Personal agent' }).click();

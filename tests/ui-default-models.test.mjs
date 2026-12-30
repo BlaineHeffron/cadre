@@ -36,7 +36,8 @@ test('a default saved in Settings is what the new-session form offers, even when
   </script>`)));
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  app.get('/api/agent-bus/model-catalog', async () => { await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}), listAgyModelsImpl: async () => catalogModels('agy') }); });
+  let holding = false;
+  app.get('/api/agent-bus/model-catalog', async () => { if (holding) await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}), listAgyModelsImpl: async () => catalogModels('agy') }); });
   app.get('/api/agents/providers', () => ({ providers: buildAgentProviderCatalog({}, { agyAvailable: true }) }));
   app.get('/api/agents/prompt-profiles', () => getPublicPromptProfileCatalog());
   const posted = [];
@@ -53,11 +54,27 @@ test('a default saved in Settings is what the new-session form offers, even when
   await page.goto(`${origin}/fixture/settings`);
   const setting = page.getByRole('combobox', { name: 'codex default model' });
   await page.getByText(`In use: ${MODEL_CATALOG.codex.defaultModel}.`).waitFor();
-  assert.deepEqual(await setting.locator('option').allInnerTexts(), ['Catalog default', ...catalogModels('codex').map((entry) => entry.label)]);
   await setting.selectOption('gpt-6.1-sol');
   await page.getByText('In use: gpt-6.1-sol.').waitFor();
 
+  // Every list in Settings offers what the new-session form offers, for every enabled provider.
+  const listed = {};
+  for (const name of await page.getByRole('combobox', { name: / default model$/ }).evaluateAll((all) => all.map((el) => el.getAttribute('aria-label')))) {
+    listed[name.replace(' default model', '')] = (await page.getByRole('combobox', { name }).locator('option').allInnerTexts()).slice(1);
+  }
   await page.goto(`${origin}/fixture/agents`);
+  await page.getByRole('button', { name: 'New session', exact: true }).first().click();
+  const picker = page.locator('form.new-agent-form');
+  await picker.locator('option[value="gpt-6.1-sol"]').waitFor({ state: 'attached' });
+  const offered = await picker.getByLabel('Provider').locator('option').evaluateAll((all) => all.map((el) => el.value));
+  assert.deepEqual(Object.keys(listed), offered);
+  for (const provider of offered) {
+    await picker.getByLabel('Provider').selectOption(provider);
+    assert.deepEqual(listed[provider], await picker.getByLabel('Model').locator('option').allInnerTexts(), provider);
+  }
+
+  holding = true;
+  await page.reload();
   await page.getByRole('button', { name: 'New session', exact: true }).first().click();
   const form = page.locator('form.new-agent-form');
   assert.equal(await form.getByLabel('Model').innerText(), 'Loading models...');

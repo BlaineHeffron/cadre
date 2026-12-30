@@ -169,11 +169,14 @@ export const modelCapabilities = (provider, model) => ({
   defaultEffort: findModel(provider, model)?.defaultEffort,
 });
 
+/** An id that may be saved: discovery can offer models the catalog does not list, but never removed ones. */
+export const isSelectableModel = (provider, id) => Boolean(MODEL_CATALOG[provider]) && typeof id === 'string' && id !== '' && !findModel(provider, id)?.removed;
+
 /** The default saved in Settings, else the catalog's. Read on every call, so a saved change needs no restart. */
 export function defaultModelForProvider(provider) {
   let saved = '';
   try { saved = JSON.parse(readFileSync(preferencesFile(), 'utf8')).defaultModels?.[provider]; } catch { /* nothing saved */ }
-  return isCatalogModel(provider, saved) ? saved : MODEL_CATALOG[provider]?.defaultModel || '';
+  return isSelectableModel(provider, saved) ? saved : MODEL_CATALOG[provider]?.defaultModel || '';
 }
 
 /** The provider default when `models` offers it, else the first model offered. */

@@ -1,7 +1,8 @@
 import { config } from '../../config.mjs';
 import { buildInternalBypassHeaders } from '../platform/auth.mjs';
 import { buildAgentProviderCatalog, resolveAgentProviderSelection } from './provider-interface.mjs';
-import { getAgentProviderPreferences } from './provider-preferences.mjs';
+import { setPersonalAgent } from '../platform/auth.mjs';
+import { getAgentProviderPreferences, resolveJobProviderModel } from './provider-preferences.mjs';
 import { describeModelLadders, resolveSpawnLadder } from './model-ladders.mjs';
 import { codeModeWarnings } from './runtime-args.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
@@ -284,7 +285,16 @@ export function buildAgentInterface({
     return { skills: publicLaunchSkills() };
   }
 
-  async function createInteractiveSession(input = {}) {
+  // A personal agent launch that names no provider or model takes the pair saved in Settings.
+  async function withPersonalAgentPair(input) {
+    if (normalizeText(input.promptProfile) !== 'personal-agent' || input.provider || input.model) return input;
+    const preferences = await getPreferences();
+    if (!preferences.jobProviders?.personalAgent) return input;
+    return { ...input, ...await resolveJobProviderModel('personalAgent') };
+  }
+
+  async function createInteractiveSession(requested = {}) {
+    const input = await withPersonalAgentPair(requested);
     const { name: ladder, rung } = await resolveSpawnLadder(input, {
       principal: input._serverAuthContext?.principal, preferences: await getPreferences(), request,
     });
@@ -352,6 +362,11 @@ export function buildAgentInterface({
         },
       }),
     });
+
+    // Only the operator's browser makes a Personal agent: agents inherit the bearer token, which is also `ui`.
+    if (normalizeText(input.promptProfile) === 'personal-agent' && input._serverAuthContext?.principal?.kind === 'dashboard') {
+      setPersonalAgent({ kind: selection.backendType, sessionId: result.id }, true);
+    }
 
     const warnings = [...(result.warnings || []), ...codeModeWarnings(input.codeMode, result),
       // A Pi session reports its turns from Cadre's MCP extension, which a launch with no MCP servers does not load.

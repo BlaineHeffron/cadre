@@ -38,6 +38,9 @@ test('job providers card shows env defaults, saves a provider and model per job 
     prefs = { ...prefs, jobProviders };
     return prefs;
   });
+  app.get('/api/agent-bus/model-catalog', () => ({ providers: [{ id: 'claude' }, { id: 'codex' }], models: { claude: [], codex: [{ id: 'gpt-5.5', label: 'GPT-5.5' }] } }));
+  // Codex stays listed for the picker here, so its saved model can be picked.
+  app.get('/api/agents/providers', () => ({ providers: [{ id: 'claude' }, { id: 'codex' }] }));
   app.get('/api/machines', () => ({ role: 'hub', canAdd: false, machines: [] }));
   app.get('/api/*', () => ({}));
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -53,12 +56,13 @@ test('job providers card shows env defaults, saves a provider and model per job 
   await card.getByText('Env default: inherited.').waitFor();
   const provider = card.getByRole('combobox', { name: 'repoQuality provider' });
   assert.deepEqual(await provider.locator('option').allInnerTexts(), ['Env default', 'Claude', 'Codex (disabled)']);
-  assert.equal(await card.getByRole('textbox', { name: 'repoQuality model' }).count(), 0, 'no model field until a provider is saved');
+  assert.equal(await card.getByRole('combobox', { name: 'repoQuality model' }).count(), 0, 'no model field until a provider is saved');
 
   await provider.selectOption('codex');
-  const model = card.getByRole('textbox', { name: 'repoQuality model' });
-  await model.fill('gpt-5.5');
-  await model.press('Enter');
+  const model = card.getByRole('combobox', { name: 'repoQuality model' });
+  await model.locator('option[value="gpt-5.5"]').waitFor({ state: 'attached' });
+  assert.deepEqual(await model.locator('option').allInnerTexts(), ['Provider default', 'GPT-5.5']);
+  await model.selectOption('gpt-5.5');
   await page.waitForFunction(() => document.querySelector('[aria-label="repoQuality model"]')?.value === 'gpt-5.5');
   await provider.selectOption('');
   await model.waitFor({ state: 'detached' });
