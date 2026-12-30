@@ -1,7 +1,7 @@
 import { h } from 'preact';
 import { html } from 'htm/preact';
 import { signal } from '@preact/signals';
-import { useEffect, useMemo } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo } from 'preact/hooks';
 import { api } from '../app/api.mjs';
 import { addToast } from '../app/state.mjs';
 import { EmptyState, ErrorState, LoadingState } from '../components/page-state.mjs';
@@ -179,6 +179,11 @@ function AddTaskForm({ state }) {
   // Before the catalog loads, the form still shows its own provider.
   const providers = catalog.providers.length ? catalog.providers : [{ id: form.provider, label: form.provider }];
   const setForm = (patch) => { state.form.value = { ...state.form.value, ...patch }; };
+  // The form's default provider may be disabled, on first load and again after a save resets the form.
+  const offered = catalog.providers.some((entry) => entry.id === form.provider);
+  useLayoutEffect(() => {
+    if (!offered && catalog.providers.length) setForm({ provider: catalog.providers[0].id, model: '' });
+  }, [offered, catalog]);
   return html`
     <form class="card" onsubmit=${(event) => saveTask(state, event)}>
       <div class="card-header">
@@ -186,7 +191,7 @@ function AddTaskForm({ state }) {
           <h2 class="card-title" style="font-size:var(--fs-md)">Add scheduled agent</h2>
           <div class="fleet-meta">Fresh session each run. No external sends unless the prompt explicitly asks and you approve inside the session.</div>
         </div>
-        <button class="btn" disabled=${state.formBusy.value}>
+        <button class="btn" disabled=${state.formBusy.value || !offered}>
           ${state.formBusy.value ? 'Saving...' : 'Save'}
         </button>
       </div>

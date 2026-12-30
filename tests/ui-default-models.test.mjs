@@ -38,8 +38,9 @@ test('a default saved in Settings is what the new-session form offers, even when
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   let holding = false;
+  let providerPrefs = {};
   app.get('/api/agent-bus/model-catalog', async () => { if (holding) await held; return buildAgentModelCatalog({ listPiModelsImpl: async () => ({}), listAgyModelsImpl: async () => catalogModels('agy') }); });
-  app.get('/api/agents/providers', () => ({ providers: buildAgentProviderCatalog({}, { agyAvailable: true }) }));
+  app.get('/api/agents/providers', () => ({ providers: buildAgentProviderCatalog(providerPrefs, { agyAvailable: true }) }));
   app.get('/api/agents/prompt-profiles', () => getPublicPromptProfileCatalog());
   const posted = [];
   app.post('/api/*', (req) => { posted.push(req.body); return { id: 'x1' }; });
@@ -95,6 +96,19 @@ test('a default saved in Settings is what the new-session form offers, even when
   await Promise.all([page.waitForResponse(/agents\/scheduled$/), schedule.getByRole('button', { name: 'Save' }).click()]);
   const { provider, model } = posted.pop();
   assert.deepEqual([provider, model], ['claude', 'claude-haiku-5-5']);
+
+  // With the form's default provider disabled, it saves an offered one without a Provider pick, also after a save.
+  providerPrefs = { codexEnabled: false };
+  await page.goto(`${origin}/fixture/scheduled`);
+  const save = schedule.getByRole('button', { name: 'Save' });
+  for (const round of ['first', 'after a save']) {
+    await schedule.getByLabel('Workdir').fill('/tmp/x');
+    await schedule.getByLabel('Prompt').fill('check');
+    await Promise.all([page.waitForResponse(/agents\/scheduled$/), save.click()]);
+    assert.equal(posted.pop().provider, 'claude', round);
+    await page.waitForFunction(() => document.querySelector('textarea').value === '');
+  }
+  providerPrefs = {};
 
   holding = true;
   await page.goto(`${origin}/fixture/agents`);
