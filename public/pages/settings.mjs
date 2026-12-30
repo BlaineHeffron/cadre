@@ -5,6 +5,7 @@ import { useMemo, useEffect, useState } from 'preact/hooks';
 import { loginWithToken, logoutBrowserSession, isAuthenticated, addToast } from '../app/state.mjs';
 import { api } from '../app/api.mjs';
 import { connectWs, disconnectWs } from '../app/ws-client.mjs';
+import { DEFAULT_PATIENCE_S, PATIENCE_KEY } from '../components/voice-mode.mjs';
 import { isLowDataModeEnabled, setLowDataModeEnabled, connectionPrefersLowData } from '../app/network-profile.mjs';
 import {
   requestPermission,
@@ -90,6 +91,30 @@ function ThemeSelect() {
         <option value="system">System</option>
         <option value="light">Light</option>
         <option value="dark">Dark</option>
+      </select>
+    </label>
+  `;
+}
+
+// How long voice mode waits through a pause that sounds unfinished; kept in this browser.
+function VoicePatienceSelect() {
+  let choice = DEFAULT_PATIENCE_S;
+  try { choice = Number(localStorage.getItem(PATIENCE_KEY)) || choice; } catch { /* storage may be blocked */ }
+  function save(event) {
+    try {
+      localStorage.setItem(PATIENCE_KEY, event.currentTarget.value);
+    } catch (error) {
+      addToast(`Patience not saved: ${error.message}`, 'error');
+    }
+  }
+  return html`
+    <label class="setting-switch">
+      <span class="setting-switch-text">
+        <span>Patience</span>
+        <span class="setting-switch-hint">A sentence that sounds finished sends right away. Otherwise voice mode waits this long for more.</span>
+      </span>
+      <select class="input" style="width:auto" value=${String(choice)} onChange=${save}>
+        ${[2, 4, 6, 10].map((seconds) => html`<option value=${String(seconds)}>${seconds} seconds</option>`)}
       </select>
     </label>
   `;
@@ -542,6 +567,13 @@ export function SettingsPage({ section }) {
           <span class="card-title">Appearance</span>
         </div>
         <${ThemeSelect} />
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Voice mode</span>
+        </div>
+        <${VoicePatienceSelect} />
       </div>
 
       <div class="card">

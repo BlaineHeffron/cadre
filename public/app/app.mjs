@@ -58,6 +58,7 @@ import { RecordingsPage } from '../pages/recordings.mjs';
 import { CaptureNotesPage, CapturePage } from '../pages/capture.mjs';
 import { SettingsPage } from '../pages/settings.mjs';
 import { SkillsPage } from '../pages/skills.mjs';
+import { dismissMenusOnOutsidePress } from '../lib/dismiss-menus.mjs';
 
 const NotFound = () => html`<div class="page"><h1>404</h1><p>Page not found</p></div>`;
 
@@ -245,4 +246,5 @@ subscribe('command-center:work-queue', (type, data) => {
   }
 });
 
+dismissMenusOnOutsidePress();
 render(html`<${App} onRouteChange=${routeScrollRestoration.handleRouteChange} />`, document.getElementById('app'));

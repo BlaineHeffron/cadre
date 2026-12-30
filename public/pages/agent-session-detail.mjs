@@ -136,6 +136,13 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         if (data.attention) markSessionAttentionSeen(providerKind, data);
       }
     }, { lines: initialLines });
+    // A pane that dies ends its stream, so a startup failure found later arrives on the session list.
+    const stopFailureWatch = subscribe(`${providerKind}:sessions`, (type, data) => {
+      const failed = data?.sessions?.find((session) => session.id === id)?.launchError;
+      if (!cancelled && failed && failed !== state.value.sessionInfo.launchError) {
+        loadContent(id, state.value.loadedLines, descriptor, () => !cancelled);
+      }
+    });
     // The stream pushes only changes, so a reopened socket (low data mode drops it while hidden) refetches what it missed.
     const opensAtMount = wsOpens.value || 1;
     const stopReopenRefetch = wsOpens.subscribe((opens) => {
@@ -153,6 +160,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       transcriptTimer.current = null;
       document.removeEventListener('visibilitychange', markViewed);
       unsub();
+      stopFailureWatch();
       stopReopenRefetch();
     };
   }, [id, providerKind, providerApiBase]);
@@ -779,6 +787,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
       h('div', { class: 'new-agent-footer' },
         h('button', { class: 'btn btn-primary', type: 'submit', disabled: handingOff }, handingOff ? 'Handing off…' : 'Hand off'),
         modelCatalogLoading ? h('span', { class: 'new-agent-hint' }, 'Loading models...') : null))) : null,
+    sessionInfo.launchError
+      ? h('div', { class: 'card', role: 'alert' },
+        h('span', { class: 'badge badge-critical' }, 'Failed'),
+        h('pre', { style: 'margin:6px 0 0; white-space:pre-wrap; max-height:30vh; overflow:auto' }, sessionInfo.launchError))
+      : null,
     h('div', { class: 'session-body' },
       h('div', { class: 'session-pane' },
         renderedTranscript

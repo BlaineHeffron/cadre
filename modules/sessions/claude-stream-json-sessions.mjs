@@ -33,7 +33,7 @@ import { assertValidClaudeModel } from './claude-models.mjs';
 import { assertValidCodexModel } from './codex-models.mjs';
 import { registerProtocolSessionProvider } from './protocol-session-registry.mjs';
 import { notifyAgentSessionDeleted } from '../agent/session-delete-events.mjs';
-import { resumableProtocolSessionId, SessionService } from './session-service.mjs';
+import { reportStartupFailures, resumableProtocolSessionId, SessionService } from './session-service.mjs';
 import { normalizeSessionWorkDir } from './workdir.mjs';
 import { discoverDeepSeekDuenoTools } from './deepseek-mcp.mjs';
 import {
@@ -106,6 +106,7 @@ export function projectClaudeStreamJsonSession(session, kind = 'claude') {
     handoffFrom: session.metadata?.handoffFrom || null, handoffTo: session.metadata?.handoffTo || null,
     spawner: session.metadata?.spawner || session.metadata?.spawnedBy || null,
     ladder: session.metadata?.ladder || null,
+    launchError: session.launchError || '',
   };
 }
 
@@ -138,6 +139,7 @@ export async function claudeStreamJsonSessionsPlugin(app, {
     }) : new CodexAppServerTransport({ binary, env: spec.env, supervisor: processSupervisor })),
   });
   await service.init();
+  reportStartupFailures(service, kind, app.agentBusLifecycle, app.log);
   // Interactive Codex stays off the task registry; task launches keep their own bounded provider.
   const unregister = claude ? registerProtocolSessionProvider('claude', { service, project }) : () => {};
 
@@ -562,7 +564,7 @@ export async function hybridSessionsPlugin(app, { tmuxPlugin, ...options }) {
   const routes = new Map();
   const record = (method) => (url, handler) => { routes.set(`${method} ${url}`, handler); };
   const { service } = await claudeStreamJsonSessionsPlugin({
-    log: app.log, addHook: app.addHook.bind(app), get: record('GET'), post: record('POST'), put: record('PUT'), delete: record('DELETE'),
+    log: app.log, agentBusLifecycle: app.agentBusLifecycle, addHook: app.addHook.bind(app), get: record('GET'), post: record('POST'), put: record('PUT'), delete: record('DELETE'),
   }, { ...options, wsManager: wsFor('structured') });
   // Ids stay structured after delete so they 404 instead of reaching tmux.
   const known = new Set();
