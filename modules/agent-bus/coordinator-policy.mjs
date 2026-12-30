@@ -264,7 +264,7 @@ export function spawnerMetadata(principal, metadata = {}) {
   return { spawnedBy: metadata?.returnToSpawner === true ? spawner : undefined, spawner: spawner || (internal ? metadata?.spawner : undefined) };
 }
 
-// The operator, or the agent that spawned it, switches an existing session's result forwarding. Turning it on records
+// The operator, or the agent that spawned it, reads (enabled null) or switches result forwarding. Turning it on records
 // how long the session's hook log already is, so the observer returns no earlier turn.
 export async function returnResultsPatch(principal, { spawner: recorded, spawnedBy } = {}, enabled, hookLog) {
   const spawner = recorded || spawnedBy;
@@ -272,6 +272,8 @@ export async function returnResultsPatch(principal, { spawner: recorded, spawned
   if (principal?.type === 'agent' && !(spawner?.kind === String(principal.kind) && spawner.sessionId === String(principal.sessionId))) {
     refuse(403, 'return_results_not_owner', 'An agent may switch result forwarding only on sessions it spawned');
   }
+  if (enabled === null) return {};
+  if (typeof enabled !== 'boolean') refuse(400, 'return_results_invalid', 'returnResults must be true, false or null');
   if (!enabled) return { spawner, spawnedBy: null };
   if (!spawner) refuse(409, 'return_results_no_spawner', 'No session spawned this one, so there is nobody to forward results to');
   if (spawnedBy) return {};

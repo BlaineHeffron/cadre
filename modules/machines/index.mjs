@@ -648,8 +648,9 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     // Delete revokes the token at once, even while the worker sleeps.
     if (deleting) await forgetSession(kind, req.params.id);
     // Forwarding is the hub's: it holds spawnedBy and returns the results.
-    if (req.method === 'PUT' && suffix === '' && typeof req.body?.returnResults === 'boolean') {
+    if (req.method === 'PUT' && suffix === '' && req.body?.returnResults !== undefined) {
       const enabled = req.body.returnResults;
+      let returnResults;
       try {
         const patch = await returnResultsPatch(req.duenoAuth?.principal, entry.metadata, enabled, hookFile(entry));
         // Turns the worker logged while forwarding was off are mirrored first, so they count as earlier ones.
@@ -661,12 +662,14 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
         }
         store.update((state) => {
           const saved = state.sessions?.[`${kind}:${req.params.id}`];
-          if (saved) saved.metadata = { ...saved.metadata, ...patch };
+          if (!saved) return;
+          saved.metadata = { ...saved.metadata, ...patch };
+          returnResults = Boolean(saved.metadata.spawnedBy);
         });
       } catch (error) {
         return reply.code(error.statusCode || 500).send({ error: error.message, code: error.code || null });
       }
-      return reply.send({ ok: true, id: req.params.id });
+      return reply.send({ ok: true, id: req.params.id, returnResults });
     }
     const peer = await reach(entry.machine, row);
     const detail = req.method === 'GET' && suffix === '';

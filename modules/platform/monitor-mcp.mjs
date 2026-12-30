@@ -586,9 +586,9 @@ export function buildMonitorMcpServer({ requestImpl }) {
         const id = String(session_id).trim();
         const kind = await resolveSessionBackend(id);
         if (!kind) return { session_id: id, status: 'not_found' };
-        const path = `/api/${kind}/sessions/${encodeURIComponent(id)}`;
-        if (enabled !== undefined) await request(path, { method: 'PUT', body: { returnResults: enabled } });
-        return { session_id: id, returnResults: (await request(`${path}?lines=50`)).returnResults === true };
+        // A read goes through the same ownership check as a switch.
+        const result = await request(`/api/${kind}/sessions/${encodeURIComponent(id)}`, { method: 'PUT', body: { returnResults: enabled ?? null } });
+        return { session_id: id, returnResults: result.returnResults === true };
       },
     },
     {

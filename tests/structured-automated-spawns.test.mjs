@@ -584,6 +584,7 @@ describe('structured automated spawns', () => {
 
         await turn('before');
         assert.deepEqual(await as('parent').handleToolCall('set_return_results', { session_id: id }), { session_id: id, returnResults: false });
+        await assert.rejects(as('otherAgent').handleToolCall('set_return_results', { session_id: id }), (error) => error.payload?.code === 'return_results_not_owner');
         await assert.rejects(set('otherAgent', true), (error) => error.payload?.code === 'return_results_not_owner');
         assert.deepEqual(await set('parent', true), { session_id: id, returnResults: true });
         await turn('first on');

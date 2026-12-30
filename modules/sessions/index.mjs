@@ -2932,7 +2932,7 @@ async function sessionsPlugin(app, {
     const meta = sessions.get(id);
     if (!meta) return reply.code(404).send({ error: `Session not found: ${id}` });
 
-    if (typeof req.body?.returnResults === 'boolean') {
+    if (req.body?.returnResults !== undefined) {
       try {
         if (req.body.returnResults && config.id === 'pi' && meta.mcpCapabilities?.serverIds?.length === 0) {
           throw Object.assign(new Error('A Pi session with no MCP servers cannot return results'), { statusCode: 409, code: 'return_results_unsupported' });
@@ -2949,7 +2949,7 @@ async function sessionsPlugin(app, {
     invalidateSessionCaches();
     await persistSessions();
     broadcastSessionList(wsManager);
-    return { ok: true, id, displayName: meta.displayName };
+    return { ok: true, id, displayName: meta.displayName, returnResults: Boolean(meta.metadata?.spawnedBy) };
   });
 
   app.get(`/api/${config.id}/sessions/:id`, async (req, reply) => {
