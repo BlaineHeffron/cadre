@@ -72,6 +72,11 @@ test('phone navigation keeps frequent routes visible and overflow reachable; des
   // A standard phone shows the brand at the left, so the bar does not read as scrolled.
   const brand = await nav.getByText('Cadre', { exact: true }).boundingBox();
   assert.ok(brand && brand.x >= 0 && brand.x + brand.width < (await nav.getByRole('link', { name: /^Agents/ }).boundingBox()).x);
+  // With a larger text size the brand is clipped, not drawn over the first link.
+  const large = await page.addStyleTag({ content: '.nav-link { font-size: 19px !important } .nav-brand { font-size: 21px !important }' });
+  const clipped = await nav.getByRole('link', { name: 'Cadre', exact: true }).boundingBox();
+  assert.ok(clipped.x + clipped.width <= (await nav.getByRole('link', { name: /^Agents/ }).boundingBox()).x, 'large text');
+  await large.evaluate((style) => style.remove());
   // The connection badge is an 8px dot here, the phone's only connection cue, so it stays solid green.
   assert.equal(await nav.locator('.nav-connection-badge').evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(108, 191, 112)');
   await more.click();

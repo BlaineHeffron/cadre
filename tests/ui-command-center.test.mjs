@@ -73,7 +73,7 @@ for (const view of [
     app.get('/api/auth/status', () => ({ authenticated: true }));
     app.post('/api/agents/sessions', (req) => {
       launched.push(req.body);
-      sessions.push({ id: 'p1', sessionName: 'claude-p1', promptProfile: 'personal-agent', created: 5, state: { status: 'ready', capabilities: { canQueueMessage: true } } });
+      sessions.push({ id: 'p1', sessionName: 'claude-p1', promptProfile: 'personal-agent', created: 1700000000000, state: { status: 'ready', capabilities: { canQueueMessage: true } } });
       return { id: 'p1', backendType: 'claude' };
     });
     app.get('/api/claude/sessions', () => ({ sessions }));
@@ -174,10 +174,10 @@ for (const view of [
     await page.getByRole('button', { name: 'Done' }).click();
     assert.deepEqual(await panelsOf(page), ['attention', 'agent']);
 
-    // A newer session takes over with voice off, and its end does not reopen the microphone for the earlier one.
+    // A newer session (created in tmux's seconds, not milliseconds) takes over with voice off, and its end does not reopen the microphone for the earlier one.
     await page.getByRole('button', { name: 'Voice mode' }).click();
     await page.locator('.voice-mode').getByText('Listening', { exact: true }).waitFor();
-    sessions.push({ id: 'p2', sessionName: 'claude-p2', promptProfile: 'personal-agent', created: 7, state: { status: 'working' } });
+    sessions.push({ id: 'p2', sessionName: 'claude-p2', promptProfile: 'personal-agent', created: 1700000010, state: { status: 'working' } });
     push();
     await page.locator('.agent-orb[data-state="working"]').waitFor();
     await page.locator('.voice-mode').waitFor({ state: 'detached' });

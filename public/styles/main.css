@@ -4113,7 +4113,7 @@ input[type="checkbox"]:not(.switch) {
     font-size: var(--fs-base);
   }
 
-  .nav-brand > span:first-child {
+  .nav-brand > :first-child {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

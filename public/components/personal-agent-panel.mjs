@@ -4,7 +4,7 @@ import { route } from 'preact-router';
 import { api } from '../app/api.mjs';
 import { addToast, sessionStoreForKind } from '../app/state.mjs';
 import { providerDescriptor } from '../app/providers.mjs';
-import { loadUnifiedAgentSessions } from '../app/agent-session-nav.mjs';
+import { loadUnifiedAgentSessions, sessionCreatedAt } from '../app/agent-session-nav.mjs';
 import { launchPersonalAgent } from '../pages/agents.mjs';
 import { BUSY, sessionVoice, VoiceMode } from './voice-mode.mjs';
 
@@ -23,7 +23,7 @@ function personalAgentSession() {
   return ['claude', 'codex', 'pi', 'agy']
     .flatMap((kind) => sessionStoreForKind(kind).value.map((session) => ({ ...session, kind })))
     .filter((session) => session.promptProfile === 'personal-agent' && !session.sessionEnded)
-    .sort((a, b) => new Date(b.created || 0) - new Date(a.created || 0))[0];
+    .sort((a, b) => sessionCreatedAt(b) - sessionCreatedAt(a))[0];
 }
 
 // Voice mode, while on, knows more than the session status does.
