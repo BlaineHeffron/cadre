@@ -574,6 +574,24 @@ export function buildMonitorMcpServer({ requestImpl }) {
       },
     },
     {
+      name: 'set_return_results',
+      description: 'Get or set (enabled) DMing you each turn\'s final message from a session you spawned; on costs you context and tokens.',
+      inputSchema: {
+        type: 'object',
+        properties: { session_id: { type: 'string', minLength: 1, pattern: '\\S' }, enabled: { type: 'boolean' } },
+        required: ['session_id'],
+        additionalProperties: false,
+      },
+      handler: async ({ session_id, enabled }) => {
+        const id = String(session_id).trim();
+        const kind = await resolveSessionBackend(id);
+        if (!kind) return { session_id: id, status: 'not_found' };
+        const path = `/api/${kind}/sessions/${encodeURIComponent(id)}`;
+        if (enabled !== undefined) await request(path, { method: 'PUT', body: { returnResults: enabled } });
+        return { session_id: id, returnResults: (await request(`${path}?lines=50`)).returnResults === true };
+      },
+    },
+    {
       name: 'monitor_make_session_chattable',
       description: 'Make an idle Claude terminal session chattable in the Claude app (Code tab) via Remote Control, keeping its conversation. Returns the name, URL and what to open.',
       inputSchema: {
@@ -1496,6 +1514,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
     'ensure_rkb_project',
     'handoff_session',
     'monitor_make_session_chattable',
+    'set_return_results',
     'monitor_terminate_session',
     'monitor_list_agent_providers',
     'monitor_list_mcp_servers',

@@ -161,6 +161,7 @@ before(async () => {
     app.get('/api/claude/sessions/:id/transcript', async (req, reply) => reply.code(404).send({}));
     app.post('/api/claude/sessions/:id/keys', async (req, reply) => reply.code(404).send({}));
     app.post('/api/claude/sessions/:id/restart', async (req, reply) => reply.code(404).send({}));
+    app.put('/api/codex/sessions/:id', async (req, reply) => reply.code(404).send({}));
   } });
   requestImpl = buildInProcessFastifyRequest({ app: hub.app, buildHeaders: () => buildInternalBypassHeaders() });
   const serverFactory = buildInProcessAgentBusMcpServer({ requestImpl, monitorMcp: buildMonitorMcpServer({ requestImpl }), credentialStore: busStore });
@@ -979,6 +980,28 @@ describe('multi-machine slice 7', () => {
         && message.from.kind === kind && message.from.sessionId === id && message.body === `${kind} returned`));
       assert.equal((await hub.app.inject({ method: 'DELETE', url: `/api/${kind}/sessions/${id}`, headers: hub.authHeaders })).statusCode, 200);
     }
+  });
+
+  it('switches a remote child\'s forwarding on the hub and never returns turns the worker logged while it was off', async () => {
+    const { session_id: id } = await spawn({ provider: 'codex', returnResults: false });
+    await running('codex', id);
+    const set = (enabled) => tool(parent, 'set_return_results', { session_id: id, enabled });
+    const returned = async (...expected) => {
+      await until(async () => { await hubTimers.fire(); return results(id).length === expected.length; }, `${expected.length} results`);
+      for (let i = 0; i < 3; i++) await hubTimers.fire();
+      assert.deepEqual(results(id).sort(), expected);
+    };
+    await turn('codex', id, 'before');
+    const on = await set(true);
+    assert.deepEqual(on.value, { session_id: id, returnResults: true }, on.text);
+    await turn('codex', id, 'first on');
+    await returned('first on');
+    assert.deepEqual((await set(false)).value, { session_id: id, returnResults: false });
+    await turn('codex', id, 'while off');
+    await set(true);
+    await turn('codex', id, 'on again');
+    await returned('first on', 'on again');
+    assert.equal((await hub.app.inject({ method: 'DELETE', url: `/api/codex/sessions/${id}`, headers: hub.authHeaders })).statusCode, 200);
   });
 
   it('a structured Claude session runs on the worker with the hub token, takes a DM, returns a result and ends', async () => {

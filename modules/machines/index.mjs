@@ -6,7 +6,7 @@ import { hostname, networkInterfaces, platform, release } from 'node:os';
 import { join } from 'node:path';
 import { privateAllowedHosts } from '../fleet/registry.mjs';
 import { readEnv } from '../platform/cadre-env.mjs';
-import { deriveSpawnTrust, operatorResumeLoopRegistrationPolicy, SPAWN_RESULT_NOTE, storedCoordinatorPolicy } from '../agent-bus/coordinator-policy.mjs';
+import { deriveSpawnTrust, operatorResumeLoopRegistrationPolicy, returnResultsPatch, SPAWN_RESULT_NOTE, storedCoordinatorPolicy } from '../agent-bus/coordinator-policy.mjs';
 import { buildHookSessionPaths, readHookEventsSince, recordMirroredLimit, registerHookSessionRegistry } from '../agent/hook-events.mjs';
 import { buildInternalBypassHeaders, HUB_OPERATOR_HEADER, permissionAuthorityForRequest } from '../platform/auth.mjs';
 import { queueSessionInteraction } from '../platform/push.mjs';
@@ -411,15 +411,23 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
   app.addHook('onClose', async () => unregisterHooks.forEach((unregister) => unregister()));
   const hookCursors = new Map();
   let lastStamp = 0;
-  async function mirrorHooks(name, row) {
+  // One read at a time per machine, so no event is appended twice. False when the worker could not be read.
+  function mirrorHooks(name, row, entries) {
+    const s = sup(name);
+    const run = () => readHooks(row, entries || returning().filter((item) => item.machine === name));
+    return s.mirroring = (s.mirroring || Promise.resolve()).then(run, run);
+  }
+  async function readHooks(row, entries) {
     const fetched = [];
-    for (const entry of returning().filter((item) => item.machine === name)) {
+    let read = true;
+    for (const entry of entries) {
       const key = `${entry.kind}:${entry.sessionId}`;
       // Read once per hub process: the mirror's last line, or the cursor of a batch with no prompt or stop (which wrote no line).
       if (!hookCursors.has(key)) hookCursors.set(key, Math.max((await readHookEventsSince(hookFile(entry))).events.at(-1)?.machineCursor || 0, entry.hookCursor || 0));
       const cursor = hookCursors.get(key);
       const result = await send(row, 'GET', `/api/machine/hook-events?kind=${entry.kind}&sessionId=${entry.sessionId}&cursor=${cursor}`).catch(() => null);
       const { events = [], cursor: next } = result?.status === 200 ? parse(result.text) : {};
+      read &&= result?.status === 200;
       if (!(next > cursor)) continue;
       if (events.length) { fetched.push({ entry, key, events, next }); continue; }
       store.update((state) => { if (state.sessions?.[key]) state.sessions[key].hookCursor = next; });
@@ -437,6 +445,7 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       if (limit) await recordMirroredLimit(hookFile(entry), limit);
       hookCursors.set(key, next);
     }
+    return read;
   }
   async function attempt(name) {
     const s = sup(name);
@@ -638,13 +647,35 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     const deleting = req.method === 'DELETE' && suffix === '';
     // Delete revokes the token at once, even while the worker sleeps.
     if (deleting) await forgetSession(kind, req.params.id);
+    // Forwarding is the hub's: it holds spawnedBy and returns the results.
+    if (req.method === 'PUT' && suffix === '' && typeof req.body?.returnResults === 'boolean') {
+      const enabled = req.body.returnResults;
+      try {
+        const patch = await returnResultsPatch(req.duenoAuth?.principal, entry.metadata, enabled, hookFile(entry));
+        // Turns the worker logged while forwarding was off are mirrored first, so they count as earlier ones.
+        if (patch.spawnedBy) {
+          if ((await reach(entry.machine, row)).code || !await mirrorHooks(entry.machine, row, [entry])) {
+            return unreachable(reply, { code: 'machine_unreachable' });
+          }
+          patch.resultsSince = (await readHookEventsSince(hookFile(entry))).events.length;
+        }
+        store.update((state) => {
+          const saved = state.sessions?.[`${kind}:${req.params.id}`];
+          if (saved) saved.metadata = { ...saved.metadata, ...patch };
+        });
+      } catch (error) {
+        return reply.code(error.statusCode || 500).send({ error: error.message, code: error.code || null });
+      }
+      return reply.send({ ok: true, id: req.params.id });
+    }
     const peer = await reach(entry.machine, row);
     const detail = req.method === 'GET' && suffix === '';
+    const forwarding = { spawner: entry.metadata?.spawner || entry.metadata?.spawnedBy || null, returnResults: Boolean(entry.metadata?.spawnedBy) };
     const ref = { url: row?.url || '' };
     // Detail answers from the cached row while the machine is away, so deliveries hold as machine_offline.
     if (peer.code && detail) {
       return reply.send({ id: entry.sessionId, displayName: entry.displayName, workDir: entry.workDir,
-        state: { status: entry.state?.status || 'unknown', reason: peer.code },
+        state: { status: entry.state?.status || 'unknown', reason: peer.code }, ...forwarding,
         machine: { id: entry.machine, status: BLOCKING.has(peer.code) ? 'blocked' : 'unreachable', since: sup(entry.machine).since, ...ref } });
     }
     let body = req.body;
@@ -676,7 +707,7 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     if (result.status >= 300) return failure(reply, result);
     // The UI's remote terminal view links to the worker's own UI. The worker just answered, so it is live: a reconnect
     // in progress must not read as away, or deliveries would hold (delivery.mjs).
-    const text = detail ? JSON.stringify({ ...parse(result.text), machine: { id: entry.machine, status: 'live', ...ref } }) : result.text;
+    const text = detail ? JSON.stringify({ ...parse(result.text), ...forwarding, machine: { id: entry.machine, status: 'live', ...ref } }) : result.text;
     return passThrough(reply, result.status, text, [row.credential, rotated]);
   });
 

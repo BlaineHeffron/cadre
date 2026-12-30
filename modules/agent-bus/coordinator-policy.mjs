@@ -1,5 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { readHookEventsSince } from '../agent/hook-events.mjs';
 
 export const COORDINATOR_POLICY_METADATA_KEY = 'coordinatorControlPolicy';
 export const COORDINATOR_SESSION_METADATA_KEY = 'duenoCoordinatorControl';
@@ -261,6 +262,20 @@ export function spawnerMetadata(principal, metadata = {}) {
   const spawner = principal?.type === 'agent' ? { kind: String(principal.kind), sessionId: String(principal.sessionId) } : undefined;
   const internal = principal?.type === 'service' && principal.sessionId === 'internal';
   return { spawnedBy: metadata?.returnToSpawner === true ? spawner : undefined, spawner: spawner || (internal ? metadata?.spawner : undefined) };
+}
+
+// The operator, or the agent that spawned it, switches an existing session's result forwarding. Turning it on records
+// how long the session's hook log already is, so the observer returns no earlier turn.
+export async function returnResultsPatch(principal, { spawner: recorded, spawnedBy } = {}, enabled, hookLog) {
+  const spawner = recorded || spawnedBy;
+  const refuse = (statusCode, code, message) => { throw Object.assign(new Error(message), { statusCode, code }); };
+  if (principal?.type === 'agent' && !(spawner?.kind === String(principal.kind) && spawner.sessionId === String(principal.sessionId))) {
+    refuse(403, 'return_results_not_owner', 'An agent may switch result forwarding only on sessions it spawned');
+  }
+  if (!enabled) return { spawner, spawnedBy: null };
+  if (!spawner) refuse(409, 'return_results_no_spawner', 'No session spawned this one, so there is nobody to forward results to');
+  if (spawnedBy) return {};
+  return { spawner, spawnedBy: spawner, resultsSince: (await readHookEventsSince(hookLog)).events.length };
 }
 
 // Spawn authority comes only from the caller's credential; the hub runs this for local and remote spawns.

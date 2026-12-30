@@ -102,6 +102,7 @@ import { queueControlEvent } from '../ops/control-events.mjs';
 import { removeAgentSessionWorktree } from '../fleet/git-worktree.mjs';
 import {
   deriveSpawnTrust,
+  returnResultsPatch,
   SPAWN_RESULT_NOTE,
   operatorResumeLoopRegistrationPolicy,
   sessionControlProvenance,
@@ -1940,6 +1941,7 @@ function sessionLaunchSelection(meta = {}) {
     handoffFrom: meta.metadata?.handoffFrom || null,
     handoffTo: meta.metadata?.handoffTo || null,
     spawner: meta.metadata?.spawner || meta.metadata?.spawnedBy || null,
+    returnResults: Boolean(meta.metadata?.spawnedBy),
     ladder: meta.metadata?.ladder || null,
     endedAt: meta.endedAt || null,
     resumedAt: meta.resumedAt || null,
@@ -2930,7 +2932,17 @@ async function sessionsPlugin(app, {
     const meta = sessions.get(id);
     if (!meta) return reply.code(404).send({ error: `Session not found: ${id}` });
 
-    if (req.body?.handoffTo) meta.metadata = { ...meta.metadata, handoffTo: req.body.handoffTo };
+    if (typeof req.body?.returnResults === 'boolean') {
+      try {
+        if (req.body.returnResults && config.id === 'pi' && meta.mcpCapabilities?.serverIds?.length === 0) {
+          throw Object.assign(new Error('A Pi session with no MCP servers cannot return results'), { statusCode: 409, code: 'return_results_unsupported' });
+        }
+        meta.metadata = { ...meta.metadata, ...await returnResultsPatch(req.duenoAuth?.principal, meta.metadata, req.body.returnResults,
+          { workDir: meta.workDir, provider: config.id, sessionId: id }) };
+      } catch (err) {
+        return reply.code(err.statusCode || 500).send({ error: err.message, code: err.code || null });
+      }
+    } else if (req.body?.handoffTo) meta.metadata = { ...meta.metadata, handoffTo: req.body.handoffTo };
     else if (req.body?.remoteControl) meta.remoteControl = normalizeText(req.body.remoteControl);
     else meta.displayName = normalizeDisplayName(req.body?.displayName);
     sessions.set(id, meta);

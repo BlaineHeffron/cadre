@@ -39,7 +39,7 @@ A session spawned by another session; with `returnResults` the final message of 
 _Avoid_: Worker (reserved for the machine role), subagent
 
 **returnResults**:
-A spawn option that DMs the final message of each finished turn of a child session back to its spawner; it applies only to `claude` and `agy` children spawned outside a room.
+Off by default. DMs the final message of each finished turn of a child session back to its spawner; set at spawn (children outside a room), or switched on an existing session by the operator or its spawner. Turns finished while off are never sent.
 _Avoid_: Callback, reply-to-parent
 
 **Personal agent**:

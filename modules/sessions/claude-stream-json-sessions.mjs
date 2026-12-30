@@ -27,7 +27,7 @@ import { permissionAuthorityForRequest } from '../platform/auth.mjs';
 import { buildAgentBusMcpUrl, seedClaudeWorkspaceTrust } from '../platform/mcp-seed.mjs';
 import { notifyPush } from '../platform/push.mjs';
 import { projectCompatibility } from '../session-state/contract.mjs';
-import { SPAWN_RESULT_NOTE, spawnerMetadata, stripReservedCoordinatorMetadata } from '../agent-bus/coordinator-policy.mjs';
+import { returnResultsPatch, SPAWN_RESULT_NOTE, spawnerMetadata, stripReservedCoordinatorMetadata } from '../agent-bus/coordinator-policy.mjs';
 import { createJournalStore } from './journal-store.mjs';
 import { assertValidClaudeModel } from './claude-models.mjs';
 import { assertValidCodexModel } from './codex-models.mjs';
@@ -105,6 +105,7 @@ export function projectClaudeStreamJsonSession(session, kind = 'claude') {
     mcpCapabilities: session.mcpCapabilities,
     handoffFrom: session.metadata?.handoffFrom || null, handoffTo: session.metadata?.handoffTo || null,
     spawner: session.metadata?.spawner || session.metadata?.spawnedBy || null,
+    returnResults: Boolean(session.metadata?.spawnedBy),
     ladder: session.metadata?.ladder || null,
   };
 }
@@ -478,6 +479,12 @@ export async function claudeStreamJsonSessionsPlugin(app, {
   });
   app.put(`/api/${kind}/sessions/:id`, async (req, reply) => {
     try {
+      if (typeof req.body?.returnResults === 'boolean') {
+        const { id, workDir, metadata } = requireSession(req.params.id);
+        await service.updateMetadata(id, await returnResultsPatch(req.duenoAuth?.principal, metadata, req.body.returnResults,
+          { workDir, provider: kind, sessionId: id }));
+        return { ok: true, id };
+      }
       if (!req.body?.handoffTo) return reply.code(409).send({ error: `Only handoffTo can be set on a structured ${kind} session`, code: 'unsupported_for_structured_session' });
       await service.updateMetadata(requireSession(req.params.id).id, { handoffTo: req.body.handoffTo });
       return { ok: true, id: req.params.id };

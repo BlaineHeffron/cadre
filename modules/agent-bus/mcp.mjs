@@ -49,6 +49,7 @@ const AGENT_PRIVILEGED_CONTROL_TOOLS = new Set([
   'spawn_collab_session',
   'handoff_session',
   'monitor_make_session_chattable',
+  'set_return_results',
   'register_scheduled_agent',
   'monitor_step_scheduled_agents',
   'monitor_terminate_session',
