@@ -71,6 +71,7 @@ try { seenCompletedTurns.value = JSON.parse(localStorage.getItem(DONE_SEEN_KEY) 
 
 export function sessionDisplayStatus(kind, session) {
   const state = session?.state;
+  if (session?.launchError && state?.status === 'ended') return 'failed';
   if (state?.status !== 'ready' || !state.completedTurnAt) return state?.status || 'unknown';
   return state.completedTurnAt > (seenCompletedTurns.value[`${kind}:${session.id}`] || 0) ? 'done' : 'ready';
 }

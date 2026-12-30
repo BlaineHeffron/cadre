@@ -100,7 +100,7 @@ function sessionSearchHaystack(session = {}) {
 function sessionStateFilter(session = {}) {
   const status = sessionDisplayStatus(session._kind, session);
   if (status === 'done') return 'done';
-  if (status === 'ended') return 'ended';
+  if (status === 'ended' || status === 'failed') return 'ended';
   if (status === 'blocked') return 'needs-approval';
   if (status === 'ready') return 'prompt-ready';
   return 'working';

@@ -14,7 +14,7 @@ import { resolveBinding } from '../telegram/binding.mjs';
 import { cleanupAgentBusCredentialLaunch, launchMcpToolScope, mcpToolScopesFor, prepareAgentBusCredentialLaunch } from '../integrations/mcp-launch-preflight.mjs';
 import { buildMcpCapabilityCatalog } from '../integrations/mcp-server-catalog.mjs';
 import { isRkbServer } from '../integrations/rkb-scope.mjs';
-import { cleanupManagedWorktree, createManagedWorktree, managedWorktreeBase } from '../agent-bus/managed-worktrees.mjs';
+import { cleanupManagedWorktree, isFailedLaunch, createManagedWorktree, managedWorktreeBase } from '../agent-bus/managed-worktrees.mjs';
 import { createAgentSessionWorktree } from '../fleet/git-worktree.mjs';
 import { expandHomePath } from '../sessions/workdir.mjs';
 import { config } from '../../config.mjs';
@@ -299,7 +299,7 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       }
       const rows = await listAll(req);
       if (!rows) throw fail('Session list unavailable', 'machine_busy', 503);
-      const sessions = rows.map((row) => ({ workDir: row.workDir, lifecycle: row.canonicalState?.lifecycle }));
+      const sessions = rows.filter((row) => !isFailedLaunch(row)).map((row) => ({ workDir: row.workDir, lifecycle: row.canonicalState?.lifecycle }));
       return cleanupManagedWorktree(cleanup, { sessions, baseDir: worktreeBaseDir, spawnFailed: spawnFailed === true });
     });
     app.post('/api/pairing/redeem', async (req, reply) => {

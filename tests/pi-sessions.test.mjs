@@ -121,7 +121,9 @@ describe('Pi sessions', () => {
     assert.equal(result.sessionAlive, false, 'the surviving pane must be killed');
     const launched = (result.listResponse.body.sessions || [])
       .filter((session) => session.source !== 'bare-process');
-    assert.deepEqual(launched, [], JSON.stringify(result.listResponse.body));
+    assert.equal(launched.length, 1, JSON.stringify(result.listResponse.body));
+    assert.equal(launched[0].sessionEnded, true);
+    assert.match(launched[0].launchError, /Failed to load extension/);
   });
 
   it('returns explicit Pi preflight errors and supports configured BusinessOS', async () => {

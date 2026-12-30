@@ -341,6 +341,7 @@ export async function listSessionsFromRegistry({ sessionsDir = null, roots = nul
           name: entry.displayName || entry.name || '',
           created: Number(entry.created || 0),
           cliSessionId: entry.cliSessionId || '',
+          ...(entry.launchError ? { launchError: entry.launchError } : {}),
         };
         const previous = sessionsById.get(String(session.id));
         if (!previous || session.created >= previous.created) sessionsById.set(String(session.id), session);
@@ -465,7 +466,8 @@ export class TelegramRelayLoop {
       await this.bindingStore.load();
       await this.importLegacyOffsets();
       const sessions = (await this.listSessions())
-        .filter((session) => session?.id && session?.workDir);
+        // A session that died at startup has no transcript to look for.
+        .filter((session) => session?.id && session?.workDir && !session.launchError);
       const liveSessions = sessions;
       this.sessionsSeen = liveSessions.length;
       this.terminalSessionsSeen = liveSessions.filter((session) =>
