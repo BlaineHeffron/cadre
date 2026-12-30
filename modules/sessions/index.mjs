@@ -3001,8 +3001,10 @@ async function sessionsPlugin(app, {
         if (req.body.returnResults && config.id === 'pi' && meta.mcpCapabilities?.serverIds?.length === 0) {
           throw Object.assign(new Error('A Pi session with no MCP servers cannot return results'), { statusCode: 409, code: 'return_results_unsupported' });
         }
-        meta.metadata = { ...meta.metadata, ...await returnResultsPatch(req.duenoAuth?.principal, meta.metadata, req.body.returnResults,
-          { workDir: meta.workDir, provider: config.id, sessionId: id }) };
+        const patch = await returnResultsPatch(req.duenoAuth?.principal, meta.metadata, req.body.returnResults,
+          { workDir: meta.workDir, provider: config.id, sessionId: id });
+        if (!patch) return { ok: true, id, returnResults: Boolean(meta.metadata?.spawnedBy) };
+        meta.metadata = { ...meta.metadata, ...patch };
       } catch (err) {
         return reply.code(err.statusCode || 500).send({ error: err.message, code: err.code || null });
       }

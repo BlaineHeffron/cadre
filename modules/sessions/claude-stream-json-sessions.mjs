@@ -483,8 +483,9 @@ export async function claudeStreamJsonSessionsPlugin(app, {
     try {
       if (req.body?.returnResults !== undefined) {
         const { id, workDir, metadata } = requireSession(req.params.id);
-        await service.updateMetadata(id, await returnResultsPatch(req.duenoAuth?.principal, metadata, req.body.returnResults,
-          { workDir, provider: kind, sessionId: id }));
+        const patch = await returnResultsPatch(req.duenoAuth?.principal, metadata, req.body.returnResults,
+          { workDir, provider: kind, sessionId: id });
+        if (patch) await service.updateMetadata(id, patch);
         return { ok: true, id, returnResults: Boolean(requireSession(id).metadata?.spawnedBy) };
       }
       if (!req.body?.handoffTo) return reply.code(409).send({ error: `Only handoffTo can be set on a structured ${kind} session`, code: 'unsupported_for_structured_session' });

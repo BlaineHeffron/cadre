@@ -653,6 +653,7 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       let returnResults;
       try {
         const patch = await returnResultsPatch(req.duenoAuth?.principal, entry.metadata, enabled, hookFile(entry));
+        if (!patch) return reply.send({ ok: true, id: req.params.id, returnResults: Boolean(entry.metadata?.spawnedBy) });
         // Turns the worker logged while forwarding was off are mirrored first, so they count as earlier ones.
         if (patch.spawnedBy) {
           if ((await reach(entry.machine, row)).code || !await mirrorHooks(entry.machine, row, [entry])) {

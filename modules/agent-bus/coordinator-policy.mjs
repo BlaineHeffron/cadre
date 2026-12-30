@@ -272,7 +272,7 @@ export async function returnResultsPatch(principal, { spawner: recorded, spawned
   if (principal?.type === 'agent' && !(spawner?.kind === String(principal.kind) && spawner.sessionId === String(principal.sessionId))) {
     refuse(403, 'return_results_not_owner', 'An agent may switch result forwarding only on sessions it spawned');
   }
-  if (enabled === null) return {};
+  if (enabled === null) return null; // A read: nothing to store.
   if (typeof enabled !== 'boolean') refuse(400, 'return_results_invalid', 'returnResults must be true, false or null');
   if (!enabled) return { spawner, spawnedBy: null };
   if (!spawner) refuse(409, 'return_results_no_spawner', 'No session spawned this one, so there is nobody to forward results to');

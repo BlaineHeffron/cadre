@@ -583,7 +583,12 @@ describe('structured automated spawns', () => {
         const detail = async () => (await request('GET', `/api/claude/sessions/${id}`, { principal: 'ui' })).json();
 
         await turn('before');
+        // Reading a structured session appends nothing to its journal.
+        const written = () => flag && getProtocolSessionProvider('claude').service.get(id).updatedAt;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const unread = written();
         assert.deepEqual(await as('parent').handleToolCall('set_return_results', { session_id: id }), { session_id: id, returnResults: false });
+        assert.equal(written(), unread);
         await assert.rejects(as('otherAgent').handleToolCall('set_return_results', { session_id: id }), (error) => error.payload?.code === 'return_results_not_owner');
         await assert.rejects(set('otherAgent', true), (error) => error.payload?.code === 'return_results_not_owner');
         assert.deepEqual(await set('parent', true), { session_id: id, returnResults: true });
