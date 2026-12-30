@@ -14,7 +14,7 @@ import { projectCompatibility } from '../session-state/contract.mjs';
 import { createJournalStore } from './journal-store.mjs';
 import { registerProtocolSessionProvider } from './protocol-session-registry.mjs';
 import { notifyAgentSessionDeleted } from '../agent/session-delete-events.mjs';
-import { SessionService } from './session-service.mjs';
+import { reportStartupFailures, SessionService } from './session-service.mjs';
 import { normalizeSessionWorkDir } from './workdir.mjs';
 import {
   cleanupAgentBusCredentialLaunch,
@@ -159,6 +159,7 @@ export function projectDeepSeekSession(session) {
     turns: session.turns,
     negotiated: session.negotiated,
     ladder: session.metadata?.ladder || null,
+    launchError: session.launchError || '',
   };
 }
 
@@ -218,6 +219,7 @@ export async function deepseekSessionsPlugin(app, {
     },
   });
   await service.init();
+  reportStartupFailures(service, 'deepseek', app.agentBusLifecycle);
   const unregister = registerProtocolSessionProvider('deepseek', { service, project: projectDeepSeekSession });
 
   async function cleanupAttempt(sessionId, attemptGeneration = 1, reason = 'attempt_ended') {

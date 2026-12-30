@@ -72,6 +72,12 @@ exit "$status"
       if (sessions.find((s) => s.id === late.id)?.launchError && sessions.find((s) => s.id === clean.id)?.sessionEnded) break;
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
+    // A collab whose launch fails is rolled back; the failure still has to reach its owner.
+    const collabDir = ${JSON.stringify(dir)} + '/collab';
+    await mkdir(collabDir + '/.git', { recursive: true });
+    await writeFile(collabDir + '/FAKE_EXIT', '0 1');
+    const bootstrap = await app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: { 'x-test-spawner': spawner },
+      payload: { title: 'Collab', workDir: collabDir, initialTask: 'go', participants: [{ kind: 'codex', create: true }, { kind: 'codex', create: true }] } });
     await list();
     const detail = (await app.inject('/api/codex/sessions/' + late.id)).json();
     const warnings = [];
@@ -80,9 +86,10 @@ exit "$status"
       listSessions: async () => sessions, logger: { warn: (line) => warnings.push(line) } });
     await relay.step();
     const snapshot = store.getThread(thread.id);
-    console.log('RESULT ' + JSON.stringify({ spawner, late, clean, immediate, sessions, detail, warnings,
+    console.log('RESULT ' + JSON.stringify({ spawner, bootstrap: { statusCode: bootstrap.statusCode, ...bootstrap.json() },
+      rooms: store.listThreads().map((t) => store.getThread(t.id)), late, clean, immediate, sessions, detail, warnings,
       messages: snapshot.messages, deliveries: snapshot.deliveries,
-      threads: store.listThreads({ status: 'open' }).map((t) => store.getThread(t.id)) }));
+    }));
     await app.close();
     process.exit(0);
   `;
@@ -111,14 +118,27 @@ exit "$status"
 
   assert.equal(listed(clean.id).launchError, '');
 
+  const rooms = (match) => result.rooms.filter(match);
+  const spawnerDms = rooms((room) => room.thread.metadata?.dm).flatMap((room) => room.deliveries.map((delivery) => ({
+    ...delivery, body: room.messages.find((message) => message.id === delivery.messageId).body })))
+    .filter((delivery) => delivery.target.sessionId === result.spawner);
+  assert.equal(result.bootstrap.statusCode, 400, JSON.stringify(result.bootstrap));
+  const [collab] = rooms((room) => room.thread.title === 'Collab');
+  assert.equal(collab.thread.status, 'closed');
+  assert.match(collab.messages.find((message) => message.from.sessionId === 'agent-bus').body, /workspace routing discovery timed out/);
+  const failedInCollab = collab.thread.participants[0].sessionId;
+  // The late death, the plain spawn and the collab each reach the spawner, and survive the room closing.
+  for (const id of [failedAtLaunch.id, failedInCollab]) {
+    assert.ok(spawnerDms.some((delivery) => delivery.body.includes(id) && delivery.status !== 'failed'), id);
+  }
+
   const notices = result.messages.filter((message) => message.from.kind === 'system');
   assert.equal(notices.length, 1);
   assert.equal(notices[0].type, 'result');
   assert.match(notices[0].body, /workspace routing discovery timed out/);
   assert.deepEqual(result.deliveries.map((delivery) => delivery.target.sessionId).sort(), ['bbbbbbbb', 'cccccccc']);
   // The spawner is not in the room, so it hears by DM.
-  assert.ok(result.threads.some((room) => room.thread.metadata?.dm
-    && room.deliveries.some((delivery) => delivery.target.sessionId === result.spawner)), JSON.stringify(result.threads));
+  assert.ok(spawnerDms.some((delivery) => delivery.body.includes(late.id)));
 
   assert.deepEqual(result.warnings.filter((line) => line.includes(late.id) || line.includes(failedAtLaunch.id)), []);
 });

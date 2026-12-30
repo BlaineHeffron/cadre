@@ -1298,7 +1298,7 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
     });
   } catch (error) {
     if (scopeLaunch?.unit) await stopAgentScope(scopeLaunch.unit).catch(() => {});
-    if (launchLogPath) await rm(launchLogPath, { force: true }).catch(() => {});
+    if (launchLogPath) await Promise.all([launchLogPath, `${launchLogPath}.exit`].map((path) => rm(path, { force: true }))).catch(() => {});
     if (launching) {
       sessions.set(id, {
         workDir: normalizedWorkDir, args: args || [], model: validatedModel, provider: sessionRuntime.provider,
@@ -1308,6 +1308,8 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
       });
       invalidateSessionCaches();
       await persistSessions();
+      // A room this launch belongs to is rolled back with it.
+      await _reportStartupDeath?.(id, sessions.get(id), true);
     }
     if (sandboxMode === 'nono') await removeSandboxState(id);
     await cleanupMcpCapabilityLaunch({
@@ -3819,7 +3821,8 @@ async function sessionsPlugin(app, {
   _registerSession = () => {
     broadcastSessionList(wsManager);
   };
-  _reportStartupDeath = (id, meta) => app.agentBusLifecycle?.sessionFailed?.({
+  _reportStartupDeath = (id, meta, rollback = false) => app.agentBusLifecycle?.sessionFailed?.({
+    rollback,
     kind: config.id, sessionId: id, error: meta.launchError, attempt: `${meta.launchStartedAt}:${meta.resumedAt || ''}`, spawner: meta.metadata?.spawner || meta.metadata?.spawnedBy,
   })?.catch((error) => app.log.warn({ id, err: error.message }, 'Startup failure report failed'));
 

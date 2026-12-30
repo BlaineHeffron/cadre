@@ -101,6 +101,34 @@ export function resumableProtocolSessionId(session) {
   return session.attempts.findLast((attempt) => attempt.protocolSessionId && proven.has(attempt.protocolSessionId))?.protocolSessionId || null;
 }
 
+// Why a structured session never got going, or ''. Its attempt failed to start, or exited on its own soon
+// after starting and before the provider answered anything.
+function startupError(session) {
+  const attempt = session.attempts.at(-1);
+  if (!attempt || !['ended', 'interrupted'].includes(session.lifecycle)) return '';
+  const died = ['transport_exit', 'transport_eof', 'transport_error'].includes(attempt.endReason)
+    && attempt.endedAt - attempt.startedAt <= 120_000
+    && !session.turns.some((turn) => turn.status === 'settled' || turn.evidence?.responded);
+  if (!attempt.startError && !died) return '';
+  const log = session.diagnostics.map((entry) => entry.message || '').join('').trim();
+  return `Agent process exited during startup: ${attempt.startError || session.detail?.message || session.detail}${log ? `\n${log.slice(-2000)}` : ''}`;
+}
+
+// Tells the rooms and spawner of a structured session that died at startup, once per attempt.
+export function reportStartupFailures(service, kind, bus) {
+  const told = new Set();
+  return service.subscribe((session) => {
+    const attempt = session.attempts.at(-1);
+    if (!session.launchError || told.has(attempt.attemptId)) return;
+    told.add(attempt.attemptId);
+    void bus?.sessionFailed?.({
+      kind, sessionId: session.id, error: session.launchError, attempt: attempt.attemptId,
+      spawner: session.metadata?.spawner || session.metadata?.spawnedBy,
+      rollback: Boolean(attempt.startError) && attempt.generation === 1,
+    })?.catch(() => {});
+  });
+}
+
 function applyInterruptedProjection(session, event, {
   attemptId = session.activeAttemptId,
   reason = 'transport_error',
@@ -189,6 +217,7 @@ function reduceSessionEvent(session, event) {
     if (attempt) {
       attempt.endedAt = event.recordedAt;
       attempt.endReason = data.reason || 'ended';
+      if (data.startError) attempt.startError = data.startError;
     }
     if (session.activeAttemptId === data.attemptId) session.activeAttemptId = null;
   } else if (event.type === 'prompt.queued') {
@@ -525,7 +554,8 @@ export class SessionService {
       incrementOpsCounter('attempt_start', 1, { transport: 'acp', provider: session.provider, outcome: 'failed' });
       recordOpsTiming('start_latency', this.now() - startedAt, { transport: 'acp', provider: session.provider, outcome: 'failed' });
       this.#log('error', 'Structured attempt start failed', { sessionId, attemptId, error: error?.message });
-      await this.#append(session, 'attempt.ended', { attemptId, reason: error?.code || 'start_failed' });
+      await this.#append(session, 'attempt.ended', { attemptId, reason: error?.code || 'start_failed',
+        ...(error?.code === 'startup_fenced' ? {} : { startError: error?.message || 'Structured attempt failed to start' }) });
       // A failed resume leaves the provider session intact, so it stays resumable.
       if (session.lifecycle === 'starting' && session.attempts.some((attempt) => attempt.protocolSessionId)) {
         await this.#append(session, 'session.interrupted', { attemptId, reason: 'resume_failed', detail: error?.message || 'Resume failed' });
@@ -1070,7 +1100,7 @@ export class SessionService {
   // Canonical state comes only from the tracker, keyed like every other
   // provider session so all consumers read the same snapshot.
   #public(session) {
-    return { ...publicSession(session), canonicalState: this.stateTracker.get(canonicalSessionStateId(session.provider, session.id)) };
+    return { ...publicSession(session), launchError: startupError(session), canonicalState: this.stateTracker.get(canonicalSessionStateId(session.provider, session.id)) };
   }
 
   #observeProtocol(session) {

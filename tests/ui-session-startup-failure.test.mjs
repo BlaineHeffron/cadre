@@ -26,6 +26,18 @@ test('a session that died at startup shows Failed and the launch error in its ca
       h(AgentSessionDetailPage, { id: 'a1', provider: 'codex' })), document.getElementById('app'));
   </script>`)));
   app.get('/api/codex/sessions/:id', () => ({ ...failed, content: '' }));
+  app.get('/open', (_req, reply) => reply.type('text/html').send(index.replace('<script type="module" src="/app/app.mjs"></script>', `<script type="module">
+    import { h, render } from 'preact';
+    import { isAuthenticated } from '/app/state.mjs';
+    import { connectWs } from '/app/ws-client.mjs';
+    import { AgentSessionDetailPage } from '/pages/agent-session-detail.mjs';
+    isAuthenticated.value = true;
+    connectWs();
+    render(h('main', { class: 'main' }, h(AgentSessionDetailPage, { id: 'b2', provider: 'claude' })), document.getElementById('app'));
+  </script>`)));
+  // Alive when the page opens; the sweep finds the failure afterwards.
+  let died = false;
+  app.get('/api/claude/sessions/:id', () => ({ id: 'b2', content: 'booting', state: { status: died ? 'ended' : 'starting' }, ...(died ? { launchError: failed.launchError } : {}) }));
   app.get('/api/*', () => ({ sessions: [] }));
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN, headless: true, args: ['--no-sandbox'] });
@@ -37,4 +49,19 @@ test('a session that died at startup shows Failed and the launch error in its ca
   await card.getByText('Error: account/read failed').waitFor();
   const banner = page.getByRole('alert');
   await banner.getByText('Error: account/read failed').waitFor();
+
+  let socket;
+  let onSubscribed;
+  const subscribed = new Promise((resolve) => { onSubscribed = resolve; });
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    socket = ws;
+    ws.onMessage((message) => { if (JSON.parse(message).channel === 'claude:sessions') onSubscribed(); });
+  });
+  await page.goto(`${origin}/open`);
+  await page.getByText('booting').waitFor();
+  await subscribed;
+  assert.equal(await page.getByRole('alert').count(), 0);
+  died = true;
+  socket.send(JSON.stringify({ channel: 'claude:sessions', type: 'sessions', data: { sessions: [{ id: 'b2', launchError: failed.launchError }] } }));
+  await page.getByRole('alert').getByText('Error: account/read failed').waitFor();
 });

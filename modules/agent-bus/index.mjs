@@ -193,26 +193,31 @@ export async function agentBusPlugin(app, { wsManager, productionControls = getP
     failDelivery: delivery.failDelivery });
 
   // Tell a dead session's rooms, their owners and its spawner once.
-  app.agentBusLifecycle.sessionFailed = async ({ kind, sessionId, error, attempt, spawner }) => {
+  app.agentBusLifecycle.sessionFailed = async ({ kind, sessionId, error, attempt, spawner, rollback = false }) => {
     const failed = participantKey({ kind, sessionId });
     const body = `Cadre: ${kind}:${sessionId} failed. ${error}`;
     const idempotencyKey = `session-failed:${failed}:${attempt}`;
     const told = new Set([failed]);
+    const direct = new Map();
     for (const thread of store.listThreads({ status: 'open' })) {
       if (thread.metadata?.dm || !threadHasParticipant(thread, { kind, sessionId })) continue;
       const targets = new Map([thread.createdBy, ...thread.participants]
         .filter((ref) => adapters[ref?.kind] && participantKey(ref) !== failed)
         .map((ref) => [participantKey(ref), { kind: ref.kind, sessionId: ref.sessionId }]));
       const notice = await store.createMessage({ threadId: thread.id, from: { kind: 'system', sessionId: 'agent-bus' },
-        targets: [...targets.values()], type: 'result', createdBy: 'agent-bus', body, idempotencyKey });
-      for (const key of targets.keys()) told.add(key);
+        targets: rollback ? [] : [...targets.values()], type: 'result', createdBy: 'agent-bus', body, idempotencyKey });
+      // Closing a rolled-back room fails its queued deliveries, so its owner hears by DM.
+      if (!rollback) for (const key of targets.keys()) told.add(key);
+      else if (adapters[thread.createdBy?.kind]) direct.set(participantKey(thread.createdBy), thread.createdBy);
       broadcast(wsManager, `agent-bus:thread:${thread.id}`, 'message_created', notice);
       await broadcastThreadSummary(thread.id);
     }
-    if (adapters[spawner?.kind] && !told.has(participantKey(spawner))) {
-      const sent = await app.agentBusLifecycle.directMessage?.({ from: { kind, sessionId }, target: spawner, type: 'result', body, idempotencyKey,
-        senderEnded: true });
-      if (sent?.statusCode >= 400) app.log.warn({ kind, sessionId, spawner, err: sent.payload?.error }, 'Spawner was not told of a failed session');
+    if (adapters[spawner?.kind]) direct.set(participantKey(spawner), spawner);
+    for (const [key, ref] of direct) {
+      if (told.has(key)) continue;
+      const sent = await app.agentBusLifecycle.directMessage?.({ from: { kind, sessionId }, target: { kind: ref.kind, sessionId: ref.sessionId },
+        type: 'result', body, idempotencyKey, senderEnded: true });
+      if (sent?.statusCode >= 400) app.log.warn({ kind, sessionId, target: key, err: sent.payload?.error }, 'Session failure was not delivered');
     }
   };
 
