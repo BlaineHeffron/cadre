@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { createManagedWorktree, cleanupManagedWorktree, sweepManagedWorktrees } from './managed-worktrees.mjs';
+import { createManagedWorktree, cleanupManagedWorktree, isFailedLaunch, sweepManagedWorktrees } from './managed-worktrees.mjs';
 import { listCodexModels } from '../sessions/codex-models.mjs';
 import { listProviderModels } from '../sessions/model-catalog.mjs';
 import { listAgyModels } from '../sessions/agy-models.mjs';
@@ -81,7 +81,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     try {
       const sessions = [];
       for (const adapter of Object.values(adapters)) for (const summary of await adapter.listSessions(app)) {
-        if (summary.lifecycle === 'ended') continue;
+        if (summary.lifecycle === 'ended' || isFailedLaunch(summary)) continue;
         if (summary.lifecycle === 'interrupted') {
           if (!summary.workDir) throw new Error('interrupted session working directory unknown');
           sessions.push(summary); continue;
@@ -508,9 +508,9 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
 
   // idempotencyKey replaces the content dedupe. skipIfSentBetween skips the send when `from` wrote its
   // own (unkeyed) message to this DM in that [start, end] window.
-  async function directMessage({ from, target, body, summary, replyTo, type, idempotencyKey = null, skipIfSentBetween = null }) {
+  async function directMessage({ from, target, body, summary, replyTo, type, idempotencyKey = null, skipIfSentBetween = null, senderEnded = false }) {
     if (participantKey(from) === participantKey(target)) return { statusCode: 400, payload: { error: 'Cannot create a DM with yourself' } };
-    const refError = await knownDmRefError(from, 'Sender') || await knownDmRefError(target, 'Target');
+    const refError = (!senderEnded && await knownDmRefError(from, 'Sender')) || await knownDmRefError(target, 'Target');
     if (refError) return refError;
     const key = dmKey(from, target);
     let thread = store.listThreads().find((item) => item.metadata?.dmKey === key);

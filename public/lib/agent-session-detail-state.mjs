@@ -73,6 +73,7 @@ function sessionInfoFrom(data, kind) {
     handoffTo: data.handoffTo || null,
     spawner: data.spawner || null,
     returnResults: data.returnResults === true,
+    launchError: data.launchError || '',
     codeMode: data.codeMode === true,
   };
 }

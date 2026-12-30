@@ -18,6 +18,7 @@ const STATE_CONFIG = {
   working: { label: 'Working', icon: '▶', cls: 'badge-info', pulse: false, idle: false },
   awaiting_response: { label: 'Awaiting response', icon: '⋯', cls: 'badge-info', pulse: false, idle: false },
   ended: { label: 'Ended', icon: '■', cls: 'badge-low', pulse: false, idle: false },
+  failed: { label: 'Failed', icon: '✕', cls: 'badge-critical', pulse: false, idle: false },
   unknown: { label: 'Unknown', icon: '?', cls: 'badge-low', pulse: true, idle: true },
 };
 
@@ -27,6 +28,7 @@ const STATUS_ECHOES = new Set(['Provider reports working', 'Provider reports thi
 // The line under a session's title: what it is asking or why it is in its state, unless that is
 // just the badge again.
 export function sessionDetail(session) {
+  if (session.launchError) return session.launchError;
   const detail = session.state?.interaction?.detail || session.state?.reason || '';
   return STATUS_ECHOES.has(detail) ? '' : detail;
 }
@@ -155,7 +157,7 @@ export function SessionCard({ session, provider = 'claude', onShiftTab, onEscape
             ${timeAgo ? html`<span>${timeAgo}</span>` : null}
           </div>
           ${detailText ? html`
-            <div style="font-size:var(--fs-sm); color:var(--text-primary); margin-top:4px">${detailText}</div>
+            <div style="font-size:var(--fs-sm); color:var(--text-primary); margin-top:4px; white-space:pre-wrap; max-height:9em; overflow:auto">${detailText}</div>
           ` : null}
         </div>
         <div class="session-card-actions" onclick=${e => e.stopPropagation()}>

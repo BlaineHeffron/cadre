@@ -2,7 +2,7 @@ import { removeGithubAgentScratch } from '../integrations/github-agent-scratch.m
 import { exec } from '../../lib/exec.mjs';
 import { config as appConfig } from '../../config.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { stripCodexIndent } from '../session-state/providers/patterns.mjs';
@@ -552,6 +552,9 @@ export function createAgentSessionsProvider(providerId) {
   let firstTranscriptIdleAt = new Map();
   let lastHookedStates = new Map();
   let _registerSession = null;
+  let _reportStartupDeath = null;
+  // Sessions Cadre is stopping itself: their exit status is not a crash.
+  const stopping = new Set();
   let _ensureDialogPolicy = null;
   let _enqueueSessionCommand = null;
   let _submitSessionCommand = null;
@@ -966,7 +969,24 @@ async function prepareLaunchLog(sessionName) {
   await mkdir(LAUNCH_LOG_DIR, { recursive: true });
   const launchLogPath = resolve(LAUNCH_LOG_DIR, `${sessionName}.log`);
   await writeFile(launchLogPath, '');
+  await rm(`${launchLogPath}.exit`, { force: true });
   return launchLogPath;
+}
+
+// A harness that exits with an error this soon after launch never got going.
+const STARTUP_WINDOW_MS = 120_000;
+
+// Why a launched session died at startup, or ''. Only a harness that exits on its own leaves a status:
+// killing the tmux session or rebooting takes the writing shell with it.
+async function startupDeathError({ launchLogPath, resumedAt, launchStartedAt } = {}) {
+  if (!launchLogPath) return '';
+  const exitPath = `${launchLogPath}.exit`;
+  const written = (await stat(exitPath).catch(() => null))?.mtimeMs;
+  if (!written || written - (resumedAt || launchStartedAt) > STARTUP_WINDOW_MS) return '';
+  const status = Number(await readFile(exitPath, 'utf8').catch(() => ''));
+  if (!status) return '';
+  const log = await readLaunchLogTail(launchLogPath);
+  return `Agent process exited during startup with status ${status}${log ? `:\n${log.slice(-2000)}` : ''}`;
 }
 
 function normalizeText(value = '') {
@@ -1129,14 +1149,17 @@ async function launchTmuxSession({ sessionName, workDir = '', sessionBinary = ''
   const tmuxArgs = ['new-session', '-d', '-s', sessionName];
   if (workDir) tmuxArgs.push('-c', workDir);
   // tmux sets $TMUX in every pane, and it beats TMUX_TMPDIR: an agent's own tmux commands would reach Cadre's server.
-  tmuxArgs.push('bash', '-lc', `unset TMUX TMUX_PANE; ${paneCommand || config.shellCommand({
+  const command = paneCommand || config.shellCommand({
     sessionBinary,
     allArgs,
     launchLogPath,
     sessionId,
     provider,
     mcpLaunch,
-  })}`);
+  });
+  // The subshell keeps this shell alive to record the exit status when the command execs.
+  tmuxArgs.push('bash', '-lc', `unset TMUX TMUX_PANE; ${launchLogPath
+    ? `(${command}); echo $? > ${shellQuote(`${launchLogPath}.exit`)}` : command}`);
 
   const { code, stderr } = await exec('tmux', tmuxArgs);
   if (code !== 0) {
@@ -1213,6 +1236,7 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
   let sandboxLaunch = null;
   // Fresh per launch: claude rejects a session id that already has a transcript.
   const cliSessionId = config.assignsCliSessionId ? randomUUID() : '';
+  let launching = false;
 
   try {
     promptPreparation = await preparePromptProfileLaunch({
@@ -1260,6 +1284,7 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
     scopeLaunch = buildAgentScopeLaunch(paneCommand, { kind: config.id, sessionId: id });
     if (config.id === 'claude') await seedClaudeWorkspaceTrust(normalizedWorkDir, { ...claudeTrustOptions(sandboxLaunch), codeMode });
 
+    launching = true;
     await launchTmuxSession({
       sessionName,
       workDir: normalizedWorkDir,
@@ -1274,7 +1299,18 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
     });
   } catch (error) {
     if (scopeLaunch?.unit) await stopAgentScope(scopeLaunch.unit).catch(() => {});
-    if (launchLogPath) await rm(launchLogPath, { force: true }).catch(() => {});
+    if (launchLogPath) await Promise.all([launchLogPath, `${launchLogPath}.exit`].map((path) => rm(path, { force: true }))).catch(() => {});
+    if (launching) {
+      sessions.set(id, {
+        workDir: normalizedWorkDir, args: args || [], model: validatedModel, provider: sessionRuntime.provider,
+        runtime: sessionRuntime.runtime, thinkingLevel, source, displayName: String(displayName || '').trim(),
+        metadata: { ...metadata }, tmuxSession: sessionName, created: Date.now(), launchStartedAt,
+        launchError: error.message, endedAt: Date.now(), ...deriveManagedWorktreeMetadata(metadata),
+      });
+      invalidateSessionCaches();
+      await persistSessions();
+      await _reportStartupDeath?.(id, sessions.get(id));
+    }
     if (sandboxMode === 'nono') await removeSandboxState(id);
     await cleanupMcpCapabilityLaunch({
       backendType: config.id, sessionId: id, credentialProfile: mcpCredentialProfile, ...storeOptions,
@@ -1518,6 +1554,7 @@ async function resumeAttempt(id, { loopRegistrationPolicy = null, busCredential 
   let promptPreparation = null;
   let launchLogPath = '';
   let scopeLaunch = null;
+  let launching = false;
 
   try {
     promptPreparation = await preparePromptProfileLaunch({
@@ -1528,6 +1565,7 @@ async function resumeAttempt(id, { loopRegistrationPolicy = null, busCredential 
       codexHome: sandboxMode === 'nono' ? join(nonoStatePaths(config.id, id).stateDir, config.id) : '',
     });
     launchLogPath = await prepareLaunchLog(sessionName);
+    stopping.delete(id);
     const headroom = await prepareHeadroomLaunch(sessionRuntime.provider);
     const sandboxLaunch = sandboxMode === 'nono' ? await prepareNonoLaunch({
       provider: config.id, sessionId: id, workDir: normalizedWorkDir, grants: refreshed.sandboxGrants || {},
@@ -1559,6 +1597,7 @@ async function resumeAttempt(id, { loopRegistrationPolicy = null, busCredential 
     });
     scopeLaunch = buildAgentScopeLaunch(paneCommand, { kind: config.id, sessionId: id });
     if (config.id === 'claude') await seedClaudeWorkspaceTrust(normalizedWorkDir, { ...claudeTrustOptions(sandboxLaunch), codeMode: refreshed.codeMode === true });
+    launching = true;
     await launchTmuxSession({
       sessionName,
       workDir: normalizedWorkDir,
@@ -1583,6 +1622,12 @@ async function resumeAttempt(id, { loopRegistrationPolicy = null, busCredential 
     if (launchLogPath) await rm(launchLogPath, { force: true }).catch(() => {});
     // Keep <sd> (transcripts); the reviewer token does not outlive a failed launch.
     if (sandboxMode === 'nono') await rm(nonoStatePaths(config.id, id).tokenFile, { force: true }).catch(() => {});
+    if (launching) {
+      sessions.set(id, { ...sessions.get(id), launchError: error.message, launchStartedAt: resumeStartedAt });
+      invalidateSessionCaches();
+      await persistSessions();
+      await _reportStartupDeath?.(id, sessions.get(id));
+    }
     throw error;
   }
 
@@ -1594,6 +1639,7 @@ async function resumeAttempt(id, { loopRegistrationPolicy = null, busCredential 
     model: resumedModel,
     tmuxSession: sessionName,
     launchLogPath,
+    launchError: '',
     resumedAt: resumeStartedAt,
     attemptGeneration: Math.max(1, Number(refreshed.attemptGeneration || 1) + 1),
     mcpCapabilities: sanitizedMcpSnapshot(resolvedMcp, mcpPreparation.preflight),
@@ -1818,7 +1864,7 @@ async function cleanupSessionArtifacts(id, meta, logger) {
     // agy's profile is a workspace directory holding AGENTS.md.
     cleanup(promptProfilePath(config.id, id), rm(config.id === 'agy' ? dirname(promptProfilePath(config.id, id)) : promptProfilePath(config.id, id), { recursive: true, force: true })),
     cleanup(initialPromptPath(id), rm(initialPromptPath(id), { force: true })),
-    ...(meta.launchLogPath ? [cleanup(meta.launchLogPath, rm(meta.launchLogPath, { force: true }))] : []),
+    ...(meta.launchLogPath ? [meta.launchLogPath, `${meta.launchLogPath}.exit`].map((path) => cleanup(path, rm(path, { force: true }))) : []),
     ...(meta.sandbox === 'nono' ? [removeSandboxState(id)] : []),
     ...(meta.managedWorktree && meta.worktreePath ? [cleanup(meta.worktreePath, removeAgentSessionWorktree({
       repoPath: meta.worktreeRepoPath || meta.workDir || '',
@@ -1944,6 +1990,7 @@ function sessionLaunchSelection(meta = {}) {
     returnResults: Boolean(meta.metadata?.spawnedBy),
     ladder: meta.metadata?.ladder || null,
     endedAt: meta.endedAt || null,
+    launchError: meta.launchError || '',
     resumedAt: meta.resumedAt || null,
   };
 }
@@ -2013,6 +2060,7 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
   const baseline = new Map(sessions);
   const nextSessions = new Map(sessions);
   let sessionsChanged = false;
+  const died = [];
 
   const { stdout: tmuxOut, code: tmuxCode } = await exec('tmux', [
     'list-sessions', '-F', '#{session_name}\t#{session_created}\t#{session_attached}\t#{pane_pid}\t#{pane_current_path}',
@@ -2168,12 +2216,27 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
     if (await refreshSessionCliMetadata(id, meta, nextSessions, false)) {
       sessionsChanged = true;
     }
+    const ended = nextSessions.get(id) || meta;
+    if (!ended.launchError && !stopping.has(id) && !attemptChanges.has(id)) {
+      const launchError = await startupDeathError(ended);
+      if (launchError) {
+        nextSessions.set(id, { ...ended, launchError, endedAt: ended.endedAt || Date.now() });
+        sessionsChanged = true;
+        died.push(id);
+      }
+    }
     discovered.push(buildEndedSessionListEntry(id, nextSessions.get(id) || meta));
   }
 
   sessions = reconcileSessionMaps(sessions, baseline, nextSessions);
   const liveDiscovered = discovered.filter((entry) => sessions.has(entry.id));
   if (sessionsChanged) await persistSessions();
+  // A delete or resume during the sweep wins: only a failure that was saved is listed or reported.
+  for (const id of died) {
+    const entry = liveDiscovered.find((item) => item.id === id);
+    if (entry) entry.launchError = sessions.get(id)?.launchError || '';
+    if (sessions.get(id)?.launchError) await _reportStartupDeath?.(id, sessions.get(id));
+  }
   discoveryCache.set(cacheKey, {
     fetchedAt: now,
     list: liveDiscovered.map((entry) => ({ ...entry })),
@@ -2618,6 +2681,7 @@ async function sessionsPlugin(app, {
       return { ok: false, status: 'refused', reason: 'foreign_owned', residual: [] };
     }
 
+    stopping.add(id);
     const recordedScope = normalizeText(meta?.agentScopeUnit);
     const expectedScope = agentScopeUnitName(config.id, id);
     if (recordedScope) {
@@ -3773,6 +3837,9 @@ async function sessionsPlugin(app, {
   _registerSession = () => {
     broadcastSessionList(wsManager);
   };
+  _reportStartupDeath = (id, meta) => meta?.launchError && app.agentBusLifecycle?.sessionFailed?.({
+    kind: config.id, sessionId: id, error: meta.launchError, attempt: `${meta.launchStartedAt}:${meta.resumedAt || ''}`, spawner: meta.metadata?.spawner || meta.metadata?.spawnedBy,
+  })?.catch((error) => app.log.warn({ id, err: error.message }, 'Startup failure report failed'));
 
   app.addHook('onClose', async () => {
     unregisterHookSessions();

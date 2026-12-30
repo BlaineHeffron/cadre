@@ -21,7 +21,7 @@ await mkdir(bin, { recursive: true });
 await mkdir(join(root, 'home'), { recursive: true });
 await writeFile(join(bin, 'tmux'), `#!/bin/sh\nexec /usr/bin/tmux -L '${tmuxSocket}' "$@"\n`);
 // In a workDir holding prompt.txt the stand-in shows that permission prompt first and waits for an answer.
-await writeFile(join(bin, 'claude'), "#!/bin/sh\n[ -f prompt.txt ] && cat prompt.txt && read answer </dev/tty && printf 'answered\\n'\nprintf 'Claude Code v2.1.296\\n────────────────────\\n❯ \\n────────────────────\\n  ⏵⏵ bypass permissions on\\n'\ncat >/dev/null </dev/tty\n");
+await writeFile(join(bin, 'claude'), "#!/bin/sh\n[ -f fail.txt ] && { echo 'Error: account/read failed' >&2; exit 1; }\n[ -f prompt.txt ] && cat prompt.txt && read answer </dev/tty && printf 'answered\\n'\nprintf 'Claude Code v2.1.296\\n────────────────────\\n❯ \\n────────────────────\\n  ⏵⏵ bypass permissions on\\n'\ncat >/dev/null </dev/tty\n");
 // Codex and Pi stand-ins show an idle pane from the state-detector corpus; Pi also answers its version and model checks.
 const paneFixture = (name) => new URL(`./fixtures/session-state/panes/${name}.pane`, import.meta.url).pathname;
 // Like the real TUI, the Codex stand-in redraws its idle composer at the bottom after each submitted line.
@@ -854,6 +854,20 @@ describe('multi-machine slice 5', () => {
     await git(repo, 'remote', 'set-url', 'origin', origin);
     await until(async () => { await hubTimers.fire(); return !hubStore.read().worktreeCleanup[key]; }, 'the cleanup once both pass');
     assert.equal(await exists(path), false);
+  });
+
+  it('a remote launch that dies at startup is rolled back with its worktree, keeping the failed record', async () => {
+    await git(repo, 'checkout', '-qb', 'broken');
+    await writeFile(join(repo, 'fail.txt'), '');
+    await git(repo, 'add', 'fail.txt');
+    await git(repo, 'commit', '-qm', 'broken');
+    await git(repo, 'push', '-q', 'origin', 'broken');
+    await git(repo, 'checkout', '-q', 'main');
+    const res = await hub.app.inject({ method: 'POST', url: '/api/agent-bus/bootstrap', headers: hub.authHeaders, payload: { title: 'broken',
+      worktree: { repo, branch: 'topic-broken', base: 'origin/broken' }, participants: [{ kind: 'claude', create: true, machine: 'w8' }, { kind: 'claude', create: true, machine: 'w8' }] } });
+    assert.equal(res.statusCode, 400, res.body);
+    assert.match(res.json().error, /machine returned HTTP 500/);
+    assert.equal(res.json().machineWorktrees.w8?.removed, true, res.body);
   });
 
   it('a credential with the wrong scope is rejected on the worktree route', async () => {

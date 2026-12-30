@@ -164,6 +164,9 @@ export async function cleanupManagedWorktree(metadata, { rooms = [], sessions = 
   } catch (error) { return keep(error.message); }
 }
 
+// A failed launch with nothing to resume is history, not a live session in its working directory.
+export const isFailedLaunch = (session) => Boolean(session?.launchError) && !session.canResume;
+
 export async function sweepManagedWorktrees({ baseDir = managedWorktreeBase, getRoom, cleanup, log }) {
   let entries;
   try { entries = await readdir(baseDir, { withFileTypes: true }); }
