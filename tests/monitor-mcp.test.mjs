@@ -1131,3 +1131,13 @@ describe('Monitor MCP server', () => {
       { code: 'server_restarting', message: 'Cadre server is restarting; retry in a few seconds' });
   });
 });
+
+it('set_return_results reports a DeepSeek session as unsupported without calling a route it lacks', async () => {
+  const calls = [];
+  const server = buildMonitorMcpServer({ requestImpl: async (path) => {
+    calls.push(path);
+    return { supportedKinds: ['deepseek'], sessions: { deepseek: [{ id: 'd1' }] } };
+  } });
+  assert.deepEqual(await server.handleToolCall('set_return_results', { session_id: 'd1', enabled: true }), { session_id: 'd1', status: 'unsupported' });
+  assert.deepEqual(calls, ['/api/agent-bus/participants']);
+});

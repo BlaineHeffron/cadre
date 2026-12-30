@@ -574,6 +574,26 @@ export function buildMonitorMcpServer({ requestImpl }) {
       },
     },
     {
+      name: 'set_return_results',
+      description: 'Get or set (enabled) DMing you each turn\'s final message from a session you spawned; on costs you context and tokens.',
+      inputSchema: {
+        type: 'object',
+        properties: { session_id: { type: 'string', minLength: 1, pattern: '\\S' }, enabled: { type: 'boolean' } },
+        required: ['session_id'],
+        additionalProperties: false,
+      },
+      handler: async ({ session_id, enabled }) => {
+        const id = String(session_id).trim();
+        const kind = await resolveSessionBackend(id);
+        if (!kind) return { session_id: id, status: 'not_found' };
+        // DeepSeek sessions have no route to switch it on.
+        if (kind === 'deepseek') return { session_id: id, status: 'unsupported' };
+        // A read goes through the same ownership check as a switch.
+        const result = await request(`/api/${kind}/sessions/${encodeURIComponent(id)}`, { method: 'PUT', body: { returnResults: enabled ?? null } });
+        return { session_id: id, returnResults: result.returnResults === true };
+      },
+    },
+    {
       name: 'monitor_make_session_chattable',
       description: 'Make an idle Claude terminal session chattable in the Claude app (Code tab) via Remote Control, keeping its conversation. Returns the name, URL and what to open.',
       inputSchema: {
@@ -1496,6 +1516,7 @@ export function buildMonitorMcpServer({ requestImpl }) {
     'ensure_rkb_project',
     'handoff_session',
     'monitor_make_session_chattable',
+    'set_return_results',
     'monitor_terminate_session',
     'monitor_list_agent_providers',
     'monitor_list_mcp_servers',

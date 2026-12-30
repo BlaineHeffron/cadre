@@ -89,6 +89,8 @@ export function createAgentBusObserver({ app, store, adapters, wsManager, delive
         const at = Date.parse(event.loggedAt);
         if (event.eventName === 'UserPromptSubmit') turnStartedAt = at;
         if (event.eventName !== 'Stop' || !event.lastAssistantMessage?.trim()) continue;
+        // Turns logged before forwarding was switched on stay where they are.
+        if (prior.index + offset < session.metadata.resultsSince) continue;
         if (Array.isArray(event.payload?.background_tasks) && event.payload.background_tasks.length) continue;
         if (at < observerStartedAt - SPAWN_RESULT_REPLAY_MS) continue;
         let outstanding = false;
