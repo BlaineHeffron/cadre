@@ -157,7 +157,7 @@ async function buildApp({ agentBus = false, queue = false, sessionRoot = join(ro
   });
   await app.register(agentInterfacePlugin, {
     idempotencyStore: { async get() { return null; }, async set() {}, async close() {} },
-    getPreferences: async () => ({ claudeEnabled: true, codexEnabled: true, piEnabled: true, preferredSingleProvider: 'claude', ...preferences }),
+    getPreferences: async () => ({ claudeEnabled: true, codexEnabled: true, piEnabled: true, preferredSingleProvider: 'claude', availableProviders: ['claude', 'codex'], ...preferences }),
   });
   if (agentBus) await app.register(agentBusPlugin, { wsManager: ws, credentialStore });
   if (queue) {
