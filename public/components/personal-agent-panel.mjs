@@ -1,0 +1,98 @@
+import { html } from 'htm/preact';
+import { useState } from 'preact/hooks';
+import { route } from 'preact-router';
+import { api } from '../app/api.mjs';
+import { addToast, sessionStoreForKind } from '../app/state.mjs';
+import { providerDescriptor } from '../app/providers.mjs';
+import { loadUnifiedAgentSessions } from '../app/agent-session-nav.mjs';
+import { launchPersonalAgent } from '../pages/agents.mjs';
+import { BUSY, sessionVoice, VoiceMode } from './voice-mode.mjs';
+
+const LABELS = {
+  off: 'Not running',
+  idle: 'Idle',
+  listening: 'Listening',
+  speaking: 'Speaking',
+  working: 'Working',
+  blocked: 'Needs your answer',
+  unknown: 'State unknown',
+};
+
+// The newest live Personal agent session, from the pushed session lists.
+function personalAgentSession() {
+  return ['claude', 'codex', 'pi', 'agy']
+    .flatMap((kind) => sessionStoreForKind(kind).value.map((session) => ({ ...session, kind })))
+    .filter((session) => session.promptProfile === 'personal-agent' && !session.sessionEnded)
+    .sort((a, b) => new Date(b.created || 0) - new Date(a.created || 0))[0];
+}
+
+// Voice mode, while on, knows more than the session status does.
+function phaseOf(session, voice) {
+  if (!session) return 'off';
+  const status = session.state?.status;
+  if (voice?.speaking) return 'speaking';
+  if (voice?.hearing || voice?.waiting) return 'listening';
+  if (status === 'blocked') return 'blocked';
+  if (voice?.starting || voice?.transcribing || status === 'starting' || BUSY.includes(status)) return 'working';
+  if (voice) return 'listening';
+  return status === 'ready' ? 'idle' : 'unknown';
+}
+
+export function PersonalAgentPanel() {
+  const [starting, setStarting] = useState(false);
+  const [voiceId, setVoiceId] = useState('');
+  const [activity, setActivity] = useState({});
+  const session = personalAgentSession();
+  const voiceOn = Boolean(session) && voiceId === session.id;
+  const phase = phaseOf(session, voiceOn ? activity : null);
+  const apiBase = session ? providerDescriptor(session.kind).apiBase : '';
+
+  async function start() {
+    setStarting(true);
+    try {
+      await launchPersonalAgent();
+      await loadUnifiedAgentSessions();
+    } catch (error) {
+      addToast(`Personal agent did not start: ${error.message}`, 'error');
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function send(text) {
+    try {
+      // Queued, so speech never answers a question on screen.
+      await api.post(`${apiBase}/sessions/${session.id}/input`, { text, enter: true, source: 'ui', queue: true });
+    } catch (error) {
+      addToast(`Failed: ${error.message}`, 'error');
+    }
+  }
+
+  return html`
+    <div class="personal-agent">
+      <div class="agent-orb" data-state=${phase} role="img" aria-label=${`Personal agent: ${LABELS[phase]}`}>
+        <i></i><i></i><i></i>
+        <span class="agent-orb-core"><b></b><b></b><b></b><b></b><b></b></span>
+      </div>
+      <div class="personal-agent-body">
+        <div class="personal-agent-state">${LABELS[phase]}</div>
+        <div class="dashboard-row-actions">
+          ${session ? html`
+            <button class="btn btn-primary" onclick=${() => route(`/${session.kind}/${session.id}`)}>Open</button>
+            ${voiceOn || !navigator.mediaDevices ? null : html`
+              <button class="btn" disabled=${session.state?.capabilities?.canQueueMessage !== true}
+                onclick=${() => { setActivity({ starting: true }); setVoiceId(session.id); }}>Voice mode</button>
+            `}
+          ` : null}
+          <button class=${session ? 'btn btn-subtle' : 'btn btn-primary'} disabled=${starting} onclick=${start}>
+            ${starting ? 'Starting…' : session ? 'New conversation' : 'Start Personal agent'}
+          </button>
+        </div>
+        ${voiceOn ? html`
+          <${VoiceMode} key=${session.id} status=${session.state?.status} ...${sessionVoice(apiBase, session.id)}
+            onText=${send} onActivity=${setActivity} onEnd=${() => setVoiceId('')} />
+        ` : null}
+      </div>
+    </div>
+  `;
+}
