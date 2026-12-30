@@ -63,7 +63,7 @@ test('phone navigation keeps frequent routes visible and overflow reachable; des
       assert.equal(new URL(page.url()).pathname, (await link.getAttribute('href')));
     }
     assert.equal(await bell.isVisible(), false);
-    assert.equal(await nav.getByRole('link', { name: 'Alerts', exact: true }).isVisible(), false);
+    assert.equal(await nav.getByRole('link', { name: 'Home', exact: true }).isVisible(), false);
     const settings = nav.getByRole('link', { name: 'Settings', exact: true });
     const gear = await settings.boundingBox();
     assert.ok(gear.height >= 44 && gear.x + gear.width <= width, `Settings at ${width}px`);
@@ -72,6 +72,11 @@ test('phone navigation keeps frequent routes visible and overflow reachable; des
   // A standard phone shows the brand at the left, so the bar does not read as scrolled.
   const brand = await nav.getByText('Cadre', { exact: true }).boundingBox();
   assert.ok(brand && brand.x >= 0 && brand.x + brand.width < (await nav.getByRole('link', { name: /^Agents/ }).boundingBox()).x);
+  // With a larger text size the brand is clipped, not drawn over the first link.
+  const large = await page.addStyleTag({ content: '.nav-link { font-size: 19px !important } .nav-brand { font-size: 21px !important }' });
+  const clipped = await nav.getByRole('link', { name: 'Cadre', exact: true }).boundingBox();
+  assert.ok(clipped.x + clipped.width <= (await nav.getByRole('link', { name: /^Agents/ }).boundingBox()).x, 'large text');
+  await large.evaluate((style) => style.remove());
   // The connection badge is an 8px dot here, the phone's only connection cue, so it stays solid green.
   assert.equal(await nav.locator('.nav-connection-badge').evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(108, 191, 112)');
   await more.click();
@@ -80,12 +85,12 @@ test('phone navigation keeps frequent routes visible and overflow reachable; des
   for (const group of ['Automation', 'Machines', 'Library', 'Security']) {
     assert.equal(await nav.getByText(group, { exact: true }).isVisible(), true, group);
   }
-  for (const name of ['Alerts', 'Rooms', 'Coordinators', 'Fleet', 'GitHub', 'Schedules', 'Loop Sessions', 'Tmux', 'Saved Notes', 'Skills', 'Recordings', 'Threats', 'Files']) {
+  for (const name of ['Home', 'Rooms', 'Coordinators', 'Fleet', 'GitHub', 'Schedules', 'Loop Sessions', 'Tmux', 'Saved Notes', 'Skills', 'Recordings', 'Threats', 'Files']) {
     const item = nav.getByRole('menuitem', { name: new RegExp(`^${name}(?:$|\\s)`) });
     assert.equal(await item.isVisible(), true, name);
     await item.click();
     assert.equal(await more.getAttribute('aria-expanded'), 'false');
-    assert.equal(new URL(page.url()).pathname, ({ Alerts: '/', Rooms: '/collab', GitHub: '/github-agents', Schedules: '/scheduled-agents', 'Loop Sessions': '/loop-sessions', 'Saved Notes': '/capture/notes' })[name] || `/${name.toLowerCase()}`);
+    assert.equal(new URL(page.url()).pathname, ({ Home: '/', Rooms: '/collab', GitHub: '/github-agents', Schedules: '/scheduled-agents', 'Loop Sessions': '/loop-sessions', 'Saved Notes': '/capture/notes' })[name] || `/${name.toLowerCase()}`);
     await more.click();
   }
   await bell.click();
@@ -142,26 +147,26 @@ test('the Top Bar setting moves pages between the bar and More, survives reload 
   };
   const defaults = ['Agents', 'Queue', 'Rooms', 'Coordinators', 'Capture'];
 
-  await toggle('Alerts').waitFor();
+  await toggle('Home').waitFor();
   assert.deepEqual(await bar(), defaults);
   assert.equal((await more.innerText()).replace(/\s+/g, ''), 'More2');
   const items = await menu();
-  assert.ok(items.includes('Alerts2'));
+  assert.ok(items.includes('Home2'));
   assert.ok(!items.some((item) => defaults.some((name) => item.startsWith(name))), items.join());
   await noOverflow();
 
-  await toggle('Alerts').click();
+  await toggle('Home').click();
   await toggle('Queue').click();
-  const chosen = ['Agents', 'Rooms', 'Coordinators', 'Capture', 'Alerts'];
+  const chosen = ['Agents', 'Rooms', 'Coordinators', 'Capture', 'Home'];
   assert.deepEqual(await bar(), chosen);
   await page.reload();
-  await toggle('Alerts').waitFor();
+  await toggle('Home').waitFor();
   assert.deepEqual(await bar(), chosen);
-  assert.deepEqual([await toggle('Alerts').isChecked(), await toggle('Queue').isChecked()], [true, false]);
+  assert.deepEqual([await toggle('Home').isChecked(), await toggle('Queue').isChecked()], [true, false]);
   // Threats is still in More, so the unread alerts stay on the button; Queue's count is beside its item.
   assert.equal((await more.innerText()).replace(/\s+/g, ''), 'More2');
   const moved = await menu();
-  assert.ok(moved.includes('Queue12') && !moved.includes('Alerts2'));
+  assert.ok(moved.includes('Queue12') && !moved.includes('Home2'));
 
   // The widest six fit, and no seventh can be chosen.
   for (const input of await card.locator('input:checked').all().then((list) => list.reverse())) await input.click();
@@ -173,12 +178,12 @@ test('the Top Bar setting moves pages between the bar and More, survives reload 
   const lastBox = await last.boundingBox();
   assert.ok(lastBox.y >= 48 && lastBox.y + lastBox.height <= 720, JSON.stringify(lastBox));
   await page.keyboard.press('Escape');
-  for (const name of ['Agents', 'Alerts', 'Threats', 'Coordinators', 'Loop Sessions', 'Saved Notes']) await toggle(name).click();
+  for (const name of ['Agents', 'Home', 'Threats', 'Coordinators', 'Loop Sessions', 'Saved Notes']) await toggle(name).click();
   assert.equal((await bar()).length, 6);
   assert.equal(await toggle('Queue').isDisabled(), true);
   await noOverflow();
   assert.equal((await nav.boundingBox()).height, 48, 'one row');
-  // Alerts sits in the desktop bar, but phones keep it under More, so its count stays on the button there.
+  // Home sits in the desktop bar, but phones keep it under More, so its count stays on the button there.
   assert.equal((await more.innerText()).replace(/\s+/g, ''), 'More');
   await page.setViewportSize({ width: 390, height: 720 });
   assert.equal((await more.innerText()).replace(/\s+/g, ''), 'More2');
@@ -186,9 +191,9 @@ test('the Top Bar setting moves pages between the bar and More, survives reload 
 
   await card.getByRole('button', { name: 'Reset to default' }).click();
   assert.deepEqual(await bar(), defaults);
-  assert.deepEqual([await toggle('Alerts').isChecked(), await toggle('Queue').isChecked()], [false, true]);
+  assert.deepEqual([await toggle('Home').isChecked(), await toggle('Queue').isChecked()], [false, true]);
   await page.reload();
-  await toggle('Alerts').waitFor();
+  await toggle('Home').waitFor();
   assert.deepEqual(await bar(), defaults);
   assert.deepEqual(errors, []);
 });

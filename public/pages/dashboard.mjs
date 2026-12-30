@@ -6,8 +6,13 @@ import { route } from 'preact-router';
 import { api } from '../app/api.mjs';
 import { ErrorState, LoadingState } from '../components/page-state.mjs';
 import { addToast } from '../app/state.mjs';
+import { loadUnifiedAgentSessions } from '../app/agent-session-nav.mjs';
+import { PersonalAgentPanel } from '../components/personal-agent-panel.mjs';
 
 const DEFAULT_PROVIDER = 'codex';
+
+// Command Center panels in their default order; Settings stores only the operator's order and hidden ids.
+const PANELS = { agent: 'Personal agent', attention: 'Attention', briefs: 'Scheduled reports' };
 
 const REPORT_TASK_LABELS = {
   sched_bhc_daily_ceo_brief: 'Daily CEO Brief',
@@ -265,6 +270,10 @@ export function DashboardPage() {
   const reportOutputs = useMemo(() => signal({}), []);
   const supervisorLaunching = useMemo(() => signal(false), []);
   const reportBusy = useMemo(() => signal(''), []);
+  // null until the saved layout is read, so a failed read is never saved over.
+  const layout = useMemo(() => signal(null), []);
+  const customizing = useMemo(() => signal(false), []);
+  const saving = useMemo(() => signal(false), []);
 
   const state = {
     loading,
@@ -279,7 +288,30 @@ export function DashboardPage() {
     reportOutputs,
   };
 
-  useEffect(() => { loadDashboard(state); }, []);
+  function refresh() {
+    loadDashboard(state);
+    loadUnifiedAgentSessions().catch((err) => addToast(`Failed to load agents: ${err.message}`, 'error'));
+  }
+
+  useEffect(() => {
+    refresh();
+    api.get('/agent-provider-preferences').then(
+      (prefs) => { layout.value = prefs.commandCenter || { order: [], hidden: [] }; },
+      (err) => addToast(`Command Center layout not loaded: ${err.message}`, 'error'),
+    );
+  }, []);
+
+  async function saveLayout(next) {
+    saving.value = true;
+    try {
+      await api.put('/agent-provider-preferences', { commandCenter: next });
+      layout.value = next;
+    } catch (err) {
+      addToast(`Layout not saved: ${err.message}`, 'error');
+    } finally {
+      saving.value = false;
+    }
+  }
 
   async function launchSupervisor() {
     supervisorLaunching.value = true;
@@ -317,37 +349,27 @@ export function DashboardPage() {
     }
   }
 
-  if (loading.value && !opsSummary.value) {
-    return html`<div class="page"><${LoadingState} message="Loading command center..." /></div>`;
-  }
-
-  if (error.value && !opsSummary.value) {
-    return html`
-      <div class="page">
-        <${ErrorState} message=${`Alerts failed to load: ${error.value}`} actionLabel="Retry" onAction=${() => loadDashboard(state)} />
-      </div>
-    `;
-  }
-
   const supervisorSession = ccStatus.value?.supervisor?.session || null;
   const supervisorPath = sessionRoute(supervisorSession, DEFAULT_PROVIDER);
-  const attentionItems = buildAttentionItems(state);
 
-  return html`
-    <div class="page goals-page">
-      <div class="goals-hero">
-        <div>
-          <h1 class="page-title">Alerts and briefs</h1>
-        </div>
-        <div class="goals-hero-actions">
-          ${ccStatus.value?.supervisor?.active && supervisorPath
-            ? html`<button class="btn btn-primary" onclick=${() => route(supervisorPath)}>Open Supervisor</button>`
-            : html`<button class="btn btn-primary" disabled=${supervisorLaunching.value} onclick=${launchSupervisor}>${supervisorLaunching.value ? 'Launching...' : 'Launch Supervisor'}</button>`
-          }
-          <button class="btn btn-subtle" onclick=${() => loadDashboard(state)}>Refresh</button>
-        </div>
+  // Attention and reports wait for their data; the Personal agent does not.
+  const loaded = (render) => {
+    if (opsSummary.value) return render();
+    if (loading.value) return html`<div class="card"><${LoadingState} message="Loading..." /></div>`;
+    if (error.value) return html`<div class="card"><${ErrorState} message=${`Alerts failed to load: ${error.value}`} actionLabel="Retry" onAction=${refresh} /></div>`;
+    return render();
+  };
+
+  const panels = {
+    agent: () => html`
+      <div class="card">
+        <div class="card-header"><h2 class="card-title">Personal agent</h2></div>
+        <${PersonalAgentPanel} />
       </div>
-
+    `,
+    attention: () => loaded(() => {
+      const attentionItems = buildAttentionItems(state);
+      return html`
       <div class="card goals-command-card">
         <div class="card-header">
           <div>
@@ -374,7 +396,9 @@ export function DashboardPage() {
           ${attentionItems.length === 0 ? html`<div class="goals-inline-note">No watched-system outages, fleet errors, or high-risk threats right now.</div>` : null}
         </div>
       </div>
-
+      `;
+    }),
+    briefs: () => loaded(() => html`
       <section class="fleet-section">
         <div class="card-header">
           <div>
@@ -418,6 +442,54 @@ export function DashboardPage() {
           })}
         </div>
       </section>
+    `),
+  };
+
+  const hidden = new Set(layout.value?.hidden);
+  // Saved ids first; a panel added since the save follows them.
+  const order = [...new Set([...(layout.value?.order || []), ...Object.keys(PANELS)])].filter((id) => Object.hasOwn(PANELS, id));
+
+  function move(id, step) {
+    const next = [...order];
+    const at = next.indexOf(id);
+    [next[at], next[at + step]] = [next[at + step], next[at]];
+    saveLayout({ order: next, hidden: [...hidden] });
+  }
+
+  function toggle(id) {
+    saveLayout({ order, hidden: hidden.has(id) ? [...hidden].filter((entry) => entry !== id) : [...hidden, id] });
+  }
+
+  return html`
+    <div class="page goals-page">
+      <div class="goals-hero">
+        <div>
+          <h1 class="page-title">Command Center</h1>
+        </div>
+        <div class="goals-hero-actions command-actions">
+          ${ccStatus.value?.supervisor?.active && supervisorPath
+            ? html`<button class="btn btn-primary" onclick=${() => route(supervisorPath)}>Open Supervisor</button>`
+            : html`<button class="btn" disabled=${supervisorLaunching.value} onclick=${launchSupervisor}>${supervisorLaunching.value ? 'Launching...' : 'Launch Supervisor'}</button>`
+          }
+          <button class="btn btn-subtle" onclick=${refresh}>Refresh</button>
+          <button class="btn btn-subtle" disabled=${!layout.value} aria-pressed=${customizing.value ? 'true' : 'false'}
+            onclick=${() => { customizing.value = !customizing.value; }}>${customizing.value ? 'Done' : 'Customize'}</button>
+        </div>
+      </div>
+
+      ${order.filter((id) => customizing.value || !hidden.has(id)).map((id, index) => html`
+        <div class="command-panel" key=${id} data-panel=${id}>
+          ${customizing.value ? html`
+            <div class="command-panel-tools" role="group" aria-label=${PANELS[id]}>
+              <label><input type="checkbox" checked=${!hidden.has(id)} disabled=${saving.value} onChange=${() => toggle(id)} /> ${PANELS[id]}</label>
+              <button class="btn btn-icon" aria-label=${`Move ${PANELS[id]} up`} disabled=${saving.value || index === 0} onclick=${() => move(id, -1)}>↑</button>
+              <button class="btn btn-icon" aria-label=${`Move ${PANELS[id]} down`} disabled=${saving.value || index === order.length - 1} onclick=${() => move(id, 1)}>↓</button>
+            </div>
+          ` : null}
+          ${hidden.has(id) ? null : panels[id]()}
+        </div>
+      `)}
+      ${!customizing.value && order.every((id) => hidden.has(id)) ? html`<div class="goals-inline-note">All panels are hidden. Use Customize to show them.</div>` : null}
     </div>
   `;
 }

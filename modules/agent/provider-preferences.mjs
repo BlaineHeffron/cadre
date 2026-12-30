@@ -28,6 +28,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   graderSampleRate: null,
   graderModel: null,
   claudeCodeMode: false,
+  commandCenter: null,
   defaultModels: {},
   jobProviders: {},
   modelLadders: {},
@@ -84,6 +85,10 @@ function normalizeModelLadders(input = {}) {
 
 const validRate = (value) => typeof value === 'number' && value >= 0 && value <= 1;
 
+// The Command Center layout: panel order and the hidden panels, both by id; null shows every panel.
+const validIds = (ids) => Array.isArray(ids) && ids.length <= 50 && ids.every((id) => typeof id === 'string' && id.length <= 50);
+const validLayout = (layout) => validIds(layout?.order) && validIds(layout?.hidden);
+
 function normalizePreferences(input = {}) {
   const normalized = {
     // The UI's *Enabled toggle wins over the stored key in both directions.
@@ -96,6 +101,7 @@ function normalizePreferences(input = {}) {
     graderSampleRate: validRate(input?.graderSampleRate) ? input.graderSampleRate : null,
     graderModel: isSelectableModel('claude', input?.graderModel) ? input.graderModel : null,
     claudeCodeMode: input?.claudeCodeMode === true,
+    commandCenter: validLayout(input?.commandCenter) ? { order: input.commandCenter.order, hidden: input.commandCenter.hidden } : null,
     // A saved model the catalog has since removed is dropped, so the catalog default applies.
     defaultModels: Object.fromEntries(Object.entries(input?.defaultModels || {}).filter(([provider, model]) => isSelectableModel(provider, model))),
     jobProviders: normalizeJobProviders(input?.jobProviders),
@@ -179,6 +185,9 @@ export async function updateAgentProviderPreferences(input = {}, { storeFile } =
   }
   if (input.claudeCodeMode !== undefined && typeof input.claudeCodeMode !== 'boolean') {
     throw new TypeError('claudeCodeMode must be a boolean');
+  }
+  if (input.commandCenter != null && !validLayout(input.commandCenter)) {
+    throw new TypeError('commandCenter must be { order, hidden } lists of panel ids, or null for the default');
   }
   if (input.graderSampleRate != null && !validRate(input.graderSampleRate)) {
     throw new TypeError('graderSampleRate must be a number from 0 to 1, or null for the env default');
