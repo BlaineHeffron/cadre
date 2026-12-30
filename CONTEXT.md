@@ -42,6 +42,9 @@ _Avoid_: Worker (reserved for the machine role), subagent
 Off by default. DMs the final message of each finished turn of a child session back to its spawner; set at spawn (children outside a room), or switched on an existing session by the operator or its spawner. Turns finished while off are never sent.
 _Avoid_: Callback, reply-to-parent
 
+**Command Center**:
+The home page: panels the operator orders and hides, saved on the server.
+
 **Personal agent**:
 The operator's agent for the whole machine: every conversation is a fresh session, and it remembers through a private notes repository. See `docs/personal-agent.md`.
 _Avoid_: Assistant, Command Center

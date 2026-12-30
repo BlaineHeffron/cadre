@@ -4113,7 +4113,7 @@ input[type="checkbox"]:not(.switch) {
     font-size: var(--fs-base);
   }
 
-  .nav-brand > span:first-child {
+  .nav-brand > :first-child {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -5481,4 +5481,134 @@ p.new-agent-hint {
     min-width: var(--control-h);
     min-height: var(--control-h);
   }
+}
+
+/* Command Center */
+.goals-hero-actions.command-actions {
+  width: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.command-panel-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.command-panel-tools > label {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-h);
+  font-weight: 600;
+}
+
+.personal-agent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+}
+
+.personal-agent-body {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.personal-agent-body .dashboard-row-actions {
+  justify-content: flex-start;
+}
+
+.personal-agent .voice-mode {
+  flex-wrap: wrap;
+}
+
+.personal-agent-state {
+  font-size: var(--fs-md);
+  font-weight: 700;
+}
+
+/* The orb: three rings around a core of five bars. Each state has its own colour, shape and motion. */
+.agent-orb {
+  --orb: var(--accent);
+  position: relative;
+  flex: none;
+  width: 132px;
+  height: 132px;
+}
+
+.agent-orb > i,
+.agent-orb-core {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.agent-orb > i {
+  inset: 14px;
+  border: 2px solid color-mix(in srgb, var(--orb) 55%, transparent);
+}
+
+.agent-orb-core {
+  inset: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--orb) 55%, transparent), color-mix(in srgb, var(--orb) 14%, transparent));
+}
+
+.agent-orb-core > b {
+  width: 5px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--orb);
+}
+
+.agent-orb[data-state='off'],
+.agent-orb[data-state='unknown'] { --orb: var(--text-muted); }
+.agent-orb[data-state='off'] > i { border-style: dashed; }
+.agent-orb[data-state='off'] > i:not(:first-child) { display: none; }
+.agent-orb[data-state='idle'] > :is(i, span) { animation: orb-breathe 4s ease-in-out infinite; }
+.agent-orb[data-state='idle'] > i:not(:first-child) { display: none; }
+
+/* Listening: rings close in on the core. */
+.agent-orb[data-state='listening'] > i { inset: 2px; animation: orb-inward 1.8s ease-in infinite; }
+.agent-orb[data-state='listening'] > i:nth-child(2) { animation-delay: 0.6s; }
+.agent-orb[data-state='listening'] > i:nth-child(3) { animation-delay: 1.2s; }
+.agent-orb[data-state='listening'] b { height: 14px; }
+
+/* Speaking: rings travel out and the bars move like a voice. */
+.agent-orb[data-state='speaking'] > i { inset: 30px; animation: orb-outward 1.5s ease-out infinite; }
+.agent-orb[data-state='speaking'] > i:nth-child(2) { animation-delay: 0.5s; }
+.agent-orb[data-state='speaking'] > i:nth-child(3) { animation-delay: 1s; }
+.agent-orb[data-state='speaking'] b { height: 34px; animation: orb-voice 0.7s ease-in-out infinite; }
+.agent-orb[data-state='speaking'] b:nth-child(2n) { animation-delay: -0.45s; }
+.agent-orb[data-state='speaking'] b:nth-child(3) { animation-delay: -0.2s; }
+
+/* Working: arcs turn at different speeds. */
+.agent-orb[data-state='working'] { --orb: var(--success); }
+.agent-orb[data-state='working'] > i { border-color: transparent; border-top-color: var(--orb); animation: orb-spin 1.2s linear infinite; }
+.agent-orb[data-state='working'] > i:nth-child(2) { inset: 4px; animation-duration: 2.2s; animation-direction: reverse; }
+.agent-orb[data-state='working'] > i:nth-child(3) { inset: 23px; animation-duration: 0.8s; }
+
+.agent-orb[data-state='blocked'] { --orb: var(--warning); }
+.agent-orb[data-state='blocked'] > i:first-child { animation: orb-outward 1.4s ease-out infinite; }
+.agent-orb[data-state='blocked'] b { height: 24px; }
+.agent-orb[data-state='blocked'] b:not(:nth-child(2), :nth-child(4)) { display: none; }
+
+@keyframes orb-breathe { 50% { transform: scale(1.08); opacity: 0.75; } }
+@keyframes orb-inward { from { transform: scale(1); opacity: 0; } 40% { opacity: 1; } to { transform: scale(0.55); opacity: 0.2; } }
+@keyframes orb-outward { from { transform: scale(0.95); opacity: 1; } to { transform: scale(1.8); opacity: 0; } }
+@keyframes orb-voice { 0%, 100% { transform: scaleY(0.25); } 50% { transform: scaleY(1); } }
+@keyframes orb-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-orb * { animation: none !important; }
 }
