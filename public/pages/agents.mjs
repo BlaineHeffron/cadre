@@ -458,6 +458,20 @@ export function AgentsPage({ focus = '' } = {}) {
     }
   }
 
+  async function startPersonalAgent() {
+    if (creatingSession.value) return;
+    creatingSession.value = true;
+    try {
+      const data = await api.post('/agents/sessions', { promptProfile: 'personal-agent', mcpProfile: 'dueno', displayName: 'Personal agent' });
+      route(`/${data.backendType}/${data.id}`);
+    } catch (e) {
+      addToast(`Personal agent did not start: ${e.message}`, 'error');
+    } finally {
+      creatingSession.value = false;
+    }
+  }
+  const personalAgentButton = html`<button class="btn" disabled=${creatingSession.value} onclick=${startPersonalAgent}>Personal agent</button>`;
+
   const allSessions = buildUnifiedAgentSessions({
     claudeSessions: claudeSessions.value,
     codexSessions: codexSessions.value,
@@ -701,6 +715,7 @@ export function AgentsPage({ focus = '' } = {}) {
         <div class="agents-desktop-toolbar">
           <h1 class="page-title agents-desktop-toolbar-title">Agents</h1>
           ${emptyStateShown ? null : html`<button class="btn btn-primary" onclick=${() => openNewModal('codex')}>New session</button>`}
+          ${personalAgentButton}
           <input
             class="input agents-desktop-search"
             placeholder="Search agents"
@@ -786,6 +801,7 @@ export function AgentsPage({ focus = '' } = {}) {
       <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px">
         <h1 class="page-title" style="margin-right:auto">Agents</h1>
         <button class="btn btn-icon" aria-label="Refresh" title="Refresh" onclick=${() => loadAgentSessions(loading, loadError)}>↻</button>
+        ${personalAgentButton}
         ${emptyStateShown ? null : html`<button class="btn btn-primary" onclick=${() => openNewModal('codex')}>New session</button>`}
       </div>
       <div style="display:flex; gap:8px; margin-bottom:10px">

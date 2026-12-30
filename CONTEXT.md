@@ -42,6 +42,10 @@ _Avoid_: Worker (reserved for the machine role), subagent
 A spawn option that DMs the final message of each finished turn of a child session back to its spawner; it applies only to `claude` and `agy` children spawned outside a room.
 _Avoid_: Callback, reply-to-parent
 
+**Personal agent**:
+The operator's agent for the whole machine: every conversation is a fresh session, and it remembers through a private notes repository. See `docs/personal-agent.md`.
+_Avoid_: Assistant, Command Center
+
 **Coordinator**:
 A session that plans work, spawns and steers child sessions and rooms, and queues decisions for the operator in the Command Queue, then acts on the answers, usually via the `coordinator` prompt profile.
 _Avoid_: Manager, director, supervisor (the Fleet Supervisor is a different profile)

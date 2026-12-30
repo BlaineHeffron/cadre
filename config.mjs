@@ -1,6 +1,7 @@
 import { config as loadEnv } from 'dotenv';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { resolveCompatibleProviderModelPair } from './modules/agent/provider-interface.mjs';
 import { runtimeStatePath } from './modules/ops/runtime-state.mjs';
 import { MODEL_CATALOG } from './modules/sessions/models.mjs';
@@ -333,6 +334,10 @@ export const config = {
   },
 
   // Token-free jobs on the scheduled-agent pump. See docs/upkeep.md.
+  personalAgent: {
+    notesDir: resolve(env('CADRE_PERSONAL_AGENT_DIR', join(homedir(), 'projects', 'cadre-assistant'))),
+  },
+
   upkeep: {
     resumeEnabled: envFlag('DM_UPKEEP_RESUME_ENABLED', false),
     resumeIntervalSeconds: envInt('DM_UPKEEP_RESUME_INTERVAL_SECONDS', 60, { min: 15, max: 3600 }),

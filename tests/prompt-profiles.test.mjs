@@ -22,7 +22,7 @@ describe('prompt profile catalog', () => {
     const catalog = getPublicPromptProfileCatalog();
     assert.equal(catalog.defaultProfileId, 'none');
     assert.deepEqual(catalog.profiles.map((entry) => entry.id), [
-      'none', 'command-center', 'fleet-supervisor', 'coordinator', 'research', 'caveman', 'asd-ste100',
+      'none', 'command-center', 'fleet-supervisor', 'coordinator', 'research', 'caveman', 'asd-ste100', 'personal-agent',
     ]);
     assert.equal(catalog.profiles.find((entry) => entry.id === 'none').hasBody, false);
     assert.equal(catalog.profiles.find((entry) => entry.id === 'command-center').hasBody, true);

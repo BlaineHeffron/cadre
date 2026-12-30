@@ -289,7 +289,8 @@ export function buildAgentInterface({
       principal: input._serverAuthContext?.principal, preferences: await getPreferences(), request,
     });
     const { selection } = await getSelection(rung || input);
-    const requestedWorkDir = normalizeText(input.workDir);
+    // The personal agent lives in its notes repository.
+    const requestedWorkDir = normalizeText(input.workDir) || (input.promptProfile === 'personal-agent' ? config.personalAgent.notesDir : '');
     let sessionWorkDir = requestedWorkDir;
     let worktree = null;
     if (flagEnabled(input.isolatedWorktree)) {
