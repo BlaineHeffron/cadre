@@ -3,15 +3,28 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../app/api.mjs';
 import { addToast } from '../app/state.mjs';
 import { transcribeBlob } from './voice-input.mjs';
+import { loadTurnModel, PAUSE_MS, takeTurns } from '../lib/voice-turn.mjs';
 
 const VAD_DIST = '/vendor/npm/@ricky0123/vad-web/dist/';
+const ORT_DIST = '/vendor/npm/onnxruntime-web/dist/';
+const TURN_MODEL = '/models/smart-turn-v3.2-cpu.onnx';
+export const PATIENCE_KEY = 'cadre_voice_patience';
+export const DEFAULT_PATIENCE_S = 4;
+
+function patienceMs() {
+  let seconds;
+  try { seconds = Number(localStorage.getItem(PATIENCE_KEY)); } catch { /* storage may be blocked */ }
+  return (seconds || DEFAULT_PATIENCE_S) * 1000;
+}
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-// The voice loop: MicVAD cuts the microphone into utterances, which are transcribed and passed to onText in order.
-// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { hearing, transcribing, speaking } changes.
+// The voice loop: MicVAD and the turn model cut the microphone into turns, which are transcribed and passed to onText in order.
+// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { hearing, waiting, transcribing, speaking } changes.
 function openVoice({ onText, onStatus, onError }) {
   const context = new AudioContext();
   let mic;
+  let judge;
+  let turns;
   let stream;
   let closed = false;
   let playing = false;
@@ -70,18 +83,30 @@ function openVoice({ onText, onStatus, onError }) {
   const setHearing = (hearing) => {
     endHearing();
     if (hearing) quiet = new Promise((resolve) => { endHearing = resolve; });
-    onStatus({ hearing });
+    onStatus({ hearing, waiting: false });
   };
 
   const releaseMicrophone = () => stream?.getTracks().forEach((track) => track.stop());
+  const send = (samples, utils) => {
+    setHearing(false);
+    utterances = utterances.then(async () => {
+      if (closed) return;
+      onStatus({ transcribing: true });
+      const text = await transcribe(new Blob([utils.encodeWAV(samples, 1, 16000, 1, 16)], { type: 'audio/wav' }));
+      if (text && !closed) await onText(text);
+    }).catch((error) => { if (!closed) onError(error); }).finally(() => onStatus({ transcribing: false }));
+  };
 
   const ready = (async () => {
     await import(`${VAD_DIST}bundle.min.js`); // UMD: sets window.vad
     const { MicVAD, utils } = window.vad;
+    let ort; // The voice detector's runtime, which runs the turn model too.
     mic = await MicVAD.new({
+      startOnLoad: false,
+      ortConfig: (runtime) => { ort = runtime; ort.env.logLevel = 'error'; },
       model: 'v6',
       baseAssetPath: VAD_DIST,
-      onnxWASMBasePath: '/vendor/npm/onnxruntime-web/dist/',
+      onnxWASMBasePath: ORT_DIST,
       audioContext: context,
       // Opened here, because a MicVAD that fails to start keeps the stream it opened.
       getStream: async () => {
@@ -89,21 +114,17 @@ function openVoice({ onText, onStatus, onError }) {
         if (closed) releaseMicrophone();
         return stream;
       },
-      redemptionMs: 800,
+      redemptionMs: PAUSE_MS,
       minSpeechMs: 250,
-      onSpeechStart: () => setHearing(true),
+      onFrameProcessed: (_probs, frame) => turns.frame(frame),
+      onSpeechStart: () => { turns.speechStart(); setHearing(true); },
       onSpeechRealStart: stopSpeaking,
-      onVADMisfire: () => setHearing(false),
-      onSpeechEnd: (samples) => {
-        setHearing(false);
-        utterances = utterances.then(async () => {
-          if (closed) return;
-          onStatus({ transcribing: true });
-          const text = await transcribe(new Blob([utils.encodeWAV(samples, 1, 16000, 1, 16)], { type: 'audio/wav' }));
-          if (text && !closed) await onText(text);
-        }).catch((error) => { if (!closed) onError(error); }).finally(() => onStatus({ transcribing: false }));
-      },
+      onVADMisfire: () => { if (!turns.misfire()) setHearing(false); },
+      onSpeechEnd: () => { onStatus({ waiting: true }); turns.pause(); },
     });
+    judge = await loadTurnModel(ort, TURN_MODEL);
+    turns = takeTurns({ judge, patienceMs: patienceMs(), onEnd: (samples) => send(samples, utils), onError });
+    await mic.start();
     await context.resume();
   })();
 
@@ -117,7 +138,7 @@ function openVoice({ onText, onStatus, onError }) {
       endHearing();
       releaseMicrophone();
       // A start still under way finishes first, so its model is released too.
-      ready.then(() => mic.destroy()).catch(() => {}).finally(() => context.close());
+      ready.catch(() => {}).then(() => Promise.all([mic?.destroy(), judge?.release()])).catch(() => {}).finally(() => context.close());
     },
   };
 }
@@ -178,11 +199,12 @@ export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd }) {
   }, [status]);
 
   const label = activity.starting ? 'Starting…'
-    : activity.hearing ? 'Hearing you…'
-      : activity.speaking ? 'Speaking — talk to interrupt'
-        : activity.transcribing ? 'Transcribing…'
-          : status === 'blocked' ? 'Needs your answer'
-            : BUSY.includes(status) ? 'Working — still listening' : 'Listening';
+    : activity.waiting ? 'Waiting for you to finish…'
+      : activity.hearing ? 'Hearing you…'
+        : activity.speaking ? 'Speaking — talk to interrupt'
+          : activity.transcribing ? 'Transcribing…'
+            : status === 'blocked' ? 'Needs your answer'
+              : BUSY.includes(status) ? 'Working — still listening' : 'Listening';
   return html`
     <div class="control-row voice-mode">
       <span class="voice-mode-status" role="status">${label}</span>

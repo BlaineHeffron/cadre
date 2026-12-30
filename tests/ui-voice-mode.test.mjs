@@ -74,7 +74,7 @@ for (const view of [
     let rejectInput = false;
     app.post('/api/claude/sessions/a1/input', (req, reply) => { if (rejectInput) return reply.code(500).send({ error: 'Input rejected' }); inputs.push(req.body); setState({ status: 'working' }); return { ok: true, state: 'sent' }; });
     app.post('/api/*', () => ({ ok: true }));
-    app.get('/api/*', () => ({ sessions: [], tasks: [], threads: [], items: [] }));
+    app.get('/api/*', () => ({ sessions: [], tasks: [], threads: [], items: [], machines: [] }));
     app.get('/*', (_req, reply) => reply.type('text/html').send(index));
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
 
@@ -90,11 +90,13 @@ for (const view of [
         const context = new AudioContext({ sinkId: { type: 'none' } });
         const microphone = context.createMediaStreamDestination();
         const clip = await context.decodeAudioData(await (await fetch('/speech.mp3')).arrayBuffer());
-        window.say = () => {
+        // By default "ask what you can do for your country", a finished sentence.
+        window.say = (from = 8.1, seconds = 2.6) => {
           const source = context.createBufferSource();
           source.buffer = clip;
           source.connect(microphone);
-          source.start(0, 8.1, 2.6); // "ask what you can do for your country"
+          source.start(0, from, seconds);
+          return new Promise((resolve) => { source.onended = resolve; });
         };
         window.microphone = microphone.stream.getTracks()[0];
         await window.permission;
@@ -163,7 +165,7 @@ for (const view of [
     await status.getByText('Working — still listening').waitFor();
     const [rate, bytes] = (await readFile(join(dir, 'clips'), 'utf8')).trim().split(' ').map(Number);
     assert.equal(rate, 16000);
-    assert.ok(bytes > 3.5 * 16000 * 2 && bytes < 5 * 16000 * 2, `the clip holds the utterance, not ${bytes} bytes`);
+    assert.ok(bytes > 3 * 16000 * 2 && bytes < 4.5 * 16000 * 2, `the clip holds the utterance, not ${bytes} bytes`);
 
     // Nothing is read out mid-turn; then the new reply plays, not what came before it.
     messages.push({ role: 'assistant', text: 'Let me look.', timestamp: 2 });
@@ -211,6 +213,48 @@ for (const view of [
     await page.getByText('Failed: Input rejected').waitFor();
     assert.equal((await page.getByLabel('Session prompt').textContent()).trim(), 'an unsent draft');
 
+    // "And so my fellow", two and a half seconds of thought, then the rest: one message, pause included.
+    rejectInput = false;
+    const heardBefore = inputs.length;
+    const clipsBefore = (await readFile(join(dir, 'clips'), 'utf8')).trim().split('\n').length;
+    if (process.env.SCREENSHOT_DIR) await page.getByText('Failed: Input rejected').waitFor({ state: 'hidden' });
+    await page.evaluate(() => window.say(0.3, 1.3)); // "And so my fellow"
+    await status.getByText('Waiting for you to finish…').waitFor();
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${view.name}-waiting.png`) });
+    await page.waitForTimeout(2500);
+    assert.equal(inputs.length, heardBefore, 'sent in the middle of the sentence');
+    await page.evaluate(() => window.say());
+    await until(() => inputs.length === heardBefore + 1, 'the continued sentence never arrived');
+    const clips = (await readFile(join(dir, 'clips'), 'utf8')).trim().split('\n');
+    assert.equal(clips.length, clipsBefore + 1);
+    assert.ok(Number(clips.at(-1).split(' ')[1]) > 6 * 16000 * 2, 'both halves and the pause are in the one clip');
+
+    // A finished sentence does not wait for the patience to run out.
+    await page.evaluate(() => window.say());
+    const finishedAt = Date.now();
+    await until(() => inputs.length === heardBefore + 2, 'the finished sentence never arrived');
+    assert.ok(Date.now() - finishedAt < 2000, `a finished sentence took ${Date.now() - finishedAt} ms`);
+
+    await page.getByRole('button', { name: 'End voice' }).click();
+    await until(released, 'the microphone stayed open');
+
+    // The patience set in Settings bounds the wait after an unfinished one.
+    await page.goto(`${origin}/settings`);
+    await page.getByLabel('Patience').selectOption('2');
+    if (process.env.SCREENSHOT_DIR) {
+      await page.getByLabel('Patience').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${view.name}-settings.png`) });
+    }
+    state = { ...state, status: 'ready' };
+    await page.goto(`${origin}/claude/a1`);
+    await start.click();
+    await status.getByText('Listening', { exact: true }).waitFor();
+    await page.waitForTimeout(3000);
+    await page.evaluate(() => window.say(0.3, 1.3));
+    const stoppedAt = Date.now();
+    await until(() => inputs.length === heardBefore + 3, 'the unfinished sentence was never sent');
+    const waited = Date.now() - stoppedAt;
+    assert.ok(waited > 1500 && waited < 3500, `patience of 2 s waited ${waited} ms`);
     await page.getByRole('button', { name: 'End voice' }).click();
     await until(released, 'the microphone stayed open');
 
