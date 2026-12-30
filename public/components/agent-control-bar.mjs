@@ -343,7 +343,7 @@ export function AgentControlBar({
             </select>
           ` : null}
           ${descriptor.hasShiftTab && mode && !answering ? html`
-            <button type="button" class="composer-context" title="Permission mode: open composer tools to change it" onclick=${openTools}>${mode}</button>
+            <button type="button" class="composer-context" data-menu-toggle title="Permission mode: open composer tools to change it" onclick=${openTools}>${mode}</button>
           ` : null}
         </div>
       </form>`}
