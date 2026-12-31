@@ -8,7 +8,7 @@ import { privateAllowedHosts } from '../fleet/registry.mjs';
 import { readEnv } from '../platform/cadre-env.mjs';
 import { deriveSpawnTrust, operatorResumeLoopRegistrationPolicy, returnResultsPatch, SPAWN_RESULT_NOTE, storedCoordinatorPolicy } from '../agent-bus/coordinator-policy.mjs';
 import { buildHookSessionPaths, knownSessions, readHookEventsSince, recordMirroredLimit, registerHookSessionRegistry } from '../agent/hook-events.mjs';
-import { progressOf } from '../agent-bus/stall-watch.mjs';
+import { isExited, progressOf } from '../agent-bus/stall-watch.mjs';
 import { buildInternalBypassHeaders, HUB_OPERATOR_HEADER, permissionAuthorityForRequest } from '../platform/auth.mjs';
 import { queueSessionInteraction } from '../platform/push.mjs';
 import { resolveBinding } from '../telegram/binding.mjs';
@@ -277,10 +277,12 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       const { kind = 'claude', sessionId = '', cursor = 0 } = req.query;
       const detail = KINDS.includes(kind) && /^[a-f0-9]{8,32}$/.test(sessionId)
         && await app.inject({ url: `/api/${kind}/sessions/${sessionId}?lines=50`, headers: { authorization: req.headers.authorization } });
+      // The stall watch's view of the session: its last progress, and whether its process exited on its own.
       if (detail?.statusCode !== 200 || !detail.json().workDir) return { cursor: Number(cursor) || 0, events: [] };
+      const session = [...knownSessions()].find((item) => item.provider === kind && item.id === sessionId && item.workDir === detail.json().workDir);
+      const watched = session && { progressAt: await progressOf(session), exited: isExited(session) };
       const read = await readHookEventsSince({ workDir: detail.json().workDir, provider: kind, sessionId, cursor });
-      const session = [...knownSessions()].find((item) => item.provider === kind && item.id === sessionId);
-      return { progressAt: session && await progressOf(session), cursor: read.cursor, events: read.events.filter((event) => ['UserPromptSubmit', 'Stop'].includes(event.eventName))
+      return { ...watched, cursor: read.cursor, events: read.events.filter((event) => ['UserPromptSubmit', 'Stop'].includes(event.eventName))
         .map(({ loggedAt, eventName, lastAssistantMessage, payload, providerLimit }) => ({ loggedAt, eventName, lastAssistantMessage, providerLimit, payload: { background_tasks: payload?.background_tasks } })) };
     });
     // A remote collab participant's managed worktree, made and cleaned here only when the hub asks (this worker runs no sweep),
@@ -411,7 +413,7 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     && (entry.metadata?.spawnedBy || entry.metadata?.spawner));
   const unregisterHooks = KINDS.map((kind) => registerHookSessionRegistry(kind, () => returning().filter((entry) => entry.kind === kind)
     .map((entry) => [entry.sessionId, { workDir: hookFile(entry).workDir, metadata: entry.metadata, created: entry.created, lifecycle: entry.state?.status,
-      progressAt: entry.progressAt, exited: entry.state?.status === 'ended' }])));
+      progressAt: entry.progressAt, exited: entry.exited }])));
   app.addHook('onClose', async () => unregisterHooks.forEach((unregister) => unregister()));
   const hookCursors = new Map();
   let lastStamp = 0;
@@ -430,11 +432,14 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       if (!hookCursors.has(key)) hookCursors.set(key, Math.max((await readHookEventsSince(hookFile(entry))).events.at(-1)?.machineCursor || 0, entry.hookCursor || 0));
       const cursor = hookCursors.get(key);
       const result = await send(row, 'GET', `/api/machine/hook-events?kind=${entry.kind}&sessionId=${entry.sessionId}&cursor=${cursor}`).catch(() => null);
-      const { events = [], cursor: next, progressAt } = result?.status === 200 ? parse(result.text) : {};
+      const { events = [], cursor: next, progressAt, exited = false } = result?.status === 200 ? parse(result.text) : {};
       read &&= result?.status === 200;
       // Stamped with the hub's clock, at most once a minute, for the stall watch.
-      if (progressAt - (entry.workerProgressAt || 0) > 60_000) {
-        store.update((state) => { if (state.sessions?.[key]) Object.assign(state.sessions[key], { workerProgressAt: progressAt, progressAt: now() }); });
+      const moved = progressAt - (entry.workerProgressAt || 0) > 60_000;
+      if (moved || (result?.status === 200 && exited !== Boolean(entry.exited))) {
+        store.update((state) => {
+          if (state.sessions?.[key]) Object.assign(state.sessions[key], { exited, ...(moved ? { workerProgressAt: progressAt, progressAt: now() } : {}) });
+        });
       }
       if (!(next > cursor)) continue;
       if (events.length) { fetched.push({ entry, key, events, next }); continue; }

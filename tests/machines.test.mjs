@@ -643,6 +643,19 @@ describe('multi-machine slice 3', () => {
     assert.deepEqual(results(worker3), ['late worker done']);
   });
 
+  it('reports a remote child whose process exits without a result once, and not a deleted one', async (t) => {
+    const token = await tokenOf(child);
+    const [exits, deleted] = [await spawn(token), await spawn(token)];
+    const reports = () => hub.store.listMessages().filter((message) => message.body.startsWith('Cadre: ')
+      && [exits, deleted].some((id) => message.body.includes(id))).map((message) => message.body);
+    await record(exits, 'UserPromptSubmit', { prompt: 'work' });
+    assert.equal((await hub.app.inject({ method: 'DELETE', url: `/api/claude/sessions/${deleted}`, headers: hub.authHeaders })).statusCode, 200);
+    await execFileAsync('/usr/bin/tmux', ['-L', tmuxSocket, 'kill-session', '-t', `claude-${exits}`]);
+    await poll(() => reports().length === 1, 'the exit report');
+    await hubTimers.fire();
+    assert.deepEqual(reports(), [`Cadre: claude:${exits} exited without a result.`]);
+  });
+
   it('a limit a remote child hits marks the rung on the hub', async () => {
     await record(child, 'UserPromptSubmit', { prompt: 'go' });
     await record(child, 'StopFailure', { error: 'rate_limit', model: 'claude-fable-5-2', last_assistant_message: "You've hit your Fable limit. Resets in 2h" });

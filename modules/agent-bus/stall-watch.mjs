@@ -6,7 +6,7 @@ export const STALL_MS = 30 * 60_000;
 
 const keyOf = (ref) => `${ref.kind || ref.provider}:${ref.sessionId || ref.id}`;
 const latest = (...times) => Math.max(0, ...times.map((time) => new Date(time || 0).getTime() || 0));
-const isExited = (session) => session.exited || session.lifecycle === 'interrupted'
+export const isExited = (session) => session.exited || session.lifecycle === 'interrupted'
   || Boolean(session.endedAt && !(session.resumedAt > session.endedAt));
 
 // The last sign of work: hook events, the transcript, or a structured session's journal (updatedAt). A worker's
@@ -26,7 +26,9 @@ export function createStallWatch({ app, store, adapters, broadcast, wsManager, s
   const judged = new Map(); // watch key -> the state it was last settled in, so idle children's logs are read once
 
   return async function reportStalls() {
-    const sessions = new Map([...knownSessions()].map((session) => [`${session.provider}:${session.id}`, session]));
+    // Where one id is listed twice, the entry that says who to tell wins.
+    const sessions = new Map([...knownSessions()].sort((a, b) => Boolean(a.metadata?.spawnedBy) - Boolean(b.metadata?.spawnedBy))
+      .map((session) => [`${session.provider}:${session.id}`, session]));
     const threads = store.listThreads();
     const dms = new Map(threads.filter((thread) => thread.metadata?.dm).map((thread) => [thread.metadata.dmKey, thread.id]));
     const watches = [];
@@ -37,43 +39,61 @@ export function createStallWatch({ app, store, adapters, broadcast, wsManager, s
     for (const thread of threads) {
       const parent = thread.createdBy;
       if (thread.status !== 'open' || thread.metadata?.dm || !adapters[parent?.kind]) continue;
-      const members = (thread.participants || []).filter((ref) => keyOf(ref) !== keyOf(parent)).map((ref) => sessions.get(keyOf(ref))).filter(Boolean);
+      // Only the parent's own children. Spawners form a tree, so waiting on children cannot loop.
+      const members = (thread.participants || []).map((ref) => sessions.get(keyOf(ref)))
+        .filter((item) => item?.metadata?.spawner && keyOf(item.metadata.spawner) === keyOf(parent));
       if (members.length) watches.push({ key: `room:${thread.id}`, parent, members, room: thread });
     }
     for (const watch of watches) {
-      watch.members = watch.members.filter((item) => item.lifecycle !== 'ended' && !item.launchError && !item.metadata?.handoffTo);
+      // 'ended' is a termination, except on a worker, which says when the process exited on its own.
+      watch.members = watch.members.filter((item) => (item.lifecycle !== 'ended' || item.exited) && !item.launchError && !item.metadata?.handoffTo);
     }
 
-    // The messages that are this watch's traffic, and when the parent last sent work.
+    // The messages that are this watch's traffic, and when (and by which message) the parent last sent work.
     const traffic = (watch) => {
       const parent = keyOf(watch.parent);
       const threadId = watch.room?.id || watch.dm;
       const messages = threadId ? store.getThread(threadId, { includeDeliveries: false }).messages : [];
-      const sent = messages.filter((message) => message.from && keyOf(message.from) === parent).map((message) => message.createdAt);
-      if (watch.room) return { messages, work: latest(watch.room.createdAt, ...sent) };
+      const sent = messages.filter((message) => message.from && keyOf(message.from) === parent);
+      if (watch.room) return { messages, work: latest(watch.room.createdAt, ...sent.map((message) => message.createdAt)) };
       const [child] = watch.members;
       const inputs = (sessionDeliveryAuditStore?.listAll({ kind: child.provider, sessionId: child.id }) || [])
         .filter((entry) => ['message', 'prompt'].includes(entry.metadata?.operation) && entry.source !== 'agent_bus'
           && !['failed', 'dropped'].includes(entry.status)).map((entry) => entry.createdAt);
       // Forwarding switched on later (resultsSince) covers only work sent from then on.
-      return { messages, work: latest(child.metadata.resultsSince === undefined && (child.created ?? child.createdAt), ...sent, ...inputs) };
+      const work = latest(child.metadata.resultsSince === undefined && (child.created ?? child.createdAt),
+        ...sent.map((message) => message.createdAt), ...inputs);
+      return { messages, work, workId: sent.find((message) => message.createdAt === work)?.id };
     };
 
-    const hasResult = async (watch, { messages, work }) => {
+    // When the work last sent was answered, or 0.
+    const answeredAt = async (watch, { messages, work, workId }) => {
       if (watch.room) {
-        return messages.some((message) => message.type === 'result' && message.createdAt >= work && keyOf(message.from) !== keyOf(watch.parent));
+        return latest(...messages.filter((message) => message.type === 'result' && message.createdAt >= work
+          && keyOf(message.from) !== keyOf(watch.parent)).map((message) => message.createdAt));
       }
       const [child] = watch.members;
+      const childKey = `${child.provider}:${child.id}`;
       const { events } = await readHookEventsSince({ workDir: child.workDir, provider: child.provider, sessionId: child.id });
-      // A follow-up sent mid-turn starts later; the earlier turn's result does not answer it.
-      const from = latest(events.find((event) => event.eventName === 'UserPromptSubmit' && latest(event.loggedAt) >= work)?.loggedAt) || work;
-      // A child that wrote to its parent itself has no second copy of that turn returned.
-      return messages.some((message) => message.createdAt >= from && keyOf(message.from) === `${child.provider}:${child.id}`
-        && (message.type === 'result' || (!message.idempotencyKey && events.some((event) => event.eventName === 'Stop'
-          && latest(event.loggedAt) >= message.createdAt))));
+      // The turn that took the work: the prompt naming the message, else (no message, or a worker's log without
+      // prompt text) the first one since. An earlier turn's result can arrive later and does not answer it.
+      const pickup = events.findIndex((event) => event.eventName === 'UserPromptSubmit'
+        && (workId && event.prompt ? event.prompt.includes(workId) : latest(event.loggedAt) >= work));
+      const from = pickup < 0 ? work : latest(events[pickup].loggedAt);
+      return latest(...messages.filter((message) => {
+        if (keyOf(message.from) !== childKey) return false;
+        // A returned turn is keyed by its Stop's position in the log.
+        if (message.idempotencyKey?.startsWith(`spawn-result:${childKey}:`)) {
+          return pickup >= 0 && Number(message.idempotencyKey.split(':').at(-1)) >= pickup;
+        }
+        // A child that wrote to its parent itself has no second copy of that turn returned.
+        return message.createdAt >= from && (message.type === 'result' || (!message.idempotencyKey
+          && events.some((event) => event.eventName === 'Stop' && latest(event.loggedAt) >= message.createdAt)));
+      }).map((message) => message.createdAt));
     };
 
-    // A session waiting on children of its own progresses while they do, and has STALL_MS after their report.
+    // A session waiting on children of its own progresses while they do, has STALL_MS after their report, and
+    // progresses when their answer arrives.
     const times = new Map();
     const since = (session) => {
       const key = `${session.provider}:${session.id}`;
@@ -83,8 +103,8 @@ export function createStallWatch({ app, store, adapters, broadcast, wsManager, s
           if (Date.now() - at < STALL_MS) return at;
           for (const watch of watches.filter((item) => keyOf(item.parent) === key && item.members.length)) {
             const state = traffic(watch);
-            if (await hasResult(watch, state)) continue;
-            at = Math.max(at, latest(state.work, ...await Promise.all(watch.members.map(since))) + STALL_MS);
+            at = Math.max(at, await answeredAt(watch, state)
+              || latest(state.work, ...await Promise.all(watch.members.map(since))) + STALL_MS);
           }
           return at;
         }));
@@ -107,7 +127,7 @@ export function createStallWatch({ app, store, adapters, broadcast, wsManager, s
       if ((!exited && Date.now() - at < STALL_MS) || at < startedAt - STALL_MS) continue;
       const mark = exited ? `exit:${state.work}` : `stall:${at}`;
       if (judged.get(watch.key) === mark) continue;
-      if (!await hasResult(watch, state)) {
+      if (!await answeredAt(watch, state)) {
         const who = exited ? `${exited.provider}:${exited.id}` : own.join(', ');
         const body = exited ? `Cadre: ${who} exited without a result.` : `Cadre: ${who} stalled: no progress for ${STALL_MS / 60_000} minutes.`;
         const idempotencyKey = `stall-watch:${watch.key}:${mark}`;

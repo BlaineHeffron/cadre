@@ -949,8 +949,8 @@ describe('structured automated spawns', () => {
     const reports = () => heard(/^Cadre: .*(stalled|exited|failed)/);
     const spawn = async (args) => (await harness.mcp.handleToolCall('spawn_session', { provider: 'claude', workDir, returnResults: true, ...args })).participants[0].session_id;
     // Claude's CLI reports its own turns through hooks.
-    const hook = async (id, answer) => {
-      for (const payload of [{ hook_event_name: 'UserPromptSubmit', prompt: 'work' },
+    const hook = async (id, answer, prompt = 'work') => {
+      for (const payload of [{ hook_event_name: 'UserPromptSubmit', prompt },
         ...(answer ? [{ hook_event_name: 'Stop', last_assistant_message: answer }] : [])]) {
         await recordHookPayload({ session_id: id, cwd: workDir, ...payload }, { provider: 'claude', duenoSessionId: id, workDir });
       }
@@ -991,10 +991,52 @@ describe('structured automated spawns', () => {
       from: { kind: 'claude', sessionId: parent.id }, target: { kind: 'claude', sessionId: done }, body: 'one more thing' } });
     assert.equal(sent.statusCode, 200, sent.body);
     await waitFor(() => transports[1].prompts.length === 2);
-    await hook(done, 'Second answer');
+    // The prompt as the CLI's hook reports it, naming the message.
+    await hook(done, 'Second answer', transports[1].prompts[1][0].text);
     await waitFor(async () => (await heard(/^Second answer$/)).length === 1);
     await pass(31);
     assert.deepEqual(await reports(), [report]);
+  });
+
+  it('reports a stuck follow-up even when the earlier turn is returned after it was sent', async (t) => {
+    const { request, transports, parent, pass, heard, reports, spawn, hook } = await stallHarness(t);
+    const child = await spawn({ initialPrompt: 'quick task' });
+    const record = (name, extra) => recordHookPayload({ session_id: child, cwd: workDir, hook_event_name: name, ...extra },
+      { provider: 'claude', duenoSessionId: child, workDir });
+    await waitFor(() => transports[1]?.prompts.length === 1);
+    await record('UserPromptSubmit', { prompt: 'first task' });
+    const sent = await request('POST', '/api/agent-bus/dm', { principal: 'ui', payload: {
+      from: { kind: 'claude', sessionId: parent.id }, target: { kind: 'claude', sessionId: child }, body: 'follow-up' } });
+    assert.equal(sent.statusCode, 200, sent.body);
+    await waitFor(() => transports[1].prompts.length === 2);
+    await record('Stop', { last_assistant_message: 'Old answer' });
+    await hook(child, '', transports[1].prompts[1][0].text);
+    await waitFor(async () => (await heard(/^Old answer$/)).length === 1);
+    await pass(31);
+    await waitFor(async () => (await reports()).length === 1);
+    assert.deepEqual(await reports(), [`Cadre: claude:${child} stalled: no progress for 30 minutes.`]);
+  });
+
+  it('gives a child the full window after its own child answers', async (t) => {
+    const { transports, parent, pass, reports, spawn, hook } = await stallHarness(t);
+    const middle = await spawn({ initialPrompt: 'long task' });
+    await waitFor(() => transports[1]?.finishTurn);
+    await hook(middle);
+    PRINCIPALS.agent = { authenticated: true, principal: { type: 'agent', kind: 'claude', sessionId: middle } };
+    const leaf = await spawn({ initialPrompt: 'long task' });
+    PRINCIPALS.agent = { authenticated: true, principal: { type: 'agent', kind: 'claude', sessionId: parent.id } };
+    await waitFor(() => transports[2]?.finishTurn);
+    await hook(leaf);
+    await pass(20);
+    transports[2].emit('usage', { turnId: transports[2].turnId, inputTokens: 2 });
+    await pass();
+    await pass(11);
+    assert.deepEqual(await reports(), []);
+    await hook(leaf, 'Leaf answer');
+    await waitFor(() => transports[1].prompts.length === 1);
+    await pass();
+    await pass();
+    assert.deepEqual(await reports(), []);
   });
 
   it('reports a child that fails to start once', async (t) => {
@@ -1033,6 +1075,24 @@ describe('structured automated spawns', () => {
     const { deliveries, messages } = (await request('GET', `/api/agent-bus/threads/${quiet.threadId}`, { principal: 'ui' })).json();
     assert.deepEqual(deliveries.filter((delivery) => delivery.messageId === messages.at(-1).id).map((delivery) => delivery.target),
       [{ kind: 'claude', sessionId: parent.id }]);
+  });
+
+  it('watches only its own children in a room, so sessions in each other\'s rooms cannot wedge the observer', async (t) => {
+    const { request, pass, heard, reports, spawn, hook } = await stallHarness(t);
+    const peers = [await spawn({ initialPrompt: 'long task' }), await spawn({ initialPrompt: 'long task' })];
+    for (const [owner, member] of [peers, [...peers].reverse()]) {
+      PRINCIPALS.peer = { authenticated: true, principal: { type: 'agent', kind: 'claude', sessionId: owner } };
+      const room = await request('POST', '/api/agent-bus/threads', { principal: 'peer', payload: {
+        title: 'attached', participants: [{ kind: 'claude', sessionId: member }, { kind: 'claude', sessionId: 'tmux1' }] } });
+      assert.equal(room.statusCode, 200, room.body);
+      assert.equal(room.json().thread.createdBy.sessionId, owner);
+    }
+    delete PRINCIPALS.peer;
+    await pass(31);
+    await waitFor(async () => (await reports()).length === 2);
+    const child = await spawn({ initialPrompt: 'long task' });
+    await hook(child, 'Still returning');
+    await waitFor(async () => (await heard(/^Still returning$/)).length === 1);
   });
 
   it('reports a tmux child that exits without a result once, and not one the parent terminated', async (t) => {
