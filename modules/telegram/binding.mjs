@@ -368,13 +368,13 @@ async function readPiSessionHeader(filePath) {
  * Codex cannot be told its rollout uuid, but it stamps our `CODEX_INTERNAL_ORIGINATOR_OVERRIDE`
  * into `session_meta.originator`. That is a launch-time identity, and it lives on line 1.
  */
-async function resolveOriginator(session, deps) {
+async function resolveOriginator(session, deps, conversation = '') {
   if (normalizeRuntime(session) !== 'codex') return null;
   const originator = duenoOriginator(session.id);
   if (!originator) return null;
   for (const file of await listCodexRollouts(deps.codexSessionsDir, deps.scanLimit, createdFloorMs(session))) {
     const meta = await readSessionMeta(file.filePath);
-    if (!meta || meta.originator !== originator) continue;
+    if (!meta || meta.originator !== originator || (conversation && meta.sessionId !== conversation)) continue;
     // A subagent's rollout names its parent as session_id, but it is not the session's conversation.
     if (meta.cwd !== session.workDir || (meta.id && meta.id !== meta.sessionId)) continue;
     return bound(file.filePath, 'originator', { cliSessionId: meta.sessionId, ino: file.ino });
@@ -555,16 +555,21 @@ export async function resolveBinding(session = {}, { previous = null, liveTenant
   // agy names its transcript only in its hook payloads.
   if (runtime === 'agy') return await resolveHook(session, resolvedDeps) || refused('not_found');
 
-  // `/clear` moves a Claude session to a new transcript; the old file and the registry's
-  // launch-time cliSessionId still name the old one, so the hook's live path wins.
-  const hooked = runtime === 'claude' ? await resolveHook(session, resolvedDeps) : null;
+  // `/clear`, `/new` and `/resume` move a Claude or Pi session to another transcript; the old file
+  // still exists, so the hook's live path wins.
+  const hooked = ['claude', 'pi'].includes(runtime) ? await resolveHook(session, resolvedDeps) : null;
   if (hooked && hooked.path !== text(previous?.transcript_path)) return hooked;
 
-  const reused = await reusePrevious(previous, session);
+  // A running Codex's registry id follows its conversation, so a binding to another one is stale.
+  const moved = runtime === 'codex' && session.cliSessionId && previous?.cli_session_id
+    && session.cliSessionId !== previous.cli_session_id;
+  const reused = moved ? null : await reusePrevious(previous, session);
   if (reused) return reused;
 
   const resolvers = [
     () => resolveCliSessionId(session, resolvedDeps),
+    // A late write can leave an earlier rollout the newest.
+    () => moved && resolveOriginator(session, resolvedDeps, session.cliSessionId),
     () => resolveOriginator(session, resolvedDeps),
     () => resolveHook(session, resolvedDeps),
     () => resolveEnv(session, resolvedDeps),
@@ -636,15 +641,20 @@ export function buildBindingStore({ stateDir = DEFAULT_STATE_DIR, now = () => Da
         last_seen_at_ms: Number(existing.last_seen_at_ms || 0),
         orphaned_at_ms: Number(existing.orphaned_at_ms || 0),
       } : {};
+      // Each transcript the session left keeps its offset, so switching back sends only what is new.
+      const left = existing.transcript_path && existing.transcript_path !== path
+        ? { ...existing.left, [existing.transcript_path]: existing.offset }
+        : existing.left;
       data[key] = {
         session_id: key,
+        ...(left ? { left } : {}),
         runtime,
         work_dir: workDir,
         transcript_path: path,
         cli_session_id: cliSessionId,
         anchor,
         ino,
-        offset: Number(offset) || 0,
+        offset: Math.max(Number(offset) || 0, Number(left?.[path]) || 0),
         bound_at_ms: now(),
         updated_at_ms: now(),
         ...observed,
