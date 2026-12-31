@@ -61,6 +61,8 @@ const { buildMonitorMcpServer } = await import('../modules/platform/monitor-mcp.
 const { buildInProcessFastifyRequest } = await import('../modules/agent-bus/in-process-mcp.mjs');
 const { createAgentAdapters } = await import('../modules/agent-bus/adapters.mjs');
 const { agentBusPlugin } = await import('../modules/agent-bus/index.mjs');
+const { codexSessionsPlugin } = await import('../modules/sessions/codex-sessions.mjs');
+const { buildSessionDeliveryAuditStore } = await import('../modules/sessions/delivery-audit.mjs');
 const { knownSessions, recordHookPayload } = await import('../modules/agent/hook-events.mjs');
 const { pushPlugin } = await import('../modules/platform/push.mjs');
 const { addHumanQueueItem, commandCenterAIPlugin, serializeWorkQueue } = await import('../modules/integrations/command-center-ai.mjs');
@@ -134,7 +136,7 @@ const PRINCIPALS = {
 
 // Each app gets its own session root unless a test restarts onto the same one; earlier apps' sessions would resume.
 let apps = 0;
-async function buildApp({ agentBus = false, queue = false, sessionRoot = join(root, `structured-${apps += 1}`), mcpDiscovery = async () => ({ authenticated: true }), preferences = {} } = {}) {
+async function buildApp({ agentBus = false, queue = false, sessionRoot = join(root, `structured-${apps += 1}`), mcpDiscovery = async () => ({ authenticated: true }), preferences = {}, sessionDeliveryAuditStore = null, codex = false } = {}) {
   let credentialState = null;
   const credentialStore = new AgentBusCredentialStore({
     mode: 'issue_only',
@@ -150,18 +152,20 @@ async function buildApp({ agentBus = false, queue = false, sessionRoot = join(ro
   app.addHook('onRequest', async (req) => { req.duenoAuth = PRINCIPALS[req.headers['x-test-principal'] || (req.headers.cookie ? 'ui' : 'agent')]; });
   // As in server.mjs, the session plugins see the bus before it registers.
   if (agentBus) app.decorate('agentBusLifecycle', {});
-  await app.register(claudeSessionsPlugin, {
-    wsManager: ws, sessionRoot, credentialStore,
+  const options = {
+    wsManager: ws, credentialStore, sessionDeliveryAuditStore,
     sourceConfig: { agentBusMcpHttp: { host: '127.0.0.1', port: 9876, path: '/mcp' } },
     mcpDiscovery,
     e2eEvidence: { proven: true, expectedVersion: 'test' },
     transportFactory() { const transport = new FakeTransport(); transports.push(transport); return transport; },
-  });
+  };
+  await app.register(claudeSessionsPlugin, { ...options, sessionRoot });
+  if (codex) await app.register(codexSessionsPlugin, { ...options, sessionRoot: `${sessionRoot}-codex` });
   await app.register(agentInterfacePlugin, {
     idempotencyStore: { async get() { return null; }, async set() {}, async close() {} },
     getPreferences: async () => ({ claudeEnabled: true, codexEnabled: true, piEnabled: true, preferredSingleProvider: 'claude', availableProviders: ['claude', 'codex'], ...preferences }),
   });
-  if (agentBus) await app.register(agentBusPlugin, { wsManager: ws, credentialStore });
+  if (agentBus) await app.register(agentBusPlugin, { wsManager: ws, credentialStore, sessionDeliveryAuditStore });
   if (queue) {
     await app.register(pushPlugin, { storeFile: join(root, 'push.json'), subject: 'mailto:test@example.com', send: async () => {} });
     await app.register(commandCenterAIPlugin, { wsManager: ws });
@@ -929,8 +933,9 @@ describe('structured automated spawns', () => {
 
   // A spawner the bus can deliver to, and a clock the test moves past the stall window.
   async function stallHarness(t) {
-    process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS = 'claude';
-    const harness = await buildApp({ agentBus: true });
+    process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS = 'claude,codex';
+    const sessionDeliveryAuditStore = buildSessionDeliveryAuditStore({ storeFile: join(root, `audit-${apps}.json`) });
+    const harness = await buildApp({ agentBus: true, codex: true, sessionDeliveryAuditStore });
     const { app, request, transports } = harness;
     const defaultAgent = PRINCIPALS.agent;
     const parent = (await request('POST', '/api/claude/sessions', { principal: 'agent', payload: { structured: true, workDir, initialPrompt: 'hi' } })).json();
@@ -1036,6 +1041,20 @@ describe('structured automated spawns', () => {
     await waitFor(() => transports[1].prompts.length === 1);
     await pass();
     await pass();
+    assert.deepEqual(await reports(), []);
+  });
+
+  it('sends nothing for a finished structured Codex child, after its first turn or a direct follow-up', async (t) => {
+    const { request, transports, pass, heard, reports, spawn } = await stallHarness(t);
+    const child = await spawn({ provider: 'codex', initialPrompt: 'quick task' });
+    await waitFor(async () => (await heard(/^Structured reply$/)).length === 1);
+    await pass(31);
+    assert.deepEqual(await reports(), []);
+    const sent = await request('POST', `/api/codex/sessions/${child}/input`, { principal: 'ui', payload: { text: 'one more thing' } });
+    assert.equal(sent.statusCode, 200, sent.body);
+    await waitFor(() => transports[1].prompts.length === 2);
+    await pass();
+    await pass(31);
     assert.deepEqual(await reports(), []);
   });
 

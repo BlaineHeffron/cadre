@@ -57,9 +57,13 @@ export function createStallWatch({ app, store, adapters, broadcast, wsManager, s
       const sent = messages.filter((message) => message.from && keyOf(message.from) === parent);
       if (watch.room) return { messages, work: latest(watch.room.createdAt, ...sent.map((message) => message.createdAt)) };
       const [child] = watch.members;
-      const inputs = (sessionDeliveryAuditStore?.listAll({ kind: child.provider, sessionId: child.id }) || [])
-        .filter((entry) => ['message', 'prompt'].includes(entry.metadata?.operation) && entry.source !== 'agent_bus'
-          && !['failed', 'dropped'].includes(entry.status)).map((entry) => entry.createdAt);
+      const audit = (sessionDeliveryAuditStore?.listAll({ kind: child.provider, sessionId: child.id }) || [])
+        .filter((entry) => ['message', 'prompt'].includes(entry.metadata?.operation) && entry.source !== 'agent_bus');
+      // A send is dated by when it began: a record can follow the prompt hook. Records are newest first, so the
+      // oldest of a transaction wins; a failed or dropped one is no work.
+      const dead = new Set(audit.filter((entry) => ['failed', 'dropped'].includes(entry.status)).map((entry) => entry.metadata.transactionId || entry.id));
+      const began = new Map(audit.map((entry) => [entry.metadata.transactionId || entry.id, entry.metadata.startedAt || entry.createdAt]));
+      const inputs = [...began].filter(([id]) => !dead.has(id)).map(([, at]) => at);
       // Forwarding switched on later (resultsSince) covers only work sent from then on.
       const work = latest(child.metadata.resultsSince === undefined && (child.created ?? child.createdAt),
         ...sent.map((message) => message.createdAt), ...inputs);

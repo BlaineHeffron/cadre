@@ -610,6 +610,7 @@ export class SessionService {
       : clone(blocks);
     const turnId = randomUUID();
     const generation = session.generation;
+    const startedAt = this.now();
     await this.#append(session, 'turn.created', {
       turnId, idempotencyKey: String(idempotencyKey), generation, blocks: durableBlocks,
     }, { idempotencyKey: `turn:${idempotencyKey}` });
@@ -626,12 +627,13 @@ export class SessionService {
       text: promptText,
       enter: true,
       status: 'sent',
-      metadata: { transactionId: turnId, attemptId: session.activeAttemptId, operation: 'prompt' },
+      // Recorded after the turn's hook; startedAt says when the send began.
+      metadata: { transactionId: turnId, attemptId: session.activeAttemptId, operation: 'prompt', startedAt },
     });
-    const startedAt = this.now();
+    const sentAt = this.now();
     session.transport.prompt({ turnId, blocks: transportBlocks, idempotencyKey: String(idempotencyKey) })
       .then(async (settlement) => {
-        recordOpsTiming('prompt_settle_latency', this.now() - startedAt, { transport: 'acp', provider: session.provider, outcome: settlement?.error ? 'failed' : 'settled' });
+        recordOpsTiming('prompt_settle_latency', this.now() - sentAt, { transport: 'acp', provider: session.provider, outcome: settlement?.error ? 'failed' : 'settled' });
         const current = this.sessions.get(session.id);
         if (!current || current.generation !== generation) return;
         const turn = current.turns.find((item) => item.turnId === turnId);
@@ -653,7 +655,7 @@ export class SessionService {
         });
       })
       .catch(async (error) => {
-        recordOpsTiming('prompt_settle_latency', this.now() - startedAt, { transport: 'acp', provider: session.provider, outcome: 'failed' });
+        recordOpsTiming('prompt_settle_latency', this.now() - sentAt, { transport: 'acp', provider: session.provider, outcome: 'failed' });
         // Like successful settlements, a provider failure receipt is reduced by
         // its queued turn.settled event. Do not race that event with interruption.
         if (error?.evidence?.settled === true) return;
