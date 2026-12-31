@@ -368,13 +368,13 @@ async function readPiSessionHeader(filePath) {
  * Codex cannot be told its rollout uuid, but it stamps our `CODEX_INTERNAL_ORIGINATOR_OVERRIDE`
  * into `session_meta.originator`. That is a launch-time identity, and it lives on line 1.
  */
-async function resolveOriginator(session, deps) {
+async function resolveOriginator(session, deps, conversation = '') {
   if (normalizeRuntime(session) !== 'codex') return null;
   const originator = duenoOriginator(session.id);
   if (!originator) return null;
   for (const file of await listCodexRollouts(deps.codexSessionsDir, deps.scanLimit, createdFloorMs(session))) {
     const meta = await readSessionMeta(file.filePath);
-    if (!meta || meta.originator !== originator) continue;
+    if (!meta || meta.originator !== originator || (conversation && meta.sessionId !== conversation)) continue;
     // A subagent's rollout names its parent as session_id, but it is not the session's conversation.
     if (meta.cwd !== session.workDir || (meta.id && meta.id !== meta.sessionId)) continue;
     return bound(file.filePath, 'originator', { cliSessionId: meta.sessionId, ino: file.ino });
@@ -383,6 +383,52 @@ async function resolveOriginator(session, deps) {
 }
 
 export const resolveCodexRollout = (session, codexSessionsDir) => resolveOriginator({ ...session, runtime: 'codex' }, normalizeDeps({ codexSessionsDir }));
+
+/** A rollout's session record, its turn starts, and the end of its last complete line. */
+async function rolloutTurns(filePath) {
+  const turns = [];
+  let meta = {};
+  let end = 0;
+  for (const line of (await readFile(filePath, 'utf8').catch(() => '')).split('\n').slice(0, -1)) {
+    if (!end || line.includes('"task_started"')) {
+      try {
+        const { timestamp, payload } = JSON.parse(line);
+        if (!end) meta = payload;
+        else if (payload.type === 'task_started') {
+          turns.push({ offset: end, id: payload.turn_id, startedAt: payload.started_at, writtenMs: Date.parse(timestamp) });
+        }
+      } catch {
+        // A malformed line starts no turn.
+      }
+    }
+    end += Buffer.byteLength(line) + 1;
+  }
+  return { turns, meta, end };
+}
+
+/**
+ * Where a rollout's own output begins after a switch: its first turn written after everything the relay has delivered
+ * from the rollouts the session left, and after the last one was created. A fork also holds copies of earlier turns.
+ */
+async function rolloutSwitchOffset(filePath, previous) {
+  const delivered = new Set();
+  let since = 0;
+  for (const [other, offset] of Object.entries({ ...previous.left, [previous.transcript_path]: previous.offset })) {
+    const { turns, meta } = await rolloutTurns(other);
+    if (other === previous.transcript_path) since = Math.max(since, Date.parse(meta.timestamp) || 0);
+    for (const turn of turns) {
+      if (turn.offset >= offset) break;
+      if (turn.id) delivered.add(turn.id);
+      since = Math.max(since, turn.writtenMs || 0);
+    }
+  }
+  const { turns, meta, end } = await rolloutTurns(filePath);
+  // A copy was started before the fork was made, or written before it; start times are whole seconds.
+  const forkedMs = meta.forked_from_id ? Date.parse(meta.timestamp) : NaN;
+  const own = turns.find((turn) => !(turn.writtenMs <= since) && !(turn.writtenMs < forkedMs)
+    && !(turn.startedAt < Math.floor(forkedMs / 1000)) && !delivered.has(turn.id));
+  return own?.offset ?? end;
+}
 
 async function resolveHook(session, deps) {
   const metadata = await deps.readHookSessionMetadata({
@@ -555,13 +601,30 @@ export async function resolveBinding(session = {}, { previous = null, liveTenant
   // agy names its transcript only in its hook payloads.
   if (runtime === 'agy') return await resolveHook(session, resolvedDeps) || refused('not_found');
 
-  // `/clear` moves a Claude session to a new transcript; the old file and the registry's
-  // launch-time cliSessionId still name the old one, so the hook's live path wins.
-  const hooked = runtime === 'claude' ? await resolveHook(session, resolvedDeps) : null;
+  // `/clear`, `/new` and `/resume` move a Claude or Pi session to another transcript; the old file
+  // still exists, so the hook's live path wins.
+  const hooked = ['claude', 'pi'].includes(runtime) ? await resolveHook(session, resolvedDeps) : null;
   if (hooked && hooked.path !== text(previous?.transcript_path)) return hooked;
 
-  const reused = await reusePrevious(previous, session);
+  // A running Codex's registry id follows its conversation, so a binding to another one is stale.
+  const conversation = runtime === 'codex' ? text(session.cliSessionId) : '';
+  // A binding that does not name the conversation must prove itself again; one naming another has moved.
+  const unproven = conversation && previous && conversation !== previous.cli_session_id;
+  const moved = unproven && previous.cli_session_id;
+  const reused = unproven ? null : await reusePrevious(previous, session);
   if (reused) return reused;
+
+  // A late write can leave another rollout the newest, so that conversation comes first, by its stamp or its hook.
+  if (conversation) {
+    let current = await resolveOriginator(session, resolvedDeps, conversation);
+    if (!current) {
+      const hook = await resolveHook(session, resolvedDeps);
+      if (hook?.cliSessionId === conversation) current = hook;
+    }
+    if (current) return unproven ? { ...current, startOffset: await rolloutSwitchOffset(current.path, previous) } : current;
+    // A switched or stamped session waits for it rather than read another, or every whole rollout on each tick.
+    if (moved || await resolveOriginator(session, resolvedDeps)) return refused('not_found');
+  }
 
   const resolvers = [
     () => resolveCliSessionId(session, resolvedDeps),
@@ -636,15 +699,20 @@ export function buildBindingStore({ stateDir = DEFAULT_STATE_DIR, now = () => Da
         last_seen_at_ms: Number(existing.last_seen_at_ms || 0),
         orphaned_at_ms: Number(existing.orphaned_at_ms || 0),
       } : {};
+      // Each transcript the session left keeps its offset, so switching back sends only what is new.
+      const left = existing.transcript_path && existing.transcript_path !== path
+        ? { ...existing.left, [existing.transcript_path]: existing.offset }
+        : existing.left;
       data[key] = {
         session_id: key,
+        ...(left ? { left } : {}),
         runtime,
         work_dir: workDir,
         transcript_path: path,
         cli_session_id: cliSessionId,
         anchor,
         ino,
-        offset: Number(offset) || 0,
+        offset: Math.max(Number(offset) || 0, Number(left?.[path]) || 0),
         bound_at_ms: now(),
         updated_at_ms: now(),
         ...observed,

@@ -267,6 +267,8 @@ export async function recordHookPayload(payload = {}, {
   const result = await withStateFileLock(paths.statePath, async () => {
     const priorState = await readJsonFile(paths.statePath);
     const loggedAt = Date.now();
+    // A resumed transcript already holds history: Claude says so at SessionStart, Pi names it with its next prompt.
+    const resumes = { claude: eventName === 'SessionStart' && payload.source === 'resume', pi: eventName === 'UserPromptSubmit' };
     const event = {
       loggedAt: new Date(loggedAt).toISOString(),
       provider: normalizeText(provider || payload.provider || 'unknown'),
@@ -277,7 +279,7 @@ export async function recordHookPayload(payload = {}, {
       turnId: normalizeText(payload.turn_id || payload.tool_use_id || ''),
       cwd,
       transcriptPath: normalizeText(payload.transcript_path || ''),
-      transcriptStartOffset: normalizeText(provider || payload.provider) === 'claude' && eventName === 'SessionStart' && payload.source === 'resume'
+      transcriptStartOffset: resumes[normalizeText(provider || payload.provider)]
         ? (await stat(normalizeText(payload.transcript_path)).catch(() => null))?.size || 0
         : 0,
       model: normalizeText(payload.model || ''),
