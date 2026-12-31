@@ -62,17 +62,19 @@ test('results deliver to an unsubscribed owner exactly once, plain messages do n
   assert.equal(targets('Owner report').some((ref) => ref.kind === owner.kind), false);
 });
 
-test('replies to an owner message reach the unsubscribed owner; other messages do not', async (t) => {
+test('only results reach the unsubscribed owner; replies to it and other messages do not', async (t) => {
   const { h, thread, call } = await setup(t);
   const ask = (await call('room_send', { thread_id: thread.id, body: 'Owner question' })).structuredContent.message_id;
   const reply = await call('room_send', { thread_id: thread.id, body: 'Answer', reply_to: ask }, participants[0]);
   const plain = await call('room_send', { thread_id: thread.id, body: 'Peer note' }, participants[0]);
   const named = await call('room_send', { thread_id: thread.id, body: `Asking ${owner.sessionId}` }, participants[1]);
+  const result = await call('room_send', { thread_id: thread.id, body: 'Done', type: 'result' }, participants[0]);
   const snapshot = h.store.getThread(thread.id);
   const targets = (id) => snapshot.deliveries.filter((d) => d.messageId === id).map((d) => d.target);
-  assert.deepEqual(targets(reply.structuredContent.message_id), [participants[1], owner]);
+  assert.deepEqual(targets(reply.structuredContent.message_id), [participants[1]]);
+  assert.deepEqual(targets(result.structuredContent.message_id), [participants[1], owner]);
   assert.deepEqual(targets(plain.structuredContent.message_id), [participants[1]]);
-  assert.equal(reply.structuredContent.warning, undefined);
+  assert.match(reply.structuredContent.warning, /owner not a recipient/);
   assert.equal(plain.structuredContent.warning, undefined);
   assert.deepEqual(targets(named.structuredContent.message_id), [participants[0]]);
   assert.match(named.structuredContent.warning, /owner not a recipient/);
