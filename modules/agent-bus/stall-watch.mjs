@@ -90,10 +90,10 @@ export function createStallWatch({ app, store, adapters, broadcast, wsManager, s
       const [child] = watch.members;
       const childKey = `${child.provider}:${child.id}`;
       const { events } = await readHookEventsSince({ workDir: child.workDir, provider: child.provider, sessionId: child.id });
-      // The turn that took the work: the prompt carrying it, else (nothing to match) the first one since.
-      // An earlier turn's result can arrive later and does not answer it.
-      const pickup = events.findIndex((event) => event.eventName === 'UserPromptSubmit'
-        && (mark && event.prompt ? flat(event.prompt).includes(mark) : eventAt(event) >= work));
+      // The turn that took the work: the first prompt since it that carries it (or any, with nothing to match).
+      // An earlier turn's result can arrive later, or for the same words, and does not answer it.
+      const pickup = events.findIndex((event) => event.eventName === 'UserPromptSubmit' && eventAt(event) >= work
+        && (!mark || !event.prompt || flat(event.prompt).includes(mark)));
       // Codex logs a prompt only when its turn ends, after anything the child wrote during it.
       const from = pickup >= 0 && child.provider !== 'codex' ? eventAt(events[pickup]) : work;
       return latest(...messages.filter((message) => {

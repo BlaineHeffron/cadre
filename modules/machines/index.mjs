@@ -446,6 +446,8 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       // Published once this read's events are mirrored below.
       if (result?.status === 200 && exited !== Boolean(entry.exited)) exits.push([key, exited]);
       if (!(next > cursor)) continue;
+      // When each happened by the hub's clock, converted before other reads add to its age (for the stall watch).
+      for (const event of events) if (event.age >= 0) event.occurredAt = new Date(now() - event.age).toISOString();
       if (events.length) { fetched.push({ entry, key, events, next }); continue; }
       store.update((state) => { if (state.sessions?.[key]) state.sessions[key].hookCursor = next; });
       hookCursors.set(key, next);
@@ -454,8 +456,6 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     // and this read. So each event gets the hub's receive time, strictly increasing in the worker's order across sessions.
     const order = fetched.flatMap(({ events }) => { let at = 0; return events.map((event) => ({ event, at: at = Math.max(at, Date.parse(event.loggedAt) || 0) })); });
     for (const { event } of order.sort((a, b) => a.at - b.at)) event.loggedAt = new Date(lastStamp = Math.max(now(), lastStamp + 1)).toISOString();
-    // When each happened by the hub's clock, however late it was read (for the stall watch).
-    for (const { event } of order) if (event.age >= 0) event.occurredAt = new Date(now() - event.age).toISOString();
     for (const { entry, key, events, next } of fetched) {
       const { hooksDir, eventsPath } = await buildHookSessionPaths(hookFile(entry));
       await mkdir(hooksDir, { recursive: true });
@@ -716,6 +716,7 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     }
     // The worker accepts a permission answer from the hub only when the hub's own caller holds that authority here.
     const operator = (() => { try { return Boolean(permissionAuthorityForRequest(req)); } catch { return false; } })();
+    const requested = now();
     const result = peer.code ? null : await send(row, req.method, req.url, body, operator).catch(() => null);
     // Delete still proceeds while the worker is away: the token is revoked and the row dropped; tmux keeps running there.
     if (!result && deleting) {
@@ -738,7 +739,8 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     if (sentInput || handoffTo) {
       store.update((state) => {
         const row = state.sessions?.[`${kind}:${req.params.id}`];
-        if (row && sentInput) row.inputAt = now();
+        // The worker can log the prompt before it answers.
+        if (row && sentInput) row.inputAt = requested;
         if (row && handoffTo) row.metadata = { ...row.metadata, handoffTo };
       });
     }

@@ -983,11 +983,11 @@ describe('structured automated spawns', () => {
     await pass();
     await pass(20);
     assert.deepEqual(await reports(), []);
-    await pass(11);
     // A state Cadre observed for itself is not the child's progress.
     await recordRuntimeHookEvent({ workDir, provider: 'claude', sessionId: stuck, eventName: 'SessionStateChanged', data: { sessionState: 'working' } });
     // File times do not follow the mocked clock.
     utimesSync((await buildHookSessionPaths({ workDir, provider: 'claude', sessionId: stuck })).eventsPath, new Date(Date.now()), new Date(Date.now()));
+    await pass(11);
     const report = `Cadre: claude:${stuck} stalled: no progress for 30 minutes.`;
     await waitFor(async () => (await reports()).length === 1);
     await pass(60);
@@ -1070,12 +1070,28 @@ describe('structured automated spawns', () => {
     await waitFor(async () => (await heard(/^Structured reply$/)).length === 1);
     await pass(31);
     assert.deepEqual(await reports(), []);
+    await pass(-31); // hook times do not follow the mocked clock
     const sent = await request('POST', `/api/codex/sessions/${child}/input`, { principal: 'ui', payload: { text: 'one more thing' } });
+    assert.equal(sent.statusCode, 200, sent.body);
+    // Its result is returned before the clock jumps: production has the whole window between them.
+    await waitFor(async () => (await heard(/^Structured reply$/)).length === 2);
+    await pass(31);
+    assert.deepEqual(await reports(), []);
+  });
+
+  it('reports a stuck follow-up that repeats an earlier prompt', async (t) => {
+    const { request, transports, pass, heard, reports, spawn } = await stallHarness(t);
+    const child = await spawn({ provider: 'codex', initialPrompt: 'long task' });
+    await waitFor(() => transports[1]?.finishTurn);
+    transports[1].finishTurn();
+    await waitFor(async () => (await heard(/^Structured reply$/)).length === 1);
+    const sent = await request('POST', `/api/codex/sessions/${child}/input`, { principal: 'ui', payload: { text: 'long task' } });
     assert.equal(sent.statusCode, 200, sent.body);
     await waitFor(() => transports[1].prompts.length === 2);
     await pass();
     await pass(31);
-    assert.deepEqual(await reports(), []);
+    await waitFor(async () => (await reports()).length === 1);
+    assert.deepEqual(await reports(), [`Cadre: codex:${child} stalled: no progress for 30 minutes.`]);
   });
 
   it('reports a child that fails to start once', async (t) => {
@@ -1127,6 +1143,7 @@ describe('structured automated spawns', () => {
       assert.equal(room.json().thread.createdBy.sessionId, owner);
     }
     delete PRINCIPALS.peer;
+    await pass(); // file times do not follow the mocked clock, so writes settle first
     await pass(31);
     await waitFor(async () => (await reports()).length === 2);
     const child = await spawn({ initialPrompt: 'long task' });
