@@ -64,6 +64,7 @@ const { agentBusPlugin } = await import('../modules/agent-bus/index.mjs');
 const { codexSessionsPlugin } = await import('../modules/sessions/codex-sessions.mjs');
 const { buildSessionDeliveryAuditStore } = await import('../modules/sessions/delivery-audit.mjs');
 const { knownSessions, recordHookPayload, recordRuntimeHookEvent, buildHookSessionPaths } = await import('../modules/agent/hook-events.mjs');
+const { progressOf } = await import('../modules/agent-bus/stall-watch.mjs');
 const { pushPlugin } = await import('../modules/platform/push.mjs');
 const { addHumanQueueItem, commandCenterAIPlugin, serializeWorkQueue } = await import('../modules/integrations/command-center-ai.mjs');
 const { updateAgentProviderPreferences } = await import('../modules/agent/provider-preferences.mjs');
@@ -943,7 +944,21 @@ describe('structured automated spawns', () => {
     const realNow = Date.now.bind(Date);
     let minutes = 0;
     t.mock.method(Date, 'now', () => realNow() + minutes * 60_000);
-    const pass = async (advance = 0) => { minutes += advance; await new Promise((resolve) => setTimeout(resolve, 200)); };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    // Transcript times do not follow the mocked clock, so a write still landing at a jump would read as that old.
+    const progress = async () => JSON.stringify(await Promise.all([...knownSessions()].map(async (session) => [session.id, await progressOf(session)])));
+    const pass = async (advance = 0) => {
+      if (advance > 0) await waitFor(async () => { const before = await progress(); await sleep(250); return before === await progress(); });
+      minutes += advance;
+      await sleep(200);
+    };
+    // Waits for n reports; on timeout says which session was judged by what time.
+    const reported = (n) => waitFor(async () => (await reports()).length === n).catch(async () => {
+      const { threads } = (await request('GET', '/api/agent-bus/threads?status=all', { principal: 'ui' })).json();
+      const sent = await Promise.all(threads.map(async ({ id }) => (await request('GET', `/api/agent-bus/threads/${id}`, { principal: 'ui' })).json().messages));
+      const marks = sent.flat().filter((message) => message.idempotencyKey?.startsWith('stall-watch:') && message.body.includes('Cadre:'));
+      assert.fail(`wanted ${n} reports; now ${Date.now()}, progress ${await progress()}, sent ${JSON.stringify(marks.map((message) => [message.idempotencyKey, message.body]))}`);
+    });
     // Messages in the parent's own DMs and rooms; earlier tests' sessions report to other parents.
     const heard = async (pattern) => {
       const { threads } = (await request('GET', '/api/agent-bus/threads?status=all', { principal: 'ui' })).json();
@@ -960,17 +975,24 @@ describe('structured automated spawns', () => {
         await recordHookPayload({ session_id: id, cwd: workDir, ...payload }, { provider: 'claude', duenoSessionId: id, workDir });
       }
     };
+    // A progress event, waited for until the session's journal has it.
+    const recorded = async (transport) => {
+      const updated = () => getProtocolSessionProvider('claude').service.get(transport.spec.sessionId)?.updatedAt;
+      const before = updated();
+      transport.emit('usage', { turnId: transport.turnId, inputTokens: 2 });
+      await waitFor(() => updated() !== before);
+    };
     const typed = (text) => transports[0].prompts.filter((blocks) => blocks[0].text.includes(text)).length;
     t.after(async () => {
       await app.close();
       PRINCIPALS.agent = defaultAgent;
       delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
     });
-    return { ...harness, parent, pass, heard, reports, spawn, typed, hook };
+    return { ...harness, parent, pass, heard, reports, reported, recorded, spawn, typed, hook };
   }
 
   it('sends a parent nothing for a finished child and one report for each stall of a stuck one', async (t) => {
-    const { request, transports, parent, pass, heard, reports, spawn, typed, hook } = await stallHarness(t);
+    const { request, transports, parent, pass, heard, reports, spawn, typed, hook , recorded } = await stallHarness(t);
     const done = await spawn({ initialPrompt: 'quick task' });
     const stuck = await spawn({ initialPrompt: 'long task' });
     await waitFor(() => transports[2]?.finishTurn);
@@ -979,7 +1001,7 @@ describe('structured automated spawns', () => {
     await waitFor(async () => (await heard(/^Child answer$/)).length === 1);
 
     await pass(20);
-    transports[2].emit('usage', { turnId: transports[2].turnId, inputTokens: 2 }); // progress
+    await recorded(transports[2]);
     await pass();
     await pass(20);
     assert.deepEqual(await reports(), []);
@@ -1027,7 +1049,7 @@ describe('structured automated spawns', () => {
   });
 
   it('gives a child the full window after its own child answers', async (t) => {
-    const { transports, parent, pass, reports, spawn, hook } = await stallHarness(t);
+    const { transports, parent, pass, reports, spawn, hook , recorded } = await stallHarness(t);
     const middle = await spawn({ initialPrompt: 'long task' });
     await waitFor(() => transports[1]?.finishTurn);
     await hook(middle);
@@ -1037,7 +1059,7 @@ describe('structured automated spawns', () => {
     await waitFor(() => transports[2]?.finishTurn);
     await hook(leaf);
     await pass(20);
-    transports[2].emit('usage', { turnId: transports[2].turnId, inputTokens: 2 });
+    await recorded(transports[2]);
     await pass();
     await pass(11);
     assert.deepEqual(await reports(), []);
@@ -1133,7 +1155,7 @@ describe('structured automated spawns', () => {
   });
 
   it('watches only its own children in a room, so sessions in each other\'s rooms cannot wedge the observer', async (t) => {
-    const { request, pass, heard, reports, spawn, hook } = await stallHarness(t);
+    const { request, pass, heard, reports, spawn, hook, reported } = await stallHarness(t);
     const peers = [await spawn({ initialPrompt: 'long task' }), await spawn({ initialPrompt: 'long task' })];
     for (const [owner, member] of [peers, [...peers].reverse()]) {
       PRINCIPALS.peer = { authenticated: true, principal: { type: 'agent', kind: 'claude', sessionId: owner } };
@@ -1143,9 +1165,9 @@ describe('structured automated spawns', () => {
       assert.equal(room.json().thread.createdBy.sessionId, owner);
     }
     delete PRINCIPALS.peer;
-    await pass(); // file times do not follow the mocked clock, so writes settle first
     await pass(31);
-    await waitFor(async () => (await reports()).length === 2);
+    await reported(2);
+    await pass(-31); // the next child's work is new by the clock
     const child = await spawn({ initialPrompt: 'long task' });
     await hook(child, 'Still returning');
     await waitFor(async () => (await heard(/^Still returning$/)).length === 1);
