@@ -427,7 +427,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     broadcast(wsManager, 'agent-bus:threads', 'thread_deleted', { threadId: req.params.threadId }); return { ok: true };
   });
 
-  async function send({ threadId, from, body, summary, type = 'message', replyTo = null, metadata = null, deliveryMode = 'wait', idempotencyKey = null }) {
+  async function send({ threadId, from, body, summary, type = 'message', replyTo = null, metadata = null, deliveryMode = 'wait', idempotencyKey = null, agentSend = false }) {
     const snapshot = store.getThread(threadId); if (!snapshot) return { statusCode: 404, payload: { error: 'Thread not found' } };
     if (snapshot.thread.status !== 'open') return { statusCode: 409, payload: { error: 'Thread is closed' } };
     const managed = snapshot.thread.metadata?.task;
@@ -453,10 +453,13 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     }
     const parent = replyTo ? store.getMessage(replyTo) : null;
     const owner = snapshot.thread.createdBy;
-    // With 3+ participants, a participant's plain message reaches only those it replies to, names, or all on @all.
-    const addressedOnly = resolvedType !== 'result' && snapshot.thread.participants.length > 2
-      && threadHasParticipant(snapshot.thread, from) && !/@all\b/i.test(body);
-    const addressed = (item) => (parent && participantKey(parent.from) === participantKey(item)) || body.includes(item.sessionId);
+    // An agent's plain room_send, when 2+ other agents could hear it, reaches only those it replies to, names, or all on @all.
+    // Owners, task rooms, Cadre notices, cloud relays and the dashboard still broadcast.
+    const peers = snapshot.thread.participants.filter((item) => adapters[item.kind] && participantKey(item) !== participantKey(from));
+    const addressedOnly = agentSend && resolvedType !== 'result' && peers.length > 1 && !managed
+      && !threadHasOwner(snapshot.thread, from) && !/(^|\s)@all\b/i.test(body);
+    const named = (id) => new RegExp(`(^|[^\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(body);
+    const addressed = (item) => (parent?.threadId === threadId && participantKey(parent.from) === participantKey(item)) || named(item.sessionId);
     const targets = snapshot.thread.participants.filter((item) => adapters[item.kind]
       && participantKey(item) !== participantKey(from)
       && (adapters[item.kind].addressed?.(app, item.sessionId, { from, body, parent }) ?? (!addressedOnly || addressed(item)))).map(participantRef);
@@ -481,9 +484,9 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
   app.post('/api/agent-bus/messages', { schema: { body: bodySchema({ threadId: string(ID_MAX, 1), from: agentRef,
     type: string(512), body: string(BODY_MAX, 1), summary: string(200), replyTo: string(ID_MAX), deliveryMode: { enum: ['wait', 'enqueue'] } },
   ['threadId', 'from', 'body']) } }, async (req, reply) => {
-    const result = await send(req.body);
-    const task = store.getThread(req.body.threadId)?.thread?.metadata?.task;
     const principal = req.duenoAuth?.principal;
+    const result = await send({ ...req.body, agentSend: req.duenoAuth?.source === 'agent_bus_mcp' && principal?.type === 'agent' });
+    const task = store.getThread(req.body.threadId)?.thread?.metadata?.task;
     if (taskService && result.statusCode === 200 && isDurableTaskRecord(task) && req.duenoAuth?.authenticated
       && req.duenoAuth.source === 'agent_bus_mcp' && principal?.kind === task.provider
       && principal.sessionId === task.attempts?.at(-1)?.sessionId
