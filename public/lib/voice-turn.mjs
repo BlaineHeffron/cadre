@@ -96,8 +96,9 @@ const join = (frames) => {
   return audio;
 };
 
-// Gathers the voice detector's frames and speech events into turns. A turn the model calls finished ends after sendMs
-// of silence, any other after patienceMs. onEnd gets the whole turn, pauses included.
+// Gathers the voice detector's frames and speech events into turns. A turn the model calls finished ends after 60% of
+// patienceMs of silence (at least sendMs), since the model can be wrong about a pause; any other after patienceMs.
+// onEnd gets the whole turn, pauses included.
 export function takeTurns({ judge, patienceMs, pauseMs = PAUSE_MS, sendMs = SEND_MS, onEnd, onError }) {
   let lead = []; // The 800 ms before speech.
   let turn = null;
@@ -113,7 +114,7 @@ export function takeTurns({ judge, patienceMs, pauseMs = PAUSE_MS, sendMs = SEND
     generation += 1;
   };
   const endIfDue = () => {
-    if (!turn || speaking || silentMs === null || silentMs < (finished ? sendMs : patienceMs)) return;
+    if (!turn || speaking || silentMs === null || silentMs < (finished ? Math.max(sendMs, patienceMs * 0.6) : patienceMs)) return;
     const audio = join(turn);
     reset();
     lead = [];

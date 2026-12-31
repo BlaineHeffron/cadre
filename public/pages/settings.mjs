@@ -168,7 +168,7 @@ function VoicePatienceSelect() {
     <label class="setting-switch">
       <span class="setting-switch-text">
         <span>Patience</span>
-        <span class="setting-switch-hint">A sentence that sounds finished sends right away. Otherwise voice mode waits this long for more.</span>
+        <span class="setting-switch-hint">How long voice mode waits for more. A sentence that sounds finished waits a little over half as long.</span>
       </span>
       <select class="input" style="width:auto" value=${String(choice)} onChange=${save}>
         ${[2, 4, 6, 10].map((seconds) => html`<option value=${String(seconds)}>${seconds} seconds</option>`)}
