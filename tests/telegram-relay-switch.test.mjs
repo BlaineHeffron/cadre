@@ -7,7 +7,7 @@ import { buildSentStore, TelegramRelayLoop } from '../modules/telegram/relay.mjs
 import { buildBindingStore, piTranscriptDir } from '../modules/telegram/binding.mjs';
 import { recordHookPayload } from '../modules/agent/hook-events.mjs';
 
-const at = (second) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+const at = (second) => new Date(Date.UTC(2026, 0, 1) + second * 1000).toISOString();
 const line = (records) => [records].flat().map((record) => `${JSON.stringify(record)}\n`).join('');
 const providers = {
   codex: {
@@ -15,7 +15,7 @@ const providers = {
     header: (id, workDir) => ({ type: 'session_meta', timestamp: at(0), payload: { id, session_id: id, cwd: workDir, originator: 'dueno-moved' } }),
     // A turn: its start, then the reply.
     reply: (text, second) => [
-      { type: 'event_msg', timestamp: at(second), payload: { type: 'task_started', started_at: Date.parse(at(second)) / 1000 } },
+      { type: 'event_msg', timestamp: at(second), payload: { type: 'task_started', turn_id: `turn-${text}`, started_at: Math.floor(Date.parse(at(second)) / 1000) } },
       { type: 'response_item', timestamp: at(second), payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } },
     ],
   },
@@ -58,6 +58,12 @@ async function relaying(runtime, run) {
       start: (id) => writeFile(path(id), line(provider.header(id, workDir))),
       say: (id, text, second) => write(id, provider.reply(text, second), second),
       restart: () => { loop = relay(); },
+      // A binding an earlier relay left.
+      async bind(id, cliSessionId) {
+        const store = buildBindingStore({ stateDir: root });
+        await store.load();
+        await store.bind(session.id, { path: path(id), anchor: 'hook', cliSessionId });
+      },
       async expect(id, ...texts) {
         session.cliSessionId = id;
         sent.length = 0;
@@ -103,7 +109,7 @@ it('follows a Codex session across conversations, sending each reply once', asyn
     const fork = providers.codex.header('forked', workDir);
     fork.payload.forked_from_id = 'first';
     fork.payload.timestamp = at(60);
-    await writeFile(path('forked'), line([fork, ...providers.codex.reply('first reply', 10), ...providers.codex.reply('older history', 35)]));
+    await writeFile(path('forked'), line([fork, ...providers.codex.reply('first reply', 10), ...providers.codex.reply('older history', 55)]));
     await say('forked', 'after fork', 61);
     await expect('forked', 'after fork');
   });
@@ -123,6 +129,28 @@ it('keeps the first reply of a Codex conversation the relay reaches late', async
     await write('b', ...lateWrite(25));
     await expect('b', 'B');
     await expect('c', 'C');
+  });
+});
+
+it('keeps a Codex turn started in the same second as the last one left', async () => {
+  await relaying('codex', async ({ start, say, expect }) => {
+    await start('b');
+    await say('b', 'B', 20);
+    await expect('b', 'B');
+    await start('c');
+    await say('c', 'C', 20.9);
+    await expect('c', 'C');
+  });
+});
+
+it('looks again for the Codex conversation when the binding does not name one', async () => {
+  await relaying('codex', async ({ start, say, bind, expect }) => {
+    await start('a');
+    await say('a', 'A', 10);
+    await bind('a', '');
+    await start('b');
+    await say('b', 'B', 20);
+    await expect('b', 'B');
   });
 });
 

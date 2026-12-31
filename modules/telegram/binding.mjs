@@ -384,36 +384,45 @@ async function resolveOriginator(session, deps, conversation = '') {
 
 export const resolveCodexRollout = (session, codexSessionsDir) => resolveOriginator({ ...session, runtime: 'codex' }, normalizeDeps({ codexSessionsDir }));
 
-/** A rollout's turns as `[byte offset, start second]`, and the end of its last complete line. */
+/** A rollout's turn starts, with each one's byte offset, when it was created, and the end of its last complete line. */
 async function rolloutTurns(filePath) {
   const turns = [];
+  let createdMs = 0;
   let end = 0;
   for (const line of (await readFile(filePath, 'utf8').catch(() => '')).split('\n').slice(0, -1)) {
-    if (line.includes('"task_started"')) {
+    if (!end || line.includes('"task_started"')) {
       try {
-        const { payload } = JSON.parse(line);
-        if (payload?.type === 'task_started') turns.push([end, payload.started_at]);
+        const { timestamp, payload } = JSON.parse(line);
+        if (!end) createdMs = Date.parse(payload?.timestamp) || 0;
+        if (payload?.type === 'task_started') {
+          turns.push({ offset: end, id: payload.turn_id, startedAt: payload.started_at, writtenMs: Date.parse(timestamp) });
+        }
       } catch {
         // A malformed line starts no turn.
       }
     }
     end += Buffer.byteLength(line) + 1;
   }
-  return { turns, end };
+  return { turns, createdMs, end };
 }
 
 /**
- * Where a rollout's own output begins after a switch: its first turn newer than every turn in the rollouts the session
- * left. A resume keeps older turns ahead of that, and a fork copies them in with their original start times.
+ * Where a rollout's own output begins after a switch: its first turn written after every turn in the rollouts the session
+ * left, so a resume's older turns stay behind. A fork writes copies of earlier turns, which keep their ids and start times.
  */
 async function rolloutSwitchOffset(filePath, previous) {
+  const left = new Set();
   let since = 0;
   for (const other of [previous.transcript_path, ...Object.keys(previous.left || {})]) {
     if (other === filePath) continue;
-    for (const [, startedAt] of (await rolloutTurns(other)).turns) since = Math.max(since, startedAt);
+    for (const turn of (await rolloutTurns(other)).turns) {
+      left.add(turn.id);
+      since = Math.max(since, turn.writtenMs);
+    }
   }
-  const { turns, end } = await rolloutTurns(filePath);
-  return turns.find(([, startedAt]) => startedAt > since)?.[0] ?? end;
+  const { turns, createdMs, end } = await rolloutTurns(filePath);
+  const own = turns.find((turn) => turn.writtenMs > since && turn.startedAt >= Math.floor(createdMs / 1000) && !left.has(turn.id));
+  return own?.offset ?? end;
 }
 
 async function resolveHook(session, deps) {
@@ -594,8 +603,10 @@ export async function resolveBinding(session = {}, { previous = null, liveTenant
 
   // A running Codex's registry id follows its conversation, so a binding to another one is stale.
   const conversation = runtime === 'codex' ? text(session.cliSessionId) : '';
-  const moved = conversation && previous?.cli_session_id && conversation !== previous.cli_session_id;
-  const reused = moved ? null : await reusePrevious(previous, session);
+  // A binding that does not name the conversation must prove itself again; one naming another has moved.
+  const unproven = conversation && previous && conversation !== previous.cli_session_id;
+  const moved = unproven && previous.cli_session_id;
+  const reused = unproven ? null : await reusePrevious(previous, session);
   if (reused) return reused;
 
   // A late write can leave another rollout the newest, so that conversation comes first, by its stamp or its hook.
@@ -605,7 +616,7 @@ export async function resolveBinding(session = {}, { previous = null, liveTenant
       const hook = await resolveHook(session, resolvedDeps);
       if (hook?.cliSessionId === conversation) current = hook;
     }
-    if (current) return moved ? { ...current, startOffset: await rolloutSwitchOffset(current.path, previous) } : current;
+    if (current) return unproven ? { ...current, startOffset: await rolloutSwitchOffset(current.path, previous) } : current;
     // A switched or stamped session waits for it rather than read another, or every whole rollout on each tick.
     if (moved || await resolveOriginator(session, resolvedDeps)) return refused('not_found');
   }
