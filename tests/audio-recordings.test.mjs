@@ -12,7 +12,7 @@ import { request } from 'node:http';
 import { realpath } from 'node:fs/promises';
 import { pruneStaleAudio, scanAudioInbox } from '../modules/audio/ingest.mjs';
 import { buildAudioRecordingStore } from '../modules/audio/recordings.mjs';
-import { audioPlugin } from '../modules/audio/index.mjs';
+import { audioPlugin, stopTranscriber } from '../modules/audio/index.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
 
 const TEST_TOKEN = 'audio-recordings-test-token';
@@ -606,6 +606,62 @@ printf '# Transcript: clip.webm\n\nLanguage: en (0.99)\n\n[0.00 - 1.20] heard: %
     await app.close();
   });
 
+  // The repo faster-whisper CLI with a stand-in for the library: each load appends the worker's pid to
+  // `loads`, and a clip's bytes say what becomes of it.
+  it('keeps the faster-whisper model loaded, through a failed clip and a dead worker', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'dueno-ptt-warm-'));
+    tempDirs.push(dir);
+    const loads = join(dir, 'loads');
+    await writeFile(join(dir, 'faster_whisper.py'), `import os
+from types import SimpleNamespace
+
+class WhisperModel:
+    def __init__(self, model, **options):
+        with open(${JSON.stringify(loads)}, "a") as log:
+            log.write(f"{os.getpid()}\\n")
+
+    def transcribe(self, path, **options):
+        with open(path) as clip:
+            said = clip.read()
+        if said == "die":
+            os._exit(1)
+        if said == "unreadable":
+            raise ValueError("cannot decode")
+        print("library noise")
+        return [SimpleNamespace(start=0, end=1, text=f" {said} "), SimpleNamespace(start=1, end=2, text="again")], SimpleNamespace(language=None)
+`);
+    const app = await buildApp();
+    t.after(async () => { stopTranscriber(); await app.close(); });
+    const workers = async () => (await readFile(loads, 'utf8')).trim().split('\n').map(Number);
+    const say = (words) => post(app, { audio: `data:audio/webm;base64,${Buffer.from(words).toString('base64')}` });
+
+    await withEngineEnv({
+      FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: undefined, FLEET_TRANSCRIBE_PYTHON: 'python3', PYTHONPATH: dir,
+    }, async () => {
+      assert.equal(existsSync(loads), false); // nothing is loaded before the first clip
+      assert.deepEqual((await say('one')).json(), { text: 'one again' });
+      assert.deepEqual((await say('two')).json(), { text: 'two again' });
+      assert.equal((await say('unreadable')).statusCode, 502);
+      assert.deepEqual((await say('three')).json(), { text: 'three again' });
+      const [first, ...more] = await workers();
+      assert.deepEqual(more, []);
+
+      assert.equal((await say('die')).statusCode, 502);
+      assert.deepEqual((await say('four')).json(), { text: 'four again' });
+      const [, second] = await workers();
+      assert.notEqual(second, first);
+
+      process.kill(second, 'SIGKILL'); // dies while idle
+      await waitFor(() => !alive(second));
+      await waitFor(async () => (await say('five')).statusCode === 200);
+      assert.equal((await workers()).length, 3);
+
+      const [, , third] = await workers();
+      stopTranscriber();
+      await waitFor(() => !alive(third));
+    });
+  });
+
   it('kills the engine process group and cleans up when the client disconnects', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dueno-ptt-disconnect-'));
     tempDirs.push(dir);
@@ -620,9 +676,10 @@ printf '# Transcript: clip.webm\n\nLanguage: en (0.99)\n\n[0.00 - 1.20] heard: %
       const started = join(dir, `started-${i}`);
       const engine = await executable(dir, `slow-engine-${i}`, `${trap}
 sleep 60 &
-echo "$! $1" > ${JSON.stringify(started)}
+echo "$! $6" > ${JSON.stringify(started)}
 wait`);
-      await withEngineEnv({ FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: engine }, async () => {
+      // whisper-cpp runs per clip; its sixth argument is the audio path.
+      await withEngineEnv({ FLEET_TRANSCRIBE_ENGINE: 'whisper-cpp', FLEET_WHISPER_BIN: engine }, async () => {
         const req = request({ port, host: '127.0.0.1', method: 'POST', path: '/api/audio/transcribe', headers: { ...authHeaders(), 'content-type': 'application/json' } });
         req.on('error', () => {});
         req.end(body);

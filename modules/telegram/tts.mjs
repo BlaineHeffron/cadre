@@ -1,9 +1,8 @@
-import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { engineWorker } from '../../lib/engine-worker.mjs';
 import { exec } from '../../lib/exec.mjs';
 import { getAgentProviderPreferences } from '../agent/provider-preferences.mjs';
 
@@ -38,77 +37,16 @@ export function speechChunks(text = '', maxChars = MAX_SPEECH_CHARS, minChars = 
   return chunks;
 }
 
-// One engine process for every reply, so the model loads once. It takes requests in turn.
-let worker = null;
+// One engine process for every reply, so the model loads once.
+// Offline: downloads belong to `kokoro-tts.py --setup`, so a start that takes long is stuck.
+const engines = engineWorker('speech engine', 'uv', ['run', '--offline', '--script', WORKER]);
 
-function startWorker(startMs = 60000) {
-  if (worker) return worker;
-  // Offline: downloads belong to `kokoro-tts.py --setup`, so a start that takes long is stuck.
-  // Its own process group: `uv run` is a parent of the engine, and a stuck engine must go too.
-  const child = spawn('uv', ['run', '--offline', '--script', WORKER], { detached: true });
-  const pending = new Map();
-  // Requests the engine has not answered, oldest first, each with how long it may take once its turn comes.
-  const current = { child, pending, unanswered: new Map(), sequence: 0 };
-  let log = '';
-  const startLimit = setTimeout(() => {
-    log += '\ndid not start in time';
-    stopSpeechEngine(current);
-  }, startMs).unref();
-  current.ready = new Promise((resolve, reject) => {
-    const fail = (reason) => {
-      clearTimeout(startLimit);
-      clearTimeout(current.watchdog);
-      if (worker === current) worker = null;
-      const error = new Error(`speech engine stopped: ${log.trim().split('\n').at(-1) || reason}`);
-      reject(error);
-      for (const request of pending.values()) request.reject(error);
-    };
-    child.on('error', (error) => fail(error.message));
-    child.on('close', (code, signal) => fail(signal || code));
-    createInterface({ input: child.stdout }).on('line', (line) => {
-      let reply;
-      try { reply = JSON.parse(line); } catch { /* `uv` or Python may print before the engine takes stdout. */ }
-      if (reply?.ready) { clearTimeout(startLimit); resolve(); }
-      if (!current.unanswered.delete(reply?.id)) return;
-      watchEngine(current);
-      if (reply.error) pending.get(reply.id)?.reject(new Error(reply.error));
-      else pending.get(reply.id)?.resolve();
-    });
-    current.stall = () => {
-      log += '\nstopped answering';
-      stopSpeechEngine(current);
-    };
-  });
-  current.ready.catch(() => {}); // Each request reports it.
-  child.stderr.on('data', (chunk) => { log = `${log}${chunk}`.slice(-2000); });
-  child.stdin.on('error', () => {}); // `close` reports a dead engine.
-  // An idle engine does not keep the server alive; it exits when its stdin closes.
-  for (const handle of [child, child.stdin, child.stdout, child.stderr]) handle.unref();
-  worker = current;
-  return current;
-}
-
-// Replaces an engine that stops answering. A caller giving up says nothing about that: it may still be queued.
-function watchEngine(engine) {
-  clearTimeout(engine.watchdog);
-  const [limit] = engine.unanswered.values();
-  if (limit !== undefined) engine.watchdog = setTimeout(engine.stall, limit).unref();
-}
-
-export function stopSpeechEngine(engine = worker) {
-  if (!engine) return;
-  if (worker === engine) worker = null;
-  try { process.kill(-engine.child.pid, 'SIGKILL'); } catch { /* already gone */ }
-}
-
-// A busy engine does not notice its stdin closing, and a restart must not leave it holding the GPU.
-process.on('exit', () => stopSpeechEngine());
+export const stopSpeechEngine = engines.stop;
 
 // Loads the model ahead of the first reply.
 export function warmSpeechEngine() {
-  startWorker();
+  engines.start();
 }
-
 
 async function within(promise, ms, message) {
   let timer;
@@ -121,18 +59,9 @@ async function within(promise, ms, message) {
 
 // `timeLeft` is what remains of the caller's budget.
 async function runEngine(request, timeLeft, { startMs, stallMs = 15000 + 20 * request.text.length }) {
-  const engine = startWorker(startMs);
+  const engine = engines.start(startMs);
   await within(engine.ready, timeLeft(), 'speech engine is still starting');
-  const id = ++engine.sequence;
-  const done = new Promise((resolve, reject) => { engine.pending.set(id, { resolve, reject }); });
-  engine.unanswered.set(id, stallMs);
-  if (engine.unanswered.size === 1) watchEngine(engine);
-  engine.child.stdin.write(`${JSON.stringify({ id, ...request })}\n`);
-  try {
-    await within(done, timeLeft(), 'speech engine timed out');
-  } finally {
-    engine.pending.delete(id);
-  }
+  await within(engines.send(engine, request, stallMs), timeLeft(), 'speech engine timed out');
 }
 
 let cachedDependencyCheck = null;
