@@ -7,6 +7,7 @@ import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
 import { shouldSuppressSideEffectLoops } from '../platform/side-effect-loops.mjs';
 import { HOOK_STATE_TTL_MS, readHookDerivedState } from '../session-state/providers/hook.mjs';
+import { createStallWatch } from './stall-watch.mjs';
 
 const RECOVERY_GRACE_MS = 2000;
 // A worker submits a follow-up it was sent well within this; lost keystrokes stop holding results after it.
@@ -207,12 +208,15 @@ export function createAgentBusObserver({ app, store, adapters, wsManager, delive
     return true;
   }
 
+  const reportStalls = createStallWatch({ app, store, adapters, broadcast, wsManager, sessionDeliveryAuditStore });
+
   async function observeSessions() {
     // First: a limit must be kept before the session that hit it falls back, or ends and loses its hook files.
     if (Object.keys(getAgentProviderPreferencesSync().modelLadders).length) await collectProviderQuota().catch((err) => app.log.warn({ err: err.message }, 'Provider quota collection failed'));
     await returnSpawnResults();
     await reportProviderLimits();
     await recoverQueuedDeliveries();
+    await reportStalls();
   }
 
   if (wsManager?.onChannel) wsManager.onChannel('agent-bus', (socket, channel, data) => {

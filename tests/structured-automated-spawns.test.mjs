@@ -148,6 +148,8 @@ async function buildApp({ agentBus = false, queue = false, sessionRoot = join(ro
   const transports = [];
   const app = Fastify({ logger: false });
   app.addHook('onRequest', async (req) => { req.duenoAuth = PRINCIPALS[req.headers['x-test-principal'] || (req.headers.cookie ? 'ui' : 'agent')]; });
+  // As in server.mjs, the session plugins see the bus before it registers.
+  if (agentBus) app.decorate('agentBusLifecycle', {});
   await app.register(claudeSessionsPlugin, {
     wsManager: ws, sessionRoot, credentialStore,
     sourceConfig: { agentBusMcpHttp: { host: '127.0.0.1', port: 9876, path: '/mcp' } },
@@ -923,6 +925,132 @@ describe('structured automated spawns', () => {
       for (const name of ['live-tmux', 'live-pane']) rmSync(join(root, name), { force: true });
       delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
     }
+  });
+
+  // A spawner the bus can deliver to, and a clock the test moves past the stall window.
+  async function stallHarness(t) {
+    process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS = 'claude';
+    const harness = await buildApp({ agentBus: true });
+    const { app, request, transports } = harness;
+    const defaultAgent = PRINCIPALS.agent;
+    const parent = (await request('POST', '/api/claude/sessions', { principal: 'agent', payload: { structured: true, workDir, initialPrompt: 'hi' } })).json();
+    PRINCIPALS.agent = { authenticated: true, principal: { type: 'agent', kind: 'claude', sessionId: parent.id } };
+    const realNow = Date.now.bind(Date);
+    let minutes = 0;
+    t.mock.method(Date, 'now', () => realNow() + minutes * 60_000);
+    const pass = async (advance = 0) => { minutes += advance; await new Promise((resolve) => setTimeout(resolve, 200)); };
+    // Messages in the parent's own DMs and rooms; earlier tests' sessions report to other parents.
+    const heard = async (pattern) => {
+      const { threads } = (await request('GET', '/api/agent-bus/threads?status=all', { principal: 'ui' })).json();
+      const details = await Promise.all(threads.map(async (thread) => (await request('GET', `/api/agent-bus/threads/${thread.id}`, { principal: 'ui' })).json()));
+      return details.filter(({ thread }) => thread.createdBy?.sessionId === parent.id || thread.participants.some((item) => item.sessionId === parent.id))
+        .flatMap((detail) => detail.messages).filter((message) => pattern.test(message.body)).map((message) => message.body);
+    };
+    const reports = () => heard(/^Cadre: .*(stalled|exited|failed)/);
+    const spawn = async (args) => (await harness.mcp.handleToolCall('spawn_session', { provider: 'claude', workDir, returnResults: true, ...args })).participants[0].session_id;
+    // Claude's CLI reports its own turns through hooks.
+    const hook = async (id, answer) => {
+      for (const payload of [{ hook_event_name: 'UserPromptSubmit', prompt: 'work' },
+        ...(answer ? [{ hook_event_name: 'Stop', last_assistant_message: answer }] : [])]) {
+        await recordHookPayload({ session_id: id, cwd: workDir, ...payload }, { provider: 'claude', duenoSessionId: id, workDir });
+      }
+    };
+    const typed = (text) => transports[0].prompts.filter((blocks) => blocks[0].text.includes(text)).length;
+    t.after(async () => {
+      await app.close();
+      PRINCIPALS.agent = defaultAgent;
+      delete process.env.CADRE_STRUCTURED_AUTOMATED_SPAWNS;
+    });
+    return { ...harness, parent, pass, heard, reports, spawn, typed, hook };
+  }
+
+  it('sends a parent nothing for a finished child and one report for each stall of a stuck one', async (t) => {
+    const { request, transports, parent, pass, heard, reports, spawn, typed, hook } = await stallHarness(t);
+    const done = await spawn({ initialPrompt: 'quick task' });
+    const stuck = await spawn({ initialPrompt: 'long task' });
+    await waitFor(() => transports[2]?.finishTurn);
+    await hook(done, 'Child answer');
+    await hook(stuck);
+    await waitFor(async () => (await heard(/^Child answer$/)).length === 1);
+
+    await pass(20);
+    transports[2].emit('usage', { turnId: transports[2].turnId, inputTokens: 2 }); // progress
+    await pass();
+    await pass(20);
+    assert.deepEqual(await reports(), []);
+    await pass(11);
+    const report = `Cadre: claude:${stuck} stalled: no progress for 30 minutes.`;
+    await waitFor(async () => (await reports()).length === 1);
+    await pass(60);
+    assert.deepEqual(await reports(), [report]);
+    await waitFor(() => typed(report) === 1);
+    assert.equal(typed(`Cadre: claude:${done}`), 0);
+
+    // Follow-up work sent to the finished child is watched again.
+    const sent = await request('POST', '/api/agent-bus/dm', { principal: 'ui', payload: {
+      from: { kind: 'claude', sessionId: parent.id }, target: { kind: 'claude', sessionId: done }, body: 'one more thing' } });
+    assert.equal(sent.statusCode, 200, sent.body);
+    await waitFor(() => transports[1].prompts.length === 2);
+    await hook(done, 'Second answer');
+    await waitFor(async () => (await heard(/^Second answer$/)).length === 1);
+    await pass(31);
+    assert.deepEqual(await reports(), [report]);
+  });
+
+  it('reports a child that fails to start once', async (t) => {
+    const { pass, reports, spawn } = await stallHarness(t);
+    failStart = () => true;
+    try { await assert.rejects(spawn({ initialPrompt: 'go' }), /fixture launch failed/); } finally { failStart = () => false; }
+    await waitFor(async () => (await reports()).length === 1);
+    await pass(31);
+    await pass(31);
+    const found = await reports();
+    assert.equal(found.length, 1, found.join('\n'));
+    assert.match(found[0], /failed\. .*fixture launch failed/);
+  });
+
+  it('reports a quiet room the parent owns once, not one with a result or ended', async (t) => {
+    const { app, request, parent, pass, reports } = await stallHarness(t);
+    PRINCIPALS.owner = PRINCIPALS.agent;
+    PRINCIPALS.agent = { authenticated: true, principal: { type: 'service', kind: 'service', sessionId: 'internal' } };
+    t.after(() => { delete PRINCIPALS.owner; });
+    const owner = buildMonitorMcpServer({ requestImpl: buildInProcessFastifyRequest({ app, buildHeaders: () => ({ 'x-test-principal': 'owner' }) }) });
+    const open = async (title) => {
+      const room = await owner.handleToolCall('spawn_collab_session', { title, workDir, participants: [{ provider: 'claude' }, { provider: 'claude' }] });
+      return { threadId: room.thread_id, ids: room.participants.map((participant) => participant.session_id) };
+    };
+    const quiet = await open('quiet');
+    const answered = await open('answered');
+    const ended = await open('ended');
+    const posted = await request('POST', '/api/agent-bus/messages', { principal: 'ui', payload: {
+      threadId: answered.threadId, from: { kind: 'claude', sessionId: answered.ids[0] }, type: 'result', body: 'Room answer' } });
+    assert.equal(posted.statusCode, 200, posted.body);
+    assert.equal((await request('POST', `/api/agent-bus/threads/${ended.threadId}/end`, { principal: 'ui', payload: {} })).statusCode, 200);
+    await pass();
+    await pass(31);
+    await pass(31);
+    assert.deepEqual(await reports(), [`Cadre: ${quiet.ids.map((id) => `claude:${id}`).join(', ')} stalled: no progress for 30 minutes.`]);
+    const { deliveries, messages } = (await request('GET', `/api/agent-bus/threads/${quiet.threadId}`, { principal: 'ui' })).json();
+    assert.deepEqual(deliveries.filter((delivery) => delivery.messageId === messages.at(-1).id).map((delivery) => delivery.target),
+      [{ kind: 'claude', sessionId: parent.id }]);
+  });
+
+  it('reports a tmux child that exits without a result once, and not one the parent terminated', async (t) => {
+    const { request, pass, reports, spawn, hook } = await stallHarness(t);
+    writeFileSync(join(root, 'live-pane'), `${process.pid}\n`);
+    t.after(() => { for (const name of ['live-tmux', 'live-pane']) rmSync(join(root, name), { force: true }); });
+    const tmux = { codeMode: true, mcpProfile: 'default' };
+    const exits = await spawn(tmux);
+    const killed = await spawn(tmux);
+    await hook(exits);
+    // Both panes go: one is terminated, the other's next session listing records its exit.
+    for (const name of ['live-pane', 'live-tmux']) rmSync(join(root, name), { force: true });
+    for (const id of [exits, killed]) writeFileSync(join(root, `ended-claude-${id}`), '');
+    assert.equal((await request('DELETE', `/api/claude/sessions/${killed}`, { principal: 'ui' })).statusCode, 200);
+    // Listing is what records an exit; production lists periodically.
+    await waitFor(async () => (await request('GET', '/api/claude/sessions')) && (await reports()).length === 1, 15000);
+    await pass(31);
+    assert.deepEqual(await reports(), [`Cadre: claude:${exits} exited without a result.`]);
   });
 
   it('hands off a worker stopped on a provider limit, but not one on a permission prompt or mid-turn', async () => {
