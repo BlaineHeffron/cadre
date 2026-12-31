@@ -164,7 +164,7 @@ for (const view of [
     assert.equal(await orb.getAttribute('data-state'), 'listening');
     while (!inputs.length) await page.waitForTimeout(25); // Transcribing looks like working too.
     await shows('working', 'voice-working'); // The spoken message reached the session, which is now busy.
-    assert.deepEqual(inputs, [{ text: 'what needs me', enter: true, source: 'ui', queue: true }]);
+    assert.deepEqual(inputs, [{ text: 'what needs me\n\n(Voice mode: answer briefly before using tools; hand long work to subagents or background tasks.)', enter: true, source: 'ui', queue: true }]);
     messages.push({ role: 'assistant', text: 'One decision is waiting.', timestamp: Date.now() });
     setStatus('ready');
     await shows('speaking');

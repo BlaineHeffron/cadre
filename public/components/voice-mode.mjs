@@ -167,23 +167,24 @@ function openVoice({ onText, onStatus, onError }) {
 }
 
 export const BUSY = ['working', 'thinking', 'awaiting_response'];
+// Follows each spoken message to the session, and so only while voice mode is on.
+const VOICE_NOTE = '(Voice mode: answer briefly before using tools; hand long work to subagents or background tasks.)';
 const replyKey = (reply) => (reply ? `${reply.timestamp} ${reply.text}` : '');
 
-// How VoiceMode reads a session: its newest reply and its status right now.
+// How VoiceMode reads a session: the assistant messages at the end of its log.
 export const sessionVoice = (apiBase, id) => ({
-  loadReply: async () => {
+  loadReplies: async () => {
     const { messages } = await api.get(`${apiBase}/sessions/${id}/transcript?limit=20`).catch((error) => {
       if (error.code === 'transcript_not_found') return {}; // No log yet, so no reply.
       throw error;
     });
-    return messages?.findLast((message) => message.role === 'assistant');
+    return messages?.filter((message) => message.role === 'assistant') ?? [];
   },
-  loadStatus: async () => (await api.get(`${apiBase}/sessions/${id}?fresh=1`)).state.status,
 });
 
-// Hands-free conversation with a session while mounted. loadReply() resolves to its newest assistant message, if any, and
-// loadStatus() to its status right now. The reply there at the start is not read out.
-export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd, onActivity }) {
+// Hands-free conversation with a session while mounted. loadReplies() resolves to its latest assistant messages, oldest
+// first. Each one that appears is read out, mid-turn or not; those there at the start are not.
+export function VoiceMode({ status, loadReplies, onText, onEnd, onActivity }) {
   const [activity, setActivity] = useState({ starting: true });
   const [heard, setHeard] = useState('');
   const voice = useRef(null);
@@ -196,7 +197,7 @@ export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd, onActi
     const session = openVoice({
       onStatus,
       onError,
-      onText: (text) => { setHeard(text); return props.current.onText(text); },
+      onText: (text) => { setHeard(text); return props.current.onText(`${text}\n\n${VOICE_NOTE}`); },
     });
     voice.current = session;
     api.post('/audio/speech', { warm: true }).catch(() => {}); // A reply reports its own failure.
@@ -207,19 +208,19 @@ export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd, onActi
     });
     // Hands-free means nobody taps the phone to keep it awake.
     const awake = navigator.wakeLock?.request('screen').catch(() => null);
-    // The pushed status is up to three seconds old and misses a short turn, so the session log says when there is a
-    // new reply, and a fresh status whether the turn that wrote it is over.
+    // The session log, not the pushed status, says what is new: it has each message as soon as the session writes it.
     (async () => {
-      let last; // Unset until the log is read once: a failed read must not make an old reply look new.
+      let last; // The newest message queued. Unset until the log is read once: a failed read must not make old ones look new.
       for (; voice.current === session; await sleep(1000)) {
         try {
-          const key = replyKey(await loadReply());
-          last ??= key;
-          if (!key || key === last || BUSY.includes(await loadStatus())) continue;
-          const reply = await loadReply();
+          const replies = await loadReplies();
           if (voice.current !== session) return;
-          last = replyKey(reply);
-          session.speak(reply.text);
+          if (last !== undefined) {
+            const seen = replies.findLastIndex((reply) => replyKey(reply) === last);
+            // If the last one has left the page, or the log was replaced, only the newest is news.
+            for (const reply of seen < 0 && last ? replies.slice(-1) : replies.slice(seen + 1)) session.speak(reply.text);
+          }
+          last = replyKey(replies.at(-1)) || last || '';
         } catch { /* A failed read: the next look retries. */ }
       }
     })();
