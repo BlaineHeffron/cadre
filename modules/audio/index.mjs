@@ -198,22 +198,23 @@ export async function transcribeClip(audio, ext, signal) {
     const config = `${process.env.FLEET_TRANSCRIBE_ENGINE} ${process.env.FLEET_WHISPER_BIN}`;
     if (config !== unservable) {
       const engine = transcriber.start(120000, 10000);
-      if (await engine.ready.then(() => true, () => false)) {
+      const failure = await engine.ready.then(() => null, (error) => error);
+      if (!failure) {
         signal?.throwIfAborted();
         // A caller giving up does not stop the engine: reloading the model costs more than finishing.
         return (await transcriber.send(engine, { audio: clip }, 120000)).text;
       }
-      // Stopped for shutdown: a per-clip run would load the model again.
-      if (engine.stopped) throw new Error('transcription engine stopped');
+      // Stopped for shutdown, or failed while loading: a per-clip run would load the model again.
+      if (engine.stopped || engine.serving) throw Object.assign(failure, { statusCode: engine.code === 3 ? 503 : 502 });
       if (engine.mute) unservable = config;
     }
+    signal?.throwIfAborted();
     child = spawn(TRANSCRIBE_SCRIPT, [], {
       env: { ...process.env, FLEET_AUDIO_INBOX: dir, FLEET_TRANSCRIBE_GLOB: `clip.${ext}`, FLEET_TRANSCRIBE_MIN_AGE_SEC: '0' },
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: true,
     });
     deadline = setTimeout(stop, 120000);
-    if (signal?.aborted) stop();
     signal?.addEventListener('abort', stop);
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr += chunk; });

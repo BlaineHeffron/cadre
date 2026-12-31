@@ -12,7 +12,7 @@ import { request } from 'node:http';
 import { realpath } from 'node:fs/promises';
 import { pruneStaleAudio, scanAudioInbox } from '../modules/audio/ingest.mjs';
 import { buildAudioRecordingStore } from '../modules/audio/recordings.mjs';
-import { audioPlugin, stopTranscriber } from '../modules/audio/index.mjs';
+import { audioPlugin, stopTranscriber, transcribeClip } from '../modules/audio/index.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
 
 const TEST_TOKEN = 'audio-recordings-test-token';
@@ -620,6 +620,8 @@ class WhisperModel:
     def __init__(self, model, **options):
         with open(${JSON.stringify(loads)}, "a") as log:
             log.write(f"{os.getpid()}\\n")
+        if os.environ.get("LOAD_FAILS"):
+            raise RuntimeError("bad device")
         time.sleep(float(os.environ.get("LOAD_SECONDS", "0")))
 
     def transcribe(self, path, **options):
@@ -665,15 +667,42 @@ class WhisperModel:
       stopTranscriber();
       await waitFor(() => !alive(third));
 
+      // A load that fails is reported after one attempt, and the next clip tries again.
+      await withEngineEnv({ LOAD_FAILS: '1' }, async () => {
+        for (const loaded of [4, 5]) {
+          assert.equal((await say('six')).statusCode, 502);
+          assert.equal((await workers()).length, loaded);
+        }
+      });
+
       // Stopped while the model loads (a shutdown): the clip fails, and nothing loads it again.
       await withEngineEnv({ LOAD_SECONDS: '30' }, async () => {
         const pending = say('six');
         const answered = pending.then((res) => res.statusCode);
-        await waitFor(async () => (await workers()).length === 4);
+        await waitFor(async () => (await workers()).length === 6);
         stopTranscriber();
         assert.equal(await answered, 502);
-        assert.equal((await workers()).length, 4);
+        assert.equal((await workers()).length, 6);
       });
+    });
+  });
+
+  it('starts no per-clip run for a caller that left while the engine was starting', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'dueno-ptt-left-'));
+    tempDirs.push(dir);
+    const probed = join(dir, 'probed');
+    const runs = join(dir, 'runs');
+    const engine = await executable(dir, 'no-serve-engine', `if [[ "$1" == --serve ]]; then touch ${JSON.stringify(probed)}; sleep 1; exit 1; fi
+touch ${JSON.stringify(runs)}`);
+    t.after(stopTranscriber);
+
+    await withEngineEnv({ FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: engine }, async () => {
+      const caller = new AbortController();
+      const failed = assert.rejects(transcribeClip(Buffer.from('words'), 'webm', caller.signal), { name: 'AbortError' });
+      await waitFor(() => existsSync(probed));
+      caller.abort();
+      await failed;
+      assert.equal(existsSync(runs), false);
     });
   });
 
