@@ -584,13 +584,23 @@ export async function resolveBinding(session = {}, { previous = null, liveTenant
   // A running Codex's registry id follows its conversation, so a binding to another one is stale.
   const moved = runtime === 'codex' && session.cliSessionId && previous?.cli_session_id
     && session.cliSessionId !== previous.cli_session_id;
-  const reused = moved ? null : await reusePrevious(previous, session);
+  // After a switch only the current conversation will do, by its stamp or its hook: no scan that reads whole rollouts.
+  if (moved) {
+    let current = await resolveOriginator(session, resolvedDeps, session.cliSessionId);
+    if (!current) {
+      const hook = await resolveHook(session, resolvedDeps);
+      if (hook?.cliSessionId === session.cliSessionId) current = hook;
+    }
+    if (!current) return refused('not_found');
+    if (previous.left?.[current.path]) return current;
+    return { ...current, startOffset: await rolloutSwitchOffset(current.path, Number(previous.bound_at_ms) || 0) };
+  }
+
+  const reused = await reusePrevious(previous, session);
   if (reused) return reused;
 
   const resolvers = [
     () => resolveCliSessionId(session, resolvedDeps),
-    // A late write can leave an earlier rollout the newest.
-    () => moved && resolveOriginator(session, resolvedDeps, session.cliSessionId),
     () => resolveOriginator(session, resolvedDeps),
     () => resolveHook(session, resolvedDeps),
     () => resolveEnv(session, resolvedDeps),
@@ -599,10 +609,7 @@ export async function resolveBinding(session = {}, { previous = null, liveTenant
   ];
   for (const resolve of resolvers) {
     const result = await resolve();
-    // After a switch, only the current conversation will do, even before it can be found.
-    if (!result || (moved && result.cliSessionId !== session.cliSessionId)) continue;
-    if (!moved || previous.left?.[result.path]) return result;
-    return { ...result, startOffset: await rolloutSwitchOffset(result.path, Number(previous.bound_at_ms) || 0) };
+    if (result) return result;
   }
 
   return refused(liveTenantCount > 1 ? 'ambiguous' : 'not_found');
