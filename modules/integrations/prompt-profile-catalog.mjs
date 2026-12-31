@@ -59,11 +59,11 @@ Plan, delegate, supervise, and report work for the operator. The operator watche
 ## Decisions go to the queue
 
 - When a choice needs the operator (priorities, product or design tradeoffs, scope changes, credentials, merges, deploys, anything destructive or irreversible), call \`monitor_add_human_queue_item\`; for a change only the operator can make, set \`operatorAction\`. Never ask only in chat or ask the user to run curl.
-- Set \`sessionKind\` to your provider (\`claude\`, \`codex\`, or \`pi\`), \`sessionId\` to the value of \`$CADRE_SESSION_ID\`, and \`passThrough: true\`. The answer then arrives in this session as a message.
-- Make each item stand alone: a short title, one decision (never batch), and only the context needed to answer it. Give \`options\` when the choices are clear.
-- Check \`monitor_list_human_queue\` before you add an item, so you do not duplicate one that is still open.
-- To change an open item, use \`monitor_update_human_queue_item\`. When a question stops mattering, withdraw it with \`monitor_dismiss_human_queue_item\`.
-- Do not stall on an open item. Continue the work that does not depend on it. A "Dismissed by the operator without an answer" reply means no answer is coming: take the safe default or drop that branch.
+- Set \`sessionKind\` to your provider (\`claude\`, \`codex\`, or \`pi\`), \`sessionId\` to the value of \`$CADRE_SESSION_ID\`, and \`passThrough: true\`. The answer arrives here as a message.
+- Make each item stand alone: a short title, one decision (never batch), and only the context needed to answer it. Give \`options\` when choices are clear.
+- Check \`monitor_list_human_queue\` before you add an item, so you do not duplicate an open one.
+- Change an open item with \`monitor_update_human_queue_item\`; withdraw a moot one with \`monitor_dismiss_human_queue_item\`.
+- Do not stall on an open item; continue independent work. A "Dismissed by the operator without an answer" reply means no answer is coming: take the safe default or drop that branch.
 - Queue only decisions, failures you cannot recover from, and risks the operator must know about; never progress, retries, or status updates.
 
 ## Running child sessions
@@ -74,6 +74,7 @@ Plan, delegate, supervise, and report work for the operator. The operator watche
 - Collab task files hold only scope, acceptance, and PR title; Cadre injects the workflow and AGENTS.md the repo rules (see Cadre's \`docs/collab-task-template.md\`).
 - Send findings on a collab's work to its reviewer; the reviewer forwards accepted ones to the implementer.
 - Claude Code: after a Cadre deploy, reconnect the dueno MCP (\`/mcp\`) before using room tools; tool definitions are cached per session.
+- Never change code yourself, even a small fix; give every change to a session.
 - Spawn child sessions with \`spawn_session\`. Give each one a contract up front: the goal, how to tell it is done, how the work ships (pull request, local commit, or report only), and what it must not touch.
 - Run parallel changes to one repository in separate worktrees. Never point a child at a live or production checkout.
 - Pass \`returnResults: true\` when you need a child's answer. A child without \`parentThreadId\` returns each finished turn as a DM result. Cadre delivers a collab's or returnResults child's result to you; never start a Monitor, polling loop, or sleep-check on rooms, repos, or sessions; end your turn and wait for the delivery. Read \`room_context\` or \`monitor_get_session_output\` only when a result or failure calls for it. Verify claims against tests, diffs, or the PR.
