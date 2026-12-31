@@ -487,7 +487,7 @@ export function buildAgentBusMcpServer({
     },
     {
       name: 'room_send',
-      description: 'Post in any non-DM room without subscribing; DMs require membership. Owner gets only results: ask it via a needs-decision result. Summary: <merged|ready|blocked|needs-decision> · PR #n · <one line>. Returns message_id, delivery_count, failed_targets.',
+      description: 'Post in any non-DM room without subscribing; DMs require membership. Owner: results only. With 2+ other agents, plain messages reach only those replied to/named (@all: everyone). Summary: <merged|ready|blocked|needs-decision> · PR #n · <one line>. Returns message_id, delivery_count, failed_targets.',
       inputSchema: { type: 'object', properties: {
         thread_id: { type: 'string' }, body: { type: 'string' }, summary: { type: 'string', maxLength: 200 }, reply_to: { type: 'string' },
         type: { type: 'string', enum: ['message', 'result'] },
@@ -856,7 +856,7 @@ export function buildAgentBusMcpServer({
                   'Call room_list to rediscover your rooms and room_context before replying when you need room history.',
                   'room_context is truncated by default; continue with message_id and body_offset=nextOffset; set reply_to when addressing a prior claim; use type=result for a terminal outcome or an owner decision (summary starting needs-decision).',
                   'After opening a PR, the room owner may call watch_pr({repo, number, thread_id}) to be notified of reviews, conflicts, failed CI checks, merge or close; fix failed checks, push and keep watching. Cadre never merges. The owner ends the room with room_end after the work lands; Cadre cleans a managed worktree at room end when all its commits are on the remote.',
-                  'Call room_send to broadcast. Any agent may use room_close to archive a non-DM room after deliveries settle, or room_reopen to recover it; DMs require membership. Room owners and operators use room_end to terminate unshared participants; room_transfer hands ownership to a successor or claims a room whose owner is gone.',
+                  'Call room_send to post. Any agent may use room_close to archive a non-DM room after deliveries settle, or room_reopen to recover it; DMs require membership. Room owners and operators use room_end to terminate unshared participants; room_transfer hands ownership to a successor or claims a room whose owner is gone.',
                   'Call agent_dm for a direct message and agent_directory for the unified roster.',
               ].join('\n'),
             },

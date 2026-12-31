@@ -23,7 +23,7 @@ test('room broadcasts create one message and N-1 deliveries', async (t) => {
   h.sessionCatalog.pi.add('pi-2');
   const thread = await room(h, [{ kind: 'codex', sessionId: 'codex-1' }, { kind: 'claude', sessionId: 'claude-1' }, { kind: 'pi', sessionId: 'pi-2' }]);
   const response = await h.app.inject({ method: 'POST', url: '/api/agent-bus/messages', headers: h.authHeaders,
-    payload: { threadId: thread.id, from: { kind: 'codex', sessionId: 'codex-1' }, body: 'hello' } });
+    payload: { threadId: thread.id, from: { kind: 'codex', sessionId: 'codex-1' }, body: '@all hello' } });
   assert.equal(response.statusCode, 200, response.body);
   const snapshot = h.store.getThread(thread.id);
   assert.equal(snapshot.messages.length, 1);

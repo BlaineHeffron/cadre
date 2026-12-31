@@ -80,6 +80,25 @@ test('only results reach the unsubscribed owner; replies to it and other message
   assert.match(named.structuredContent.warning, /owner not a recipient/);
 });
 
+test('with three participants a plain message reaches only those it addresses', async (t) => {
+  const { h, call } = await setup(t);
+  const three = [...participants, outsider];
+  const room = await h.store.createThread({ title: 'Conference', participants: three, createdBy: owner });
+  const send = async (body, from, extra = {}) => (await call('room_send', { thread_id: room.id, body, ...extra }, from)).structuredContent;
+  const targets = (sent) => h.store.getThread(room.id).deliveries.filter((d) => d.messageId === sent.message_id).map((d) => d.target);
+  const plain = await send('Peer note', participants[0]);
+  assert.deepEqual(targets(plain), []);
+  assert.match(plain.warning, /no recipients/);
+  assert.deepEqual(targets(await send('CODEX-1, please check', participants[0])), [participants[1]]);
+  assert.deepEqual(targets(await send('see team@all.com and codex-10', participants[0])), []);
+  const asked = await send('Question', outsider);
+  assert.deepEqual(targets(await send('Answer', participants[0], { reply_to: asked.message_id })), [outsider]);
+  assert.deepEqual(targets(await send('**@all** heads up', participants[0])), [participants[1], outsider]);
+  assert.deepEqual(targets(await send('see @all-hands', participants[0])), []);
+  assert.deepEqual(targets(await send('Done', participants[0], { type: 'result' })), [participants[1], outsider, owner]);
+  assert.deepEqual(targets(await send('Owner note', owner)), three);
+});
+
 test('owner transfers; live owners block claims; gone owners permit claims; operators always transfer', async (t) => {
   const { h, thread, call, requestImpl } = await setup(t);
   const args = { thread_id: thread.id, to: { kind: outsider.kind, session_id: outsider.sessionId } };

@@ -427,7 +427,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     broadcast(wsManager, 'agent-bus:threads', 'thread_deleted', { threadId: req.params.threadId }); return { ok: true };
   });
 
-  async function send({ threadId, from, body, summary, type = 'message', replyTo = null, metadata = null, deliveryMode = 'wait', idempotencyKey = null }) {
+  async function send({ threadId, from, body, summary, type = 'message', replyTo = null, metadata = null, deliveryMode = 'wait', idempotencyKey = null, agentSend = false }) {
     const snapshot = store.getThread(threadId); if (!snapshot) return { statusCode: 404, payload: { error: 'Thread not found' } };
     if (snapshot.thread.status !== 'open') return { statusCode: 409, payload: { error: 'Thread is closed' } };
     const managed = snapshot.thread.metadata?.task;
@@ -452,15 +452,22 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
       return { statusCode: 200, payload: { message: duplicate, deliveries: (snapshot.deliveries || []).filter((item) => item.messageId === duplicate.id), deduped: true } };
     }
     const parent = replyTo ? store.getMessage(replyTo) : null;
+    const owner = snapshot.thread.createdBy;
+    // An agent's plain room_send, when 2+ other agents could hear it, reaches only those it replies to, names, or all on @all.
+    // Owners, task rooms, Cadre notices, cloud relays and the dashboard still broadcast.
+    const named = (id) => new RegExp(`(^|[^\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(body);
+    const peers = snapshot.thread.participants.filter((item) => adapters[item.kind] && !adapters[item.kind].addressed && participantKey(item) !== participantKey(from));
+    const addressedOnly = agentSend && resolvedType !== 'result' && peers.length > 1 && !managed
+      && !threadHasOwner(snapshot.thread, from) && !named('@all');
+    const addressed = (item) => (parent?.threadId === snapshot.thread.id && participantKey(parent.from) === participantKey(item)) || named(item.sessionId);
     const targets = snapshot.thread.participants.filter((item) => adapters[item.kind]
       && participantKey(item) !== participantKey(from)
-      && (adapters[item.kind].addressed?.(app, item.sessionId, { from, body, parent }) ?? true)).map(participantRef);
-    const owner = snapshot.thread.createdBy;
+      && (adapters[item.kind].addressed?.(app, item.sessionId, { from, body, parent }) ?? (!addressedOnly || addressed(item)))).map(participantRef);
     // The owner is not a participant; it receives only results in this room.
     const ownerOutside = adapters[owner?.kind] && !threadHasParticipant(snapshot.thread, owner) && participantKey(owner) !== participantKey(from);
     if (ownerOutside && resolvedType === 'result') targets.push(participantRef(owner));
     const ownerMissed = ownerOutside && resolvedType !== 'result'
-      && (body.includes(owner.sessionId) || (parent?.threadId === threadId && participantKey(parent.from) === participantKey(owner)));
+      && (body.includes(owner.sessionId) || (parent?.threadId === snapshot.thread.id && participantKey(parent.from) === participantKey(owner)));
     const record = await store.createMessage({ threadId, from: participantRef(from), targets, type: resolvedType, body,
       replyTo, idempotencyKey, metadata: { ...(metadata || {}), ...(summary !== undefined ? { summary } : {}), ...(snapshot.thread.metadata?.dm ? { dm: true } : {}) } });
     broadcast(wsManager, `agent-bus:thread:${threadId}`, 'message_created', { message: record.message, deliveries: record.deliveries });
@@ -470,15 +477,16 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     }));
     return { statusCode: 200, payload: { message: record.message,
       deliveries: record.deliveries.map((item) => store.getDelivery(item.id) || item),
-      ...(ownerMissed ? { warning: 'owner not a recipient; use type=result or agent_dm' } : {}) } };
+      ...(ownerMissed ? { warning: 'owner not a recipient; use type=result or agent_dm' }
+        : addressedOnly && !targets.length ? { warning: 'no recipients; reply to or name a participant, or write @all' } : {}) } };
   }
 
   app.post('/api/agent-bus/messages', { schema: { body: bodySchema({ threadId: string(ID_MAX, 1), from: agentRef,
     type: string(512), body: string(BODY_MAX, 1), summary: string(200), replyTo: string(ID_MAX), deliveryMode: { enum: ['wait', 'enqueue'] } },
   ['threadId', 'from', 'body']) } }, async (req, reply) => {
-    const result = await send(req.body);
-    const task = store.getThread(req.body.threadId)?.thread?.metadata?.task;
     const principal = req.duenoAuth?.principal;
+    const result = await send({ ...req.body, agentSend: req.duenoAuth?.source === 'agent_bus_mcp' && principal?.type === 'agent' });
+    const task = store.getThread(req.body.threadId)?.thread?.metadata?.task;
     if (taskService && result.statusCode === 200 && isDurableTaskRecord(task) && req.duenoAuth?.authenticated
       && req.duenoAuth.source === 'agent_bus_mcp' && principal?.kind === task.provider
       && principal.sessionId === task.attempts?.at(-1)?.sessionId
