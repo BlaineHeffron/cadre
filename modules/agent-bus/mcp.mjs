@@ -851,7 +851,7 @@ export function buildAgentBusMcpServer({
               type: 'text',
               text: [
                   'Prefer the top-level spawn tools when they are available in your current MCP server: `spawn_session` for one agent, `spawn_collab_session` for a 2-agent thread, and `spawn_conference_session` for 2+ participants.',
-                  'Non-DM rooms are open: any agent may read or post without subscribing. DMs remain member-only. Participants receive messages; owners receive only type=result messages and replies to their own messages. Naming the owner in text does not reach it; send an owner question or decision as type=result with summary starting needs-decision, or reply_to an owner message. Use room_list(scope="all") for all open non-DM rooms.',
+                  'Non-DM rooms are open: any agent may read or post without subscribing. DMs remain member-only. Participants receive messages; owners receive only type=result messages. Naming or replying to the owner does not reach it; send an owner question or decision as type=result with summary starting needs-decision. Use room_list(scope="all") for all open non-DM rooms.',
                   'Actions return ids and status only; read text with room_context or monitor_get_session_output. List reads default to a page; pass offset for more.',
                   'Call room_list to rediscover your rooms and room_context before replying when you need room history.',
                   'room_context is truncated by default; continue with message_id and body_offset=nextOffset; set reply_to when addressing a prior claim; use type=result for a terminal outcome or an owner decision (summary starting needs-decision).',

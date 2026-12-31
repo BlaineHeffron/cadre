@@ -456,11 +456,10 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
       && participantKey(item) !== participantKey(from)
       && (adapters[item.kind].addressed?.(app, item.sessionId, { from, body, parent }) ?? true)).map(participantRef);
     const owner = snapshot.thread.createdBy;
-    // The owner is not a participant; it receives results and replies to its own messages in this room.
+    // The owner is not a participant; it receives only results in this room.
     const ownerOutside = adapters[owner?.kind] && !threadHasParticipant(snapshot.thread, owner) && participantKey(owner) !== participantKey(from);
-    const repliesToOwner = ownerOutside && parent?.threadId === threadId && participantKey(parent.from) === participantKey(owner);
-    if (ownerOutside && (resolvedType === 'result' || repliesToOwner)) targets.push(participantRef(owner));
-    const ownerMissed = ownerOutside && resolvedType !== 'result' && !repliesToOwner && body.includes(owner.sessionId);
+    if (ownerOutside && resolvedType === 'result') targets.push(participantRef(owner));
+    const ownerMissed = ownerOutside && resolvedType !== 'result' && body.includes(owner.sessionId);
     const record = await store.createMessage({ threadId, from: participantRef(from), targets, type: resolvedType, body,
       replyTo, idempotencyKey, metadata: { ...(metadata || {}), ...(summary !== undefined ? { summary } : {}), ...(snapshot.thread.metadata?.dm ? { dm: true } : {}) } });
     broadcast(wsManager, `agent-bus:thread:${threadId}`, 'message_created', { message: record.message, deliveries: record.deliveries });
@@ -470,7 +469,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     }));
     return { statusCode: 200, payload: { message: record.message,
       deliveries: record.deliveries.map((item) => store.getDelivery(item.id) || item),
-      ...(ownerMissed ? { warning: 'owner not a recipient; use type=result, reply_to an owner message, or agent_dm' } : {}) } };
+      ...(ownerMissed ? { warning: 'owner not a recipient; use type=result or agent_dm' } : {}) } };
   }
 
   app.post('/api/agent-bus/messages', { schema: { body: bodySchema({ threadId: string(ID_MAX, 1), from: agentRef,
