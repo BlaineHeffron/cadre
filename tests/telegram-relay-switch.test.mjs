@@ -37,10 +37,11 @@ async function relaying(runtime, run) {
     const session = { id: 'moved', tmuxSession: `${runtime}-moved`, workDir, runtime };
     const sent = [];
     let clock = Date.parse(at(0));
+    // The newest write so far, which dates a conversation started now.
     const relay = () => new TelegramRelayLoop({
       sender: { async deliver({ text }) { sent.push(text); return { msgId: sent.length }; } },
       sentStore: buildSentStore({ stateDir: root }),
-      bindingStore: buildBindingStore({ stateDir: root, now: () => clock }),
+      bindingStore: buildBindingStore({ stateDir: root }),
       listSessions: async () => [session],
       bindingDeps: { codexSessionsDir: join(root, 'codex'), piAgentDir: join(root, 'agent') },
       agentBusStatePaths: [],
@@ -182,19 +183,35 @@ it('skips what a left Codex conversation gained before the session returned to i
   });
 });
 
-it('sends only the latest turn of a resumed Codex conversation, whatever the other left behind', async () => {
+it('skips the history of a resumed Codex conversation, however little the one left has said', async () => {
   await relaying('codex', async ({ start, say, expect }) => {
     await start('b');
     await say('b', 'history', 5);
     // Bound before it has said anything.
     await start('a');
     await expect('a');
+    await expect('b');
     await say('b', 'new', 20);
     await expect('b', 'new');
   });
 });
 
-it('skips what a left Codex conversation gained while the other stayed idle', async () => {
+it('skips history a Codex conversation gained before the last reply sent from another', async () => {
+  await relaying('codex', async ({ start, say, expect }) => {
+    await start('a');
+    await say('a', 'A', 10);
+    await expect('a', 'A');
+    await start('b');
+    await say('b', 'history', 20);
+    await say('a', 'A2', 30);
+    await expect('a', 'A2');
+    await say('b', 'new', 40);
+    await expect('b', 'new');
+  });
+});
+
+// With one writer assumed, nothing marks what the conversation gained while away as history.
+it('sends every unread turn of a Codex conversation the session returned to', async () => {
   await relaying('codex', async ({ start, say, expect }) => {
     await start('a');
     await say('a', 'A', 10);
@@ -202,11 +219,33 @@ it('skips what a left Codex conversation gained while the other stayed idle', as
     await start('b');
     await say('b', 'B', 20);
     await expect('b', 'B');
-    await say('a', 'away', 25);
-    await say('a', 'new', 40);
-    await expect('a', 'new');
+    await say('a', 'A25', 25);
+    await say('a', 'A40', 40);
+    await expect('a', 'A25\n\nA40');
   });
 });
+
+for (const way of ['resume', 'return', 'fork']) {
+  it(`sends every turn a Codex ${way} took before the relay saw it`, async () => {
+    await relaying('codex', async ({ path, workDir, start, say, expect }) => {
+      await start('b');
+      await say('b', 'history', 5);
+      if (way === 'return') await expect('b', 'history');
+      await start('a');
+      await say('a', 'A', 10);
+      await expect('a', 'A');
+      const id = way === 'fork' ? 'forked' : 'b';
+      if (way === 'fork') {
+        const fork = providers.codex.header(id, workDir, at(15));
+        fork.payload.forked_from_id = 'b';
+        await writeFile(path(id), line([fork, ...providers.codex.reply('history', 5)]));
+      }
+      await say(id, 'new1', 20);
+      await say(id, 'new2', 30);
+      await expect(id, 'new1\n\nnew2');
+    });
+  });
+}
 
 it('keeps a new Codex conversation when the old one is written before the relay reads it', async () => {
   await relaying('codex', async ({ start, say, expect }) => {
