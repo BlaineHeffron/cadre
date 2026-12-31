@@ -280,10 +280,14 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       // The stall watch's view of the session: its last progress, and whether its process exited on its own.
       if (detail?.statusCode !== 200 || !detail.json().workDir) return { cursor: Number(cursor) || 0, events: [] };
       const session = [...knownSessions()].find((item) => item.provider === kind && item.id === sessionId && item.workDir === detail.json().workDir);
+      // Taken before the log is read, so an exit never arrives without the turn that ended before it.
       const watched = session && { progressAt: await progressOf(session), exited: isExited(session) };
       const read = await readHookEventsSince({ workDir: detail.json().workDir, provider: kind, sessionId, cursor });
       return { ...watched, cursor: read.cursor, events: read.events.filter((event) => ['UserPromptSubmit', 'Stop'].includes(event.eventName))
-        .map(({ loggedAt, eventName, lastAssistantMessage, payload, providerLimit }) => ({ loggedAt, eventName, lastAssistantMessage, providerLimit, payload: { background_tasks: payload?.background_tasks } })) };
+        // Never the prompt itself: the bus message ids it carries, and the event's age on this machine's clock.
+        .map(({ loggedAt, eventName, lastAssistantMessage, payload, providerLimit, prompt }) => ({ loggedAt, eventName, lastAssistantMessage, providerLimit,
+          payload: { background_tasks: payload?.background_tasks }, age: now() - Date.parse(loggedAt),
+          ...(prompt ? { prompt: prompt.match(/\bmsg_\w+/g)?.join(' ') || '-' } : {}) })) };
     });
     // A remote collab participant's managed worktree, made and cleaned here only when the hub asks (this worker runs no sweep),
     // and an isolatedWorktree spawn's worktree, which that session's delete here removes.
@@ -413,7 +417,8 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     && (entry.metadata?.spawnedBy || entry.metadata?.spawner));
   const unregisterHooks = KINDS.map((kind) => registerHookSessionRegistry(kind, () => returning().filter((entry) => entry.kind === kind)
     .map((entry) => [entry.sessionId, { workDir: hookFile(entry).workDir, metadata: entry.metadata, created: entry.created, lifecycle: entry.state?.status,
-      progressAt: entry.progressAt, exited: entry.exited }])));
+      progressAt: entry.progressAt, exited: entry.exited,
+      exitedAt: entry.exitedAt, inputAt: entry.inputAt }])));
   app.addHook('onClose', async () => unregisterHooks.forEach((unregister) => unregister()));
   const hookCursors = new Map();
   let lastStamp = 0;
@@ -425,6 +430,7 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
   }
   async function readHooks(row, entries) {
     const fetched = [];
+    const exits = [];
     let read = true;
     for (const entry of entries) {
       const key = `${entry.kind}:${entry.sessionId}`;
@@ -436,11 +442,9 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       read &&= result?.status === 200;
       // Stamped with the hub's clock, at most once a minute, for the stall watch.
       const moved = progressAt - (entry.workerProgressAt || 0) > 60_000;
-      if (moved || (result?.status === 200 && exited !== Boolean(entry.exited))) {
-        store.update((state) => {
-          if (state.sessions?.[key]) Object.assign(state.sessions[key], { exited, ...(moved ? { workerProgressAt: progressAt, progressAt: now() } : {}) });
-        });
-      }
+      if (moved) store.update((state) => { if (state.sessions?.[key]) Object.assign(state.sessions[key], { workerProgressAt: progressAt, progressAt: now() }); });
+      // Published once this read's events are mirrored below.
+      if (result?.status === 200 && exited !== Boolean(entry.exited)) exits.push([key, exited]);
       if (!(next > cursor)) continue;
       if (events.length) { fetched.push({ entry, key, events, next }); continue; }
       store.update((state) => { if (state.sessions?.[key]) state.sessions[key].hookCursor = next; });
@@ -450,6 +454,8 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     // and this read. So each event gets the hub's receive time, strictly increasing in the worker's order across sessions.
     const order = fetched.flatMap(({ events }) => { let at = 0; return events.map((event) => ({ event, at: at = Math.max(at, Date.parse(event.loggedAt) || 0) })); });
     for (const { event } of order.sort((a, b) => a.at - b.at)) event.loggedAt = new Date(lastStamp = Math.max(now(), lastStamp + 1)).toISOString();
+    // When each happened by the hub's clock, however late it was read (for the stall watch).
+    for (const { event } of order) if (event.age >= 0) event.occurredAt = new Date(now() - event.age).toISOString();
     for (const { entry, key, events, next } of fetched) {
       const { hooksDir, eventsPath } = await buildHookSessionPaths(hookFile(entry));
       await mkdir(hooksDir, { recursive: true });
@@ -457,6 +463,9 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
       const limit = events.findLast((event) => event.providerLimit)?.providerLimit;
       if (limit) await recordMirroredLimit(hookFile(entry), limit);
       hookCursors.set(key, next);
+    }
+    for (const [key, exited] of exits) {
+      store.update((state) => { if (state.sessions?.[key]) Object.assign(state.sessions[key], { exited, exitedAt: exited ? now() : 0 }); });
     }
     return read;
   }
@@ -718,8 +727,21 @@ export async function machinesPlugin(app, { role = 'hub', store, credentialStore
     // The worker answers an unknown id with 404 or an ended payload coded session_not_found; a resumable one stays.
     const ended = parse(result.text);
     const gone = suffix === '' && (result.status === 404 || (ended.code === 'session_not_found' && !ended.canResume) || (deleting && result.status < 300));
-    if (gone) await dropSession(kind, req.params.id);
+    // A child's own exit keeps its row, for the stall watch to report; only its token goes.
+    const watchedExit = gone && !deleting && result.status !== 404 && (entry.metadata?.spawnedBy || entry.metadata?.spawner);
+    if (watchedExit) await forgetSession(kind, req.params.id);
+    else if (gone) await dropSession(kind, req.params.id);
     if (result.status >= 300) return failure(reply, result);
+    // What the stall watch needs of the sends and handoffs that pass through here.
+    const sentInput = req.method === 'POST' && suffix === '/input' && body?.source !== 'agent_bus';
+    const handoffTo = req.method === 'PUT' && suffix === '' && body?.handoffTo;
+    if (sentInput || handoffTo) {
+      store.update((state) => {
+        const row = state.sessions?.[`${kind}:${req.params.id}`];
+        if (row && sentInput) row.inputAt = now();
+        if (row && handoffTo) row.metadata = { ...row.metadata, handoffTo };
+      });
+    }
     // The UI's remote terminal view links to the worker's own UI. The worker just answered, so it is live: a reconnect
     // in progress must not read as away, or deliveries would hold (delivery.mjs).
     const text = detail ? JSON.stringify({ ...parse(result.text), ...forwarding, machine: { id: entry.machine, status: 'live', ...ref } }) : result.text;

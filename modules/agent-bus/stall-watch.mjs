@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises';
-import { buildHookSessionPaths, knownSessions, readHookEventsSince } from '../agent/hook-events.mjs';
+import { knownSessions, readHookEventsSince } from '../agent/hook-events.mjs';
 import { readHookSessionMetadata } from '../session-state/providers/hook.mjs';
 
 export const STALL_MS = 30 * 60_000;
@@ -9,21 +9,24 @@ const latest = (...times) => Math.max(0, ...times.map((time) => new Date(time ||
 export const isExited = (session) => session.exited || session.lifecycle === 'interrupted'
   || Boolean(session.endedAt && !(session.resumedAt > session.endedAt));
 
-// The last sign of work: hook events, the transcript, or a structured session's journal (updatedAt). A worker's
-// session reports its own (progressAt).
+// The last sign of real work: a hook the CLI ran, the transcript, or a structured session's journal (updatedAt).
+// The hook log's mtime would count state observations too. A worker's session reports its own (progressAt).
 export async function progressOf(session) {
-  const file = { workDir: session.workDir, provider: session.provider, sessionId: session.id };
-  const mtime = (path) => path ? stat(path).then((info) => info.mtimeMs, () => 0) : 0;
-  const hook = await readHookSessionMetadata(file);
-  return latest(session.created ?? session.createdAt, session.resumedAt, session.updatedAt, session.progressAt,
-    await mtime((await buildHookSessionPaths(file)).eventsPath), await mtime(hook.transcriptPath || session.transcriptPath));
+  const hook = await readHookSessionMetadata({ workDir: session.workDir, provider: session.provider, sessionId: session.id });
+  const path = hook.transcriptPath || session.transcriptPath;
+  return latest(session.created ?? session.createdAt, session.resumedAt, session.updatedAt, session.progressAt, hook.updatedAt,
+    path ? await stat(path).then((info) => info.mtimeMs, () => 0) : 0);
 }
 
+const eventAt = (event) => latest(event.occurredAt || event.loggedAt);
+const flat = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+
 // Tells a parent once when a child it spawned (spawn_session with returnResults, or a room it owns) makes no progress
-// for STALL_MS or exits, with no result since the work it was last sent. A failed start is sessionFailed's report.
+// for STALL_MS, or each time one exits, with no result since the work it was last sent. A failed start is sessionFailed's report.
 export function createStallWatch({ app, store, adapters, broadcast, wsManager, sessionDeliveryAuditStore }) {
   const startedAt = Date.now();
-  const judged = new Map(); // watch key -> the state it was last settled in, so idle children's logs are read once
+  const judged = new Set(); // stalls and exits already settled, so an idle child's log is read once
+  const seenExits = new Set(); // an exit is judged a pass later, after its last turn's result has been returned
 
   return async function reportStalls() {
     // Where one id is listed twice, the entry that says who to tell wins.
@@ -49,41 +52,50 @@ export function createStallWatch({ app, store, adapters, broadcast, wsManager, s
       watch.members = watch.members.filter((item) => (item.lifecycle !== 'ended' || item.exited) && !item.launchError && !item.metadata?.handoffTo);
     }
 
-    // The messages that are this watch's traffic, and when (and by which message) the parent last sent work.
+    // The messages that are this watch's traffic, when the parent last sent work, and what that work said.
     const traffic = (watch) => {
       const parent = keyOf(watch.parent);
       const threadId = watch.room?.id || watch.dm;
       const messages = threadId ? store.getThread(threadId, { includeDeliveries: false }).messages : [];
-      const sent = messages.filter((message) => message.from && keyOf(message.from) === parent);
-      if (watch.room) return { messages, work: latest(watch.room.createdAt, ...sent.map((message) => message.createdAt)) };
+      const sent = messages.filter((message) => message.from && keyOf(message.from) === parent)
+        .map((message) => ({ at: message.createdAt, mark: message.id }));
+      if (watch.room) return { messages, work: latest(watch.room.createdAt, ...sent.map((item) => item.at)) };
       const [child] = watch.members;
       const audit = (sessionDeliveryAuditStore?.listAll({ kind: child.provider, sessionId: child.id }) || [])
         .filter((entry) => ['message', 'prompt'].includes(entry.metadata?.operation) && entry.source !== 'agent_bus');
       // A send is dated by when it began: a record can follow the prompt hook. Records are newest first, so the
       // oldest of a transaction wins; a failed or dropped one is no work.
-      const dead = new Set(audit.filter((entry) => ['failed', 'dropped'].includes(entry.status)).map((entry) => entry.metadata.transactionId || entry.id));
-      const began = new Map(audit.map((entry) => [entry.metadata.transactionId || entry.id, entry.metadata.startedAt || entry.createdAt]));
-      const inputs = [...began].filter(([id]) => !dead.has(id)).map(([, at]) => at);
-      // Forwarding switched on later (resultsSince) covers only work sent from then on.
-      const work = latest(child.metadata.resultsSince === undefined && (child.created ?? child.createdAt),
-        ...sent.map((message) => message.createdAt), ...inputs);
-      return { messages, work, workId: sent.find((message) => message.createdAt === work)?.id };
+      const idOf = (entry) => entry.metadata.transactionId || entry.id;
+      const dead = new Set(audit.filter((entry) => ['failed', 'dropped'].includes(entry.status)).map(idOf));
+      const inputs = [...new Map(audit.filter((entry) => !dead.has(idOf(entry))).map((entry) => [idOf(entry),
+        // Codex's prompt is logged late, so its turn is known by the text; other logs are in send order.
+        { at: latest(entry.metadata.startedAt || entry.createdAt),
+          mark: child.provider === 'codex' ? flat(entry.textPreview).replace(/\.\.\.$/, '') : '' }])).values()];
+      // A worker's inputs are stamped on its hub entry (inputAt).
+      const all = [...sent, ...inputs, { at: latest(child.inputAt) },
+        { at: child.metadata.resultsSince === undefined ? latest(child.created ?? child.createdAt) : 0 }];
+      const last = all.reduce((best, item) => item.at > best.at ? item : best, { at: 0 });
+      // Forwarding switched on later covers only work sent from then on.
+      return { messages, work: last.at >= (child.metadata.resultsSinceAt || 0) ? last.at : 0, mark: last.mark };
     };
 
     // When the work last sent was answered, or 0.
-    const answeredAt = async (watch, { messages, work, workId }) => {
+    const answeredAt = async (watch, { messages, work, mark }) => {
       if (watch.room) {
+        // Cadre's own failure and provider-limit notices do not answer the room.
         return latest(...messages.filter((message) => message.type === 'result' && message.createdAt >= work
-          && keyOf(message.from) !== keyOf(watch.parent)).map((message) => message.createdAt));
+          && message.from.kind !== 'system' && !message.metadata?.providerLimit && keyOf(message.from) !== keyOf(watch.parent))
+          .map((message) => message.createdAt));
       }
       const [child] = watch.members;
       const childKey = `${child.provider}:${child.id}`;
       const { events } = await readHookEventsSince({ workDir: child.workDir, provider: child.provider, sessionId: child.id });
-      // The turn that took the work: the prompt naming the message, else (no message, or a worker's log without
-      // prompt text) the first one since. An earlier turn's result can arrive later and does not answer it.
+      // The turn that took the work: the prompt carrying it, else (nothing to match) the first one since.
+      // An earlier turn's result can arrive later and does not answer it.
       const pickup = events.findIndex((event) => event.eventName === 'UserPromptSubmit'
-        && (workId && event.prompt ? event.prompt.includes(workId) : latest(event.loggedAt) >= work));
-      const from = pickup < 0 ? work : latest(events[pickup].loggedAt);
+        && (mark && event.prompt ? flat(event.prompt).includes(mark) : eventAt(event) >= work));
+      // Codex logs a prompt only when its turn ends, after anything the child wrote during it.
+      const from = pickup >= 0 && child.provider !== 'codex' ? eventAt(events[pickup]) : work;
       return latest(...messages.filter((message) => {
         if (keyOf(message.from) !== childKey) return false;
         // A returned turn is keyed by its Stop's position in the log.
@@ -91,13 +103,13 @@ export function createStallWatch({ app, store, adapters, broadcast, wsManager, s
           return pickup >= 0 && Number(message.idempotencyKey.split(':').at(-1)) >= pickup;
         }
         // A child that wrote to its parent itself has no second copy of that turn returned.
-        return message.createdAt >= from && (message.type === 'result' || (!message.idempotencyKey
-          && events.some((event) => event.eventName === 'Stop' && latest(event.loggedAt) >= message.createdAt)));
+        return message.createdAt >= from && (message.type === 'result' || (!message.idempotencyKey && pickup >= 0
+          && events.slice(pickup).some((event) => event.eventName === 'Stop' && eventAt(event) >= message.createdAt)));
       }).map((message) => message.createdAt));
     };
 
-    // A session waiting on children of its own progresses while they do, has STALL_MS after their report, and
-    // progresses when their answer arrives.
+    // A session waiting on children of its own progresses when they do: their real progress and answers, and the
+    // work it sends them.
     const times = new Map();
     const since = (session) => {
       const key = `${session.provider}:${session.id}`;
@@ -107,8 +119,9 @@ export function createStallWatch({ app, store, adapters, broadcast, wsManager, s
           if (Date.now() - at < STALL_MS) return at;
           for (const watch of watches.filter((item) => keyOf(item.parent) === key && item.members.length)) {
             const state = traffic(watch);
-            at = Math.max(at, await answeredAt(watch, state)
-              || latest(state.work, ...await Promise.all(watch.members.map(since))) + STALL_MS);
+            if (!state.work) continue;
+            at = latest(at, state.work, await answeredAt(watch, state),
+              ...await Promise.all(watch.members.filter((item) => !isExited(item)).map(since)));
           }
           return at;
         }));
@@ -116,41 +129,50 @@ export function createStallWatch({ app, store, adapters, broadcast, wsManager, s
       return times.get(key);
     };
 
+    // Returns false when the report could not be sent, to try again.
+    const report = async (watch, members, mark, what) => {
+      const who = members.map((item) => `${item.provider}:${item.id}`).join(', ');
+      const body = `Cadre: ${who} ${what}`;
+      const idempotencyKey = `stall-watch:${mark}`;
+      if (watch.room) {
+        const notice = await store.createMessage({ threadId: watch.room.id, from: { kind: 'system', sessionId: 'agent-bus' },
+          targets: [watch.parent], createdBy: 'agent-bus', body, idempotencyKey });
+        broadcast(wsManager, `agent-bus:thread:${watch.room.id}`, 'message_created', notice);
+        return true;
+      }
+      const sent = await app.agentBusLifecycle.directMessage({ from: { kind: members[0].provider, sessionId: members[0].id },
+        target: watch.parent, body, idempotencyKey, senderEnded: true });
+      // A parent that is gone (404, 410) has nobody to tell.
+      if (sent.statusCode < 400 || [404, 410].includes(sent.statusCode)) return true;
+      app.log.warn({ session: who, error: sent.payload?.error }, 'Stall report failed; retrying');
+      return false;
+    };
+
+    // What went quiet before this process started was reported by the last one, or is long abandoned.
+    const abandoned = (at) => at < startedAt - STALL_MS;
     for (const watch of watches) {
-      if (!watch.members.length) continue;
-      const exited = watch.members.find(isExited);
-      const progress = latest(...await Promise.all(watch.members.map(since)));
-      // Messages and the audit log are read only for a child that has gone quiet or exited.
-      if (!exited && Date.now() - progress < STALL_MS) continue;
+      for (const member of watch.members.filter(isExited)) {
+        // One report for each attempt that exits.
+        const mark = `exit:${watch.key}:${member.id}:${member.exitedAt || member.activeAttemptId || member.endedAt}`;
+        if (judged.has(mark)) continue;
+        if (!seenExits.has(mark)) { seenExits.add(mark); continue; }
+        const state = traffic(watch);
+        if (!state.work || abandoned(latest(state.work, await since(member)))) continue;
+        if (await answeredAt(watch, state) || await report(watch, [member], mark, 'exited without a result.')) judged.add(mark);
+      }
+      const live = watch.members.filter((item) => !isExited(item));
+      if (!live.length) continue;
+      const progress = latest(...await Promise.all(live.map(since)));
+      // Messages and the audit log are read only for a child that has gone quiet.
+      if (Date.now() - progress < STALL_MS) continue;
       const state = traffic(watch);
       if (!state.work) continue;
-      const own = watch.members.map((item) => `${item.provider}:${item.id}`);
+      const own = live.map((item) => `${item.provider}:${item.id}`);
       const at = latest(state.work, progress,
         ...state.messages.filter((message) => message.from && own.includes(keyOf(message.from)) && !message.idempotencyKey).map((message) => message.createdAt));
-      // What went quiet before this process started was reported by the last one, or is long abandoned.
-      if ((!exited && Date.now() - at < STALL_MS) || at < startedAt - STALL_MS) continue;
-      const mark = exited ? `exit:${state.work}` : `stall:${at}`;
-      if (judged.get(watch.key) === mark) continue;
-      if (!await answeredAt(watch, state)) {
-        const who = exited ? `${exited.provider}:${exited.id}` : own.join(', ');
-        const body = exited ? `Cadre: ${who} exited without a result.` : `Cadre: ${who} stalled: no progress for ${STALL_MS / 60_000} minutes.`;
-        const idempotencyKey = `stall-watch:${watch.key}:${mark}`;
-        if (watch.room) {
-          const notice = await store.createMessage({ threadId: watch.room.id, from: { kind: 'system', sessionId: 'agent-bus' },
-            targets: [watch.parent], createdBy: 'agent-bus', body, idempotencyKey });
-          broadcast(wsManager, `agent-bus:thread:${watch.room.id}`, 'message_created', notice);
-        } else {
-          const [child] = watch.members;
-          const sent = await app.agentBusLifecycle.directMessage({ from: { kind: child.provider, sessionId: child.id },
-            target: watch.parent, body, idempotencyKey, senderEnded: true });
-          // A parent that is gone (404, 410) has nobody to tell.
-          if (sent.statusCode >= 400 && ![404, 410].includes(sent.statusCode)) {
-            app.log.warn({ session: who, error: sent.payload?.error }, 'Stall report failed; retrying');
-            continue;
-          }
-        }
-      }
-      judged.set(watch.key, mark);
+      const mark = `stall:${watch.key}:${at}`;
+      if (Date.now() - at < STALL_MS || abandoned(at) || judged.has(mark)) continue;
+      if (await answeredAt(watch, state) || await report(watch, live, mark, `stalled: no progress for ${STALL_MS / 60_000} minutes.`)) judged.add(mark);
     }
   };
 }

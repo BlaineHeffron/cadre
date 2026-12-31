@@ -277,7 +277,7 @@ export async function returnResultsPatch(principal, { spawner: recorded, spawned
   if (!enabled) return { spawner, spawnedBy: null };
   if (!spawner) refuse(409, 'return_results_no_spawner', 'No session spawned this one, so there is nobody to forward results to');
   if (spawnedBy) return {};
-  return { spawner, spawnedBy: spawner, resultsSince: (await readHookEventsSince(hookLog)).events.length };
+  return { spawner, spawnedBy: spawner, resultsSince: (await readHookEventsSince(hookLog)).events.length, resultsSinceAt: Date.now() };
 }
 
 // Spawn authority comes only from the caller's credential; the hub runs this for local and remote spawns.

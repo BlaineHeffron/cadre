@@ -410,7 +410,8 @@ export class SessionService {
       }
     }
     this.initialized = true;
-    this.unregisterHookSessions = registerHookSessionRegistry(this.provider, () => this.sessions);
+    this.unregisterHookSessions = registerHookSessionRegistry(this.provider,
+      () => new Map([...this.sessions].map(([id, session]) => [id, { ...session, launchError: startupError(session) }])));
     return this;
   }
 

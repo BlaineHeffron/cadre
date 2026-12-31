@@ -162,6 +162,7 @@ before(async () => {
     app.post('/api/claude/sessions/:id/keys', async (req, reply) => reply.code(404).send({}));
     app.post('/api/claude/sessions/:id/restart', async (req, reply) => reply.code(404).send({}));
     app.put('/api/codex/sessions/:id', async (req, reply) => reply.code(404).send({}));
+    app.put('/api/claude/sessions/:id', async (req, reply) => reply.code(404).send({}));
   } });
   requestImpl = buildInProcessFastifyRequest({ app: hub.app, buildHeaders: () => buildInternalBypassHeaders() });
   const serverFactory = buildInProcessAgentBusMcpServer({ requestImpl, monitorMcp: buildMonitorMcpServer({ requestImpl }), credentialStore: busStore });
@@ -643,17 +644,31 @@ describe('multi-machine slice 3', () => {
     assert.deepEqual(results(worker3), ['late worker done']);
   });
 
-  it('reports a remote child whose process exits without a result once, and not a deleted one', async (t) => {
+  it('reports a remote child whose process exits without a result once, however it is cleaned up', async (t) => {
     const token = await tokenOf(child);
-    const [exits, deleted] = [await spawn(token), await spawn(token)];
+    const spawned = [];
+    for (let i = 0; i < 5; i += 1) spawned.push(await spawn(token));
+    const [exits, deleted, answered, again, handed] = spawned;
     const reports = () => hub.store.listMessages().filter((message) => message.body.startsWith('Cadre: ')
-      && [exits, deleted].some((id) => message.body.includes(id))).map((message) => message.body);
+      && spawned.some((id) => message.body.includes(id))).map((message) => message.body);
+    const kill = (id) => execFileAsync('/usr/bin/tmux', ['-L', tmuxSocket, 'kill-session', '-t', `claude-${id}`]);
+    const hubCall = async (method, url, payload) => {
+      const res = await hub.app.inject({ method, url, payload, headers: hub.authHeaders });
+      assert.ok(res.statusCode < 300, res.body);
+    };
     await record(exits, 'UserPromptSubmit', { prompt: 'work' });
-    assert.equal((await hub.app.inject({ method: 'DELETE', url: `/api/claude/sessions/${deleted}`, headers: hub.authHeaders })).statusCode, 200);
-    await execFileAsync('/usr/bin/tmux', ['-L', tmuxSocket, 'kill-session', '-t', `claude-${exits}`]);
-    await poll(() => reports().length === 1, 'the exit report');
+    for (const id of [answered, again, handed]) await turn(id, `done ${id}`);
+    await poll(() => [answered, again, handed].every((id) => results(id).length === 1), 'the finished results');
+    // Work sent through the hub is watched again, unless the child is then handed off.
+    for (const id of [again, handed]) await hubCall('POST', `/api/claude/sessions/${id}/input`, { text: 'more' });
+    await hubCall('PUT', `/api/claude/sessions/${handed}`, { handoffTo: { sessionId: 'aaaaaaaa', kind: 'claude' } });
+    await hubCall('DELETE', `/api/claude/sessions/${deleted}`);
+    for (const id of [exits, answered, again, handed]) await kill(id);
+    // Reading an exited child before the watch has seen it does not lose the report.
+    await hub.app.inject({ url: `/api/claude/sessions/${exits}`, headers: hub.authHeaders });
+    await poll(() => reports().length === 2, 'the exit reports');
     await hubTimers.fire();
-    assert.deepEqual(reports(), [`Cadre: claude:${exits} exited without a result.`]);
+    assert.deepEqual(reports().sort(), [exits, again].map((id) => `Cadre: claude:${id} exited without a result.`).sort());
   });
 
   it('a limit a remote child hits marks the rung on the hub', async () => {

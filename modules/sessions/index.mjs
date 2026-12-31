@@ -1927,7 +1927,8 @@ async function pruneMissingTmuxSessions(liveSessionNames, targetSessions = sessi
     targetSessions.set(id, {
       ...meta,
       tmuxSession: sessionName,
-      endedAt: meta.endedAt || Date.now(),
+      // A resumed session keeps its earlier exit's time until it exits again.
+      endedAt: meta.endedAt > (meta.resumedAt || 0) ? meta.endedAt : Date.now(),
     });
     changed = true;
   }
