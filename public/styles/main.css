@@ -5527,6 +5527,7 @@ p.new-agent-hint {
   flex: 1 1 240px;
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr); /* Long spoken text is cut off rather than widening the page. */
   gap: 12px;
 }
 

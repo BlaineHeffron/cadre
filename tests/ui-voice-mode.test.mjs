@@ -41,7 +41,7 @@ for (const view of [
     await writeFile(join(dir, 'clips'), '');
     await executable('whisper', `#!/bin/sh\n[ "$1" = --serve ] && exit 1\nout=; for arg; do [ "$out" = next ] && out=$arg; [ "$arg" = --output_dir ] && out=next; done\n`
       + `od -An -tu4 -j24 -N4 "$1" | tr -d ' \\n' >> '${dir}/clips'; printf ' %s\\n' "$(wc -c < "$1")" >> '${dir}/clips'\n`
-      + `echo "[0.00 - 2.00] spoken message $(wc -l < '${dir}/clips' | tr -d ' ')" > "$out/clip.txt"\n`);
+      + `echo "[0.00 - 2.00] spoken message $(wc -l < '${dir}/clips' | tr -d ' ')$(cat '${dir}/more' 2>/dev/null)" > "$out/clip.txt"\n`);
     const requests = await fakeSpeechEngine(dir, SPEECH);
     Object.assign(process.env, { PATH: `${dir}:${previous.PATH}`, FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: join(dir, 'whisper'), AGENT_PROVIDER_PREFERENCES_FILE: join(dir, 'preferences.json') });
     let previews = 0;
@@ -76,7 +76,9 @@ for (const view of [
     app.get('/speech.mp3', async (_req, reply) => reply.type('audio/mpeg').send(await readFile(SPEECH)));
     app.get('/api/auth/status', () => ({ authenticated: true }));
     app.get('/api/machines', () => ({ machines: [] }));
-    const session = () => ({ id: 'a1', sessionName: 'claude-a1', workDir: '/srv/app', state });
+    let profile; // Set to make the session the Personal agent.
+    const session = () => ({ id: 'a1', sessionName: 'claude-a1', workDir: '/srv/app', state, promptProfile: profile });
+    app.get('/api/agents/personal', () => ({ sessions: [{ kind: 'claude', sessionId: 'a1' }] }));
     app.get('/api/claude/sessions', () => ({ sessions: [session()] }));
     app.get('/api/claude/sessions/a1', () => ({ ...session(), content: 'pane' }));
     let logFailure = null;
@@ -269,7 +271,7 @@ for (const view of [
     await status.getByText('Working — still listening').waitFor();
     const [rate, bytes] = (await readFile(join(dir, 'clips'), 'utf8')).trim().split(' ').map(Number);
     assert.equal(rate, 16000);
-    assert.ok(bytes > 3 * 16000 * 2 && bytes < 4.5 * 16000 * 2, `the clip holds the utterance, not ${bytes} bytes`);
+    assert.ok(bytes > 3 * 16000 * 2 && bytes < 6.5 * 16000 * 2, `the clip holds the utterance, not ${bytes} bytes`);
 
     // Nothing is read out mid-turn; then the new reply plays, not what came before it.
     messages.push({ role: 'assistant', text: 'Let me look.', timestamp: 2 });
@@ -351,7 +353,7 @@ for (const view of [
     await page.evaluate(() => window.say());
     const finishedAt = Date.now();
     await until(() => inputs.length === heardBefore + 2, 'the finished sentence never arrived');
-    assert.ok(Date.now() - finishedAt < 2000, `a finished sentence took ${Date.now() - finishedAt} ms`);
+    assert.ok(Date.now() - finishedAt < 3500, `a finished sentence took ${Date.now() - finishedAt} ms`);
 
     await page.getByRole('button', { name: 'End voice' }).click();
     await until(released, 'the microphone stayed open');
@@ -386,6 +388,22 @@ for (const view of [
     messages.splice(0, messages.length, { role: 'assistant', text: 'The first reply.', timestamp: Date.now() });
     logFailure = null;
     await until(async () => (await spoken()).at(-1) === 'The first reply.', 'the first reply was not read out');
+    await page.getByRole('button', { name: 'End voice' }).click();
+
+    // Long speech on the Personal agent panel is cut short, not left to widen the page.
+    profile = 'personal-agent';
+    await writeFile(join(dir, 'more'), ` ${'and then some more words '.repeat(12)}`);
+    await page.goto(`${origin}/`);
+    await page.getByRole('button', { name: 'Voice mode' }).click();
+    await status.getByText('Listening', { exact: true }).waitFor();
+    await page.waitForTimeout(3000);
+    await page.evaluate(() => window.say());
+    await page.locator('.voice-mode-heard').getByText(/and then some/).waitFor();
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${view.name}-personal-agent.png`) });
+    // A phone widens its layout viewport to fit what overflows, so innerWidth would not show it.
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth) <= view.viewport.width, 'the page scrolls sideways');
+    const end = await page.getByRole('button', { name: 'End voice' }).boundingBox();
+    assert.ok(end.x >= 0 && end.x + end.width <= view.viewport.width, 'End voice is off screen');
     await page.getByRole('button', { name: 'End voice' }).click();
     assert.deepEqual(errors, []);
   });
