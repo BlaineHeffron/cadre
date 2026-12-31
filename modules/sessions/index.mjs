@@ -762,10 +762,13 @@ async function observeSessionEvidence(id, meta = {}, content = '', now = Date.no
   // readNativeHookState false (no fleet hook reporter) but still has transcripts.
   if (processLifecycle === 'running') {
     // A running Codex can move to another conversation (/clear, /new), so look again each observer tick.
-    if (config.id === 'codex' && now - (rolloutCheckedAt.get(id) || 0) >= TRANSCRIPT_OBSERVER_CADENCE_MS) {
-      rolloutCheckedAt.set(id, now);
-      if (await refreshSessionCliMetadata(id, meta, null, true)) await persistSessions();
-      meta = sessions.get(id) || meta;
+    // Listing rows omit the stored sandbox and transcript path, which both the scan and the read need.
+    if (config.id === 'codex') {
+      if (now - (rolloutCheckedAt.get(id) || 0) >= TRANSCRIPT_OBSERVER_CADENCE_MS) {
+        rolloutCheckedAt.set(id, now);
+        if (await refreshSessionCliMetadata(id, { ...meta, ...sessions.get(id) }, null, true)) await persistSessions();
+      }
+      meta = { ...meta, ...sessions.get(id) };
     }
     const transcriptPath = await resolveSessionTranscriptPath(id, meta);
     if (transcriptPath) {
@@ -1858,6 +1861,7 @@ function forgetSession(id) {
   lastHookedStates.delete(id);
   stateCache.delete(id);
   processEvidenceCache.delete(id);
+  rolloutCheckedAt.delete(id);
   resetSessionPolling(id);
   for (const key of paneCache.keys()) if (key.startsWith(`${id}:`)) paneCache.delete(key);
   const trackerId = canonicalSessionStateId(config.id, id);
