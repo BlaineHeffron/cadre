@@ -225,6 +225,20 @@ it('sends every unread turn of a Codex conversation the session returned to', as
   });
 });
 
+it('sends a turn a Codex fork took in the second it was made', async () => {
+  await relaying('codex', async ({ path, workDir, start, say, expect }) => {
+    await start('a');
+    await say('a', 'A', 10);
+    await expect('a', 'A');
+    const fork = providers.codex.header('forked', workDir, at(15.1));
+    fork.payload.forked_from_id = 'a';
+    await writeFile(path('forked'), line([fork, ...providers.codex.reply('A', 10)]));
+    await say('forked', 'new1', 15.9);
+    await say('forked', 'new2', 30);
+    await expect('forked', 'new1\n\nnew2');
+  });
+});
+
 for (const way of ['resume', 'return', 'fork']) {
   it(`sends every turn a Codex ${way} took before the relay saw it`, async () => {
     await relaying('codex', async ({ path, workDir, start, say, expect }) => {

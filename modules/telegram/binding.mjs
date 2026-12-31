@@ -423,9 +423,10 @@ async function rolloutSwitchOffset(filePath, previous) {
     }
   }
   const { turns, meta, end } = await rolloutTurns(filePath);
-  // A fork's own first turn takes a user, so it cannot start in the second the fork was made.
-  const copiedBy = meta.forked_from_id ? Math.floor(Date.parse(meta.timestamp) / 1000) : -Infinity;
-  const own = turns.find((turn) => !(turn.writtenMs <= since) && !(turn.startedAt <= copiedBy) && !delivered.has(turn.id));
+  // A copy was started before the fork was made, or written before it; start times are whole seconds.
+  const forkedMs = meta.forked_from_id ? Date.parse(meta.timestamp) : NaN;
+  const own = turns.find((turn) => !(turn.writtenMs <= since) && !(turn.writtenMs < forkedMs)
+    && !(turn.startedAt < Math.floor(forkedMs / 1000)) && !delivered.has(turn.id));
   return own?.offset ?? end;
 }
 
