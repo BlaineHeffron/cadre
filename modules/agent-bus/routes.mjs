@@ -455,11 +455,11 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     const owner = snapshot.thread.createdBy;
     // An agent's plain room_send, when 2+ other agents could hear it, reaches only those it replies to, names, or all on @all.
     // Owners, task rooms, Cadre notices, cloud relays and the dashboard still broadcast.
-    const peers = snapshot.thread.participants.filter((item) => adapters[item.kind] && participantKey(item) !== participantKey(from));
-    const addressedOnly = agentSend && resolvedType !== 'result' && peers.length > 1 && !managed
-      && !threadHasOwner(snapshot.thread, from) && !/(^|\s)@all\b/i.test(body);
     const named = (id) => new RegExp(`(^|[^\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(body);
-    const addressed = (item) => (parent?.threadId === threadId && participantKey(parent.from) === participantKey(item)) || named(item.sessionId);
+    const peers = snapshot.thread.participants.filter((item) => adapters[item.kind] && !adapters[item.kind].addressed && participantKey(item) !== participantKey(from));
+    const addressedOnly = agentSend && resolvedType !== 'result' && peers.length > 1 && !managed
+      && !threadHasOwner(snapshot.thread, from) && !named('@all');
+    const addressed = (item) => (parent?.threadId === snapshot.thread.id && participantKey(parent.from) === participantKey(item)) || named(item.sessionId);
     const targets = snapshot.thread.participants.filter((item) => adapters[item.kind]
       && participantKey(item) !== participantKey(from)
       && (adapters[item.kind].addressed?.(app, item.sessionId, { from, body, parent }) ?? (!addressedOnly || addressed(item)))).map(participantRef);
@@ -467,7 +467,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     const ownerOutside = adapters[owner?.kind] && !threadHasParticipant(snapshot.thread, owner) && participantKey(owner) !== participantKey(from);
     if (ownerOutside && resolvedType === 'result') targets.push(participantRef(owner));
     const ownerMissed = ownerOutside && resolvedType !== 'result'
-      && (body.includes(owner.sessionId) || (parent?.threadId === threadId && participantKey(parent.from) === participantKey(owner)));
+      && (body.includes(owner.sessionId) || (parent?.threadId === snapshot.thread.id && participantKey(parent.from) === participantKey(owner)));
     const record = await store.createMessage({ threadId, from: participantRef(from), targets, type: resolvedType, body,
       replyTo, idempotencyKey, metadata: { ...(metadata || {}), ...(summary !== undefined ? { summary } : {}), ...(snapshot.thread.metadata?.dm ? { dm: true } : {}) } });
     broadcast(wsManager, `agent-bus:thread:${threadId}`, 'message_created', { message: record.message, deliveries: record.deliveries });

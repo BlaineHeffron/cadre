@@ -93,7 +93,8 @@ test('with three participants a plain message reaches only those it addresses', 
   assert.deepEqual(targets(await send('see team@all.com and codex-10', participants[0])), []);
   const asked = await send('Question', outsider);
   assert.deepEqual(targets(await send('Answer', participants[0], { reply_to: asked.message_id })), [outsider]);
-  assert.deepEqual(targets(await send('@all heads up', participants[0])), [participants[1], outsider]);
+  assert.deepEqual(targets(await send('**@all** heads up', participants[0])), [participants[1], outsider]);
+  assert.deepEqual(targets(await send('see @all-hands', participants[0])), []);
   assert.deepEqual(targets(await send('Done', participants[0], { type: 'result' })), [participants[1], outsider, owner]);
   assert.deepEqual(targets(await send('Owner note', owner)), three);
 });
