@@ -36,11 +36,10 @@ async function relaying(runtime, run) {
     await mkdir(dir, { recursive: true });
     const session = { id: 'moved', tmuxSession: `${runtime}-moved`, workDir, runtime };
     const sent = [];
-    let clock = 0;
     const relay = () => new TelegramRelayLoop({
       sender: { async deliver({ text }) { sent.push(text); return { msgId: sent.length }; } },
       sentStore: buildSentStore({ stateDir: root }),
-      bindingStore: buildBindingStore({ stateDir: root, now: () => clock }),
+      bindingStore: buildBindingStore({ stateDir: root }),
       listSessions: async () => [session],
       bindingDeps: { codexSessionsDir: join(root, 'codex'), piAgentDir: join(root, 'agent') },
       agentBusStatePaths: [],
@@ -49,7 +48,6 @@ async function relaying(runtime, run) {
     const path = (id) => provider.path(dir, id);
     // Appends a record and dates the file then, as a live transcript is.
     const write = async (id, record, second) => {
-      clock = Math.max(clock, Date.parse(at(second)));
       await appendFile(path(id), line(record));
       await utimes(path(id), new Date(at(second)), new Date(at(second)));
     };
@@ -105,9 +103,67 @@ it('follows a Codex session across conversations, sending each reply once', asyn
     const fork = providers.codex.header('forked', workDir);
     fork.payload.forked_from_id = 'first';
     fork.payload.timestamp = at(60);
-    await writeFile(path('forked'), line([fork, ...providers.codex.reply('first reply', 10), ...providers.codex.reply('older history', 55)]));
+    await writeFile(path('forked'), line([fork, ...providers.codex.reply('first reply', 10), ...providers.codex.reply('older history', 35)]));
     await say('forked', 'after fork', 61);
     await expect('forked', 'after fork');
+  });
+});
+
+const lateWrite = (second) => [{ type: 'event_msg', timestamp: at(second), payload: { type: 'token_count' } }, second];
+
+it('keeps the first reply of a Codex conversation the relay reaches late', async () => {
+  await relaying('codex', async ({ start, say, write, expect }) => {
+    await start('a');
+    await say('a', 'A', 10);
+    await expect('a', 'A');
+    await start('b');
+    await say('b', 'B', 20);
+    await start('c');
+    await say('c', 'C', 22);
+    await write('b', ...lateWrite(25));
+    await expect('b', 'B');
+    await expect('c', 'C');
+  });
+});
+
+it('binds the current Codex conversation first even when an older rollout is newer', async () => {
+  await relaying('codex', async ({ start, say, write, expect }) => {
+    await start('a');
+    await say('a', 'A', 10);
+    await start('b');
+    await say('b', 'B', 20);
+    await write('a', ...lateWrite(25));
+    await expect('b', 'B');
+  });
+});
+
+it('skips what a left Codex conversation gained before the session returned to it', async () => {
+  await relaying('codex', async ({ start, say, expect }) => {
+    await start('a');
+    await say('a', 'A', 10);
+    await expect('a', 'A');
+    await start('b');
+    await say('b', 'B', 20);
+    await expect('b', 'B');
+    await say('a', 'away', 25);
+    await say('b', 'B2', 30);
+    await expect('b', 'B2');
+    await say('a', 'new', 40);
+    await expect('a', 'new');
+  });
+});
+
+it('skips the history of a resumed Codex conversation written after the relay bound', async () => {
+  await relaying('codex', async ({ start, say, expect }) => {
+    await start('a');
+    await say('a', 'A', 10);
+    await expect('a', 'A');
+    await start('b');
+    await say('b', 'history', 20);
+    await say('a', 'A2', 30);
+    await expect('a', 'A2');
+    await say('b', 'new', 40);
+    await expect('b', 'new');
   });
 });
 

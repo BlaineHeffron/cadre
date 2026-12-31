@@ -384,25 +384,36 @@ async function resolveOriginator(session, deps, conversation = '') {
 
 export const resolveCodexRollout = (session, codexSessionsDir) => resolveOriginator({ ...session, runtime: 'codex' }, normalizeDeps({ codexSessionsDir }));
 
-/**
- * Where a rollout's own output begins after a switch: its first turn started since `sinceMs` and since the rollout was
- * created. A resume keeps its older turns ahead of that, and a fork copies them in with their original start times.
- */
-async function rolloutSwitchOffset(filePath, sinceMs) {
-  let offset = 0;
-  let floor = 0;
-  for (const line of (await readFile(filePath, 'utf8')).split('\n').slice(0, -1)) {
-    let record = null;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      // A malformed line starts no turn.
+/** A rollout's turns as `[byte offset, start second]`, and the end of its last complete line. */
+async function rolloutTurns(filePath) {
+  const turns = [];
+  let end = 0;
+  for (const line of (await readFile(filePath, 'utf8').catch(() => '')).split('\n').slice(0, -1)) {
+    if (line.includes('"task_started"')) {
+      try {
+        const { payload } = JSON.parse(line);
+        if (payload?.type === 'task_started') turns.push([end, payload.started_at]);
+      } catch {
+        // A malformed line starts no turn.
+      }
     }
-    floor ||= Math.floor(Math.max(sinceMs, Date.parse(record?.payload?.timestamp) || 0) / 1000);
-    if (record?.payload?.type === 'task_started' && record.payload.started_at >= floor) break;
-    offset += Buffer.byteLength(line) + 1;
+    end += Buffer.byteLength(line) + 1;
   }
-  return offset;
+  return { turns, end };
+}
+
+/**
+ * Where a rollout's own output begins after a switch: its first turn newer than every turn in the rollouts the session
+ * left. A resume keeps older turns ahead of that, and a fork copies them in with their original start times.
+ */
+async function rolloutSwitchOffset(filePath, previous) {
+  let since = 0;
+  for (const other of [previous.transcript_path, ...Object.keys(previous.left || {})]) {
+    if (other === filePath) continue;
+    for (const [, startedAt] of (await rolloutTurns(other)).turns) since = Math.max(since, startedAt);
+  }
+  const { turns, end } = await rolloutTurns(filePath);
+  return turns.find(([, startedAt]) => startedAt > since)?.[0] ?? end;
 }
 
 async function resolveHook(session, deps) {
@@ -582,22 +593,22 @@ export async function resolveBinding(session = {}, { previous = null, liveTenant
   if (hooked && hooked.path !== text(previous?.transcript_path)) return hooked;
 
   // A running Codex's registry id follows its conversation, so a binding to another one is stale.
-  const moved = runtime === 'codex' && session.cliSessionId && previous?.cli_session_id
-    && session.cliSessionId !== previous.cli_session_id;
-  // After a switch only the current conversation will do, by its stamp or its hook: no scan that reads whole rollouts.
-  if (moved) {
-    let current = await resolveOriginator(session, resolvedDeps, session.cliSessionId);
+  const conversation = runtime === 'codex' ? text(session.cliSessionId) : '';
+  const moved = conversation && previous?.cli_session_id && conversation !== previous.cli_session_id;
+  const reused = moved ? null : await reusePrevious(previous, session);
+  if (reused) return reused;
+
+  // A late write can leave another rollout the newest, so that conversation comes first, by its stamp or its hook.
+  if (conversation) {
+    let current = await resolveOriginator(session, resolvedDeps, conversation);
     if (!current) {
       const hook = await resolveHook(session, resolvedDeps);
-      if (hook?.cliSessionId === session.cliSessionId) current = hook;
+      if (hook?.cliSessionId === conversation) current = hook;
     }
-    if (!current) return refused('not_found');
-    if (previous.left?.[current.path]) return current;
-    return { ...current, startOffset: await rolloutSwitchOffset(current.path, Number(previous.bound_at_ms) || 0) };
+    if (current) return moved ? { ...current, startOffset: await rolloutSwitchOffset(current.path, previous) } : current;
+    // A switched or stamped session waits for it rather than read another, or every whole rollout on each tick.
+    if (moved || await resolveOriginator(session, resolvedDeps)) return refused('not_found');
   }
-
-  const reused = await reusePrevious(previous, session);
-  if (reused) return reused;
 
   const resolvers = [
     () => resolveCliSessionId(session, resolvedDeps),
