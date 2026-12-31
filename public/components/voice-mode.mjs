@@ -68,6 +68,7 @@ function openVoice({ onText, onStatus, onError }) {
   const speak = (text) => {
     const { signal } = replies;
     speech = speech.then(async () => {
+      if (signal.aborted) return; // Stopped while it was queued, so it is never synthesized.
       onStatus({ preparing: true });
       const parts = [fetchPart(text, 0)];
       for (let part = 0; part < parts.length; part += 1) {
@@ -85,7 +86,7 @@ function openVoice({ onText, onStatus, onError }) {
         if (signal.aborted) return;
       }
     }).catch((error) => {
-      if (closed) return;
+      if (signal.aborted) return; // Stopped or ended, so its failure is not news.
       failureTone();
       onError(error);
     }).finally(() => {
@@ -171,20 +172,31 @@ export const BUSY = ['working', 'thinking', 'awaiting_response'];
 const VOICE_NOTE = '(Voice mode: answer briefly before using tools; hand long work to subagents or background tasks.)';
 const replyKey = (reply) => (reply ? `${reply.timestamp} ${reply.text}` : '');
 
-// How VoiceMode reads a session: the assistant messages at the end of its log.
+const writtenAt = (message) => new Date(message?.timestamp ?? 0).getTime();
+
+// How VoiceMode reads a session: the messages in its log after `last`, oldest first; without one, the end of the log.
 export const sessionVoice = (apiBase, id) => ({
-  loadReplies: async () => {
-    const { messages } = await api.get(`${apiBase}/sessions/${id}/transcript?limit=20`).catch((error) => {
-      if (error.code === 'transcript_not_found') return {}; // No log yet, so no reply.
+  loadMessages: async (last) => {
+    const page = (before = '') => api.get(`${apiBase}/sessions/${id}/transcript?limit=20${before && `&before=${before}`}`);
+    let { messages = [], start } = await page().catch((error) => {
+      if (error.code === 'transcript_not_found') return {}; // No log yet, so no messages.
       throw error;
     });
-    return messages?.filter((message) => message.role === 'assistant') ?? [];
+    if (!last) return messages;
+    const seen = () => messages.findLastIndex((message) => replyKey(message) === replyKey(last));
+    // Back a page at a time to `last`. In a log that replaced its own, older times end the search, so no history is replayed.
+    while (seen() < 0 && start > 0 && writtenAt(messages[0]) >= writtenAt(last)) {
+      const older = await page(start);
+      messages = [...older.messages, ...messages];
+      start = older.start;
+    }
+    return seen() < 0 ? messages.filter((message) => writtenAt(message) > writtenAt(last)) : messages.slice(seen() + 1);
   },
 });
 
-// Hands-free conversation with a session while mounted. loadReplies() resolves to its latest assistant messages, oldest
-// first. Each one that appears is read out, mid-turn or not; those there at the start are not.
-export function VoiceMode({ status, loadReplies, onText, onEnd, onActivity }) {
+// Hands-free conversation with a session while mounted. loadMessages() is sessionVoice's. Each assistant message that
+// appears is read out, mid-turn or not; those there at the start are not.
+export function VoiceMode({ status, loadMessages, onText, onEnd, onActivity }) {
   const [activity, setActivity] = useState({ starting: true });
   const [heard, setHeard] = useState('');
   const voice = useRef(null);
@@ -210,17 +222,13 @@ export function VoiceMode({ status, loadReplies, onText, onEnd, onActivity }) {
     const awake = navigator.wakeLock?.request('screen').catch(() => null);
     // The session log, not the pushed status, says what is new: it has each message as soon as the session writes it.
     (async () => {
-      let last; // The newest message queued. Unset until the log is read once: a failed read must not make old ones look new.
+      let last; // The newest message read. Unset until the log is read once: a failed read must not make old ones look new.
       for (; voice.current === session; await sleep(1000)) {
         try {
-          const replies = await loadReplies();
+          const messages = await loadMessages(last);
           if (voice.current !== session) return;
-          if (last !== undefined) {
-            const seen = replies.findLastIndex((reply) => replyKey(reply) === last);
-            // If the last one has left the page, or the log was replaced, only the newest is news.
-            for (const reply of seen < 0 && last ? replies.slice(-1) : replies.slice(seen + 1)) session.speak(reply.text);
-          }
-          last = replyKey(replies.at(-1)) || last || '';
+          if (last) for (const { role, text } of messages) if (role === 'assistant') session.speak(text);
+          last = messages.at(-1) ?? last ?? {}; // {} is before everything.
         } catch { /* A failed read: the next look retries. */ }
       }
     })();

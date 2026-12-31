@@ -24,7 +24,7 @@ for (const view of [
   { name: 'desktop', viewport: { width: 1280, height: 800 } },
   { name: 'phone', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
 ]) {
-  test(`${view.name}: a spoken message reaches the session, its reply is spoken, and talking stops it`, { skip: !process.env.CHROMIUM_BIN, timeout: 150000 }, async (t) => {
+  test(`${view.name}: a spoken message reaches the session, its reply is spoken, and talking stops it`, { skip: !process.env.CHROMIUM_BIN, timeout: 210000 }, async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'cadre-voice-mode-'));
     const previous = { ...process.env };
     const app = Fastify();
@@ -85,7 +85,12 @@ for (const view of [
     let logFailure = null;
     let failedReads = 0;
     app.get('/api/claude/sessions/a1/transcript', (req, reply) => {
-      if (!logFailure) return { text: 'log', messages };
+      if (!logFailure) {
+        // Paged as the real route pages, with an index for the byte offset.
+        const end = Number(req.query.before ?? messages.length);
+        const start = Math.max(end - Number(req.query.limit ?? end), 0);
+        return { text: 'log', messages: messages.slice(start, end), start };
+      }
       if (req.query.limit === '20') failedReads += 1;
       return reply.code(logFailure.status).send({ error: 'No log', code: logFailure.code });
     });
@@ -302,11 +307,14 @@ for (const view of [
 
     // A turn too short to be pushed as working is read out too, and the button stops it.
     state = { ...state, status: 'ready' };
-    messages.push({ role: 'assistant', text: 'Banana.', timestamp: Date.now() });
+    messages.push({ role: 'assistant', text: 'Banana.', timestamp: Date.now() }, { role: 'assistant', text: 'Never said.', timestamp: Date.now() + 1 });
     await until(() => page.evaluate(() => window.audible()), 'the short turn was missed');
     assert.deepEqual((await requests()).at(-1), { text: 'Banana.', voice: 'bf_emma' });
     await page.getByRole('button', { name: 'Stop speaking' }).click();
     await until(async () => !(await page.evaluate(() => window.audible())), 'Stop did not stop the reply');
+    // What was queued behind it is dropped before it is synthesized; the replies after it below are spoken.
+    await page.waitForTimeout(1500);
+    assert.ok(!(await spoken()).includes('Never said.'), 'a stopped reply was still synthesized');
 
     // A reply that cannot be spoken is shown and heard to fail, and the next one is spoken.
     finishTurn('This one is unspeakable.');
@@ -397,6 +405,23 @@ for (const view of [
     messages.splice(0, messages.length, { role: 'assistant', text: 'The first reply.', timestamp: Date.now() });
     logFailure = null;
     await until(async () => (await spoken()).at(-1) === 'The first reply.', 'the first reply was not read out');
+
+    // Replies found in one look are all read out in order, even when the last one read has left the newest page.
+    const before = (await spoken()).length;
+    const now = Date.now();
+    messages.push({ role: 'assistant', text: 'Second reply.', timestamp: now },
+      ...Array.from({ length: 45 }, (_, i) => ({ role: 'user', text: `Queued ${i}.`, timestamp: now + i })),
+      { role: 'assistant', text: 'Third reply.', timestamp: now + 100 });
+    // Each plays for 11 seconds before the next is prepared.
+    await until(async () => (await spoken()).at(-1) === 'Second reply.', 'the earlier reply was dropped');
+    await until(async () => (await spoken()).at(-1) === 'Third reply.', 'the later reply was not read out');
+    assert.deepEqual((await spoken()).slice(before), ['Second reply.', 'Third reply.']);
+
+    // A log that replaces this one brings copies of old messages, which stay unread.
+    messages.splice(0, messages.length, { role: 'assistant', text: 'Copied history.', timestamp: 1 },
+      { role: 'assistant', text: 'After the clear.', timestamp: Date.now() + 200 });
+    await until(async () => (await spoken()).at(-1) === 'After the clear.', 'the replaced log was not read');
+    assert.deepEqual((await spoken()).slice(before), ['Second reply.', 'Third reply.', 'After the clear.']);
     await page.getByRole('button', { name: 'End voice' }).click();
 
     // Long speech on the Personal agent panel is cut short, not left to widen the page.

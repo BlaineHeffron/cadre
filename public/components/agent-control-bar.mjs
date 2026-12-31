@@ -76,7 +76,7 @@ export function AgentControlBar({
   keys = null,
   // While the bar offers answers, show only those, not the composer.
   answersOnly = false,
-  // Hands-free voice mode: { id, loadReplies, onText }. It ends when the page moves to another session.
+  // Hands-free voice mode: { id, loadMessages, onText }. It ends when the page moves to another session.
   voice = null,
 }) {
   const descriptor = providerDescriptor(provider);
@@ -226,7 +226,7 @@ export function AgentControlBar({
       ${keys && showKeys.value ? keys : null}
 
       ${voiceOn ? html`
-        <${VoiceMode} status=${sessionStatus} loadReplies=${voice.loadReplies} onText=${voice.onText} onEnd=${() => { voiceSession.value = ''; }} />
+        <${VoiceMode} status=${sessionStatus} loadMessages=${voice.loadMessages} onText=${voice.onText} onEnd=${() => { voiceSession.value = ''; }} />
       ` : null}
 
       ${answersOnly && answering ? null : html`<form class="control-row-compose" onSubmit=${handleSubmit}>
