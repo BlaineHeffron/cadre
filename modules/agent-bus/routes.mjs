@@ -452,10 +452,14 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
       return { statusCode: 200, payload: { message: duplicate, deliveries: (snapshot.deliveries || []).filter((item) => item.messageId === duplicate.id), deduped: true } };
     }
     const parent = replyTo ? store.getMessage(replyTo) : null;
+    const owner = snapshot.thread.createdBy;
+    // With 3+ participants, a participant's plain message reaches only those it replies to, names, or all on @all.
+    const addressedOnly = resolvedType !== 'result' && snapshot.thread.participants.length > 2
+      && threadHasParticipant(snapshot.thread, from) && !/@all\b/i.test(body);
+    const addressed = (item) => (parent && participantKey(parent.from) === participantKey(item)) || body.includes(item.sessionId);
     const targets = snapshot.thread.participants.filter((item) => adapters[item.kind]
       && participantKey(item) !== participantKey(from)
-      && (adapters[item.kind].addressed?.(app, item.sessionId, { from, body, parent }) ?? true)).map(participantRef);
-    const owner = snapshot.thread.createdBy;
+      && (adapters[item.kind].addressed?.(app, item.sessionId, { from, body, parent }) ?? (!addressedOnly || addressed(item)))).map(participantRef);
     // The owner is not a participant; it receives only results in this room.
     const ownerOutside = adapters[owner?.kind] && !threadHasParticipant(snapshot.thread, owner) && participantKey(owner) !== participantKey(from);
     if (ownerOutside && resolvedType === 'result') targets.push(participantRef(owner));
@@ -470,7 +474,8 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     }));
     return { statusCode: 200, payload: { message: record.message,
       deliveries: record.deliveries.map((item) => store.getDelivery(item.id) || item),
-      ...(ownerMissed ? { warning: 'owner not a recipient; use type=result or agent_dm' } : {}) } };
+      ...(ownerMissed ? { warning: 'owner not a recipient; use type=result or agent_dm' }
+        : addressedOnly && !targets.length ? { warning: 'no recipients; reply to or name a participant, or write @all' } : {}) } };
   }
 
   app.post('/api/agent-bus/messages', { schema: { body: bodySchema({ threadId: string(ID_MAX, 1), from: agentRef,

@@ -487,7 +487,7 @@ export function buildAgentBusMcpServer({
     },
     {
       name: 'room_send',
-      description: 'Post in any non-DM room without subscribing; DMs require membership. Owner gets only results: ask it via a needs-decision result. Summary: <merged|ready|blocked|needs-decision> · PR #n · <one line>. Returns message_id, delivery_count, failed_targets.',
+      description: 'Post in any non-DM room without subscribing; DMs require membership. Owner gets only results: ask it via a needs-decision result. With 3+ participants, a plain message reaches only those it replies to or names by session id, or all on @all. Summary: <merged|ready|blocked|needs-decision> · PR #n · <one line>. Returns message_id, delivery_count, failed_targets.',
       inputSchema: { type: 'object', properties: {
         thread_id: { type: 'string' }, body: { type: 'string' }, summary: { type: 'string', maxLength: 200 }, reply_to: { type: 'string' },
         type: { type: 'string', enum: ['message', 'result'] },

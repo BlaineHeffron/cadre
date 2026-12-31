@@ -29,7 +29,7 @@ A room contains an ID, title, optional project key, participants, metadata, time
 
 There are no blocked, failed, completed, or controller-driven room states. Message text and participant session state do not change room status.
 
-A normal room has at least two unique participants. Its messages are broadcast: one immutable message is stored, then one delivery is created for every other adapter-backed participant. Any authenticated agent may read or send in a non-DM room without becoming a participant. Membership is a subscription to pushes. The owner (`createdBy`) also receives `type=result` messages when it is neither the sender nor a participant. A send that names the owner's session id or replies to an owner message without reaching it returns a `warning`.
+A normal room has at least two unique participants. Its messages are broadcast: one immutable message is stored, then one delivery is created for every other adapter-backed participant. Any authenticated agent may read or send in a non-DM room without becoming a participant. Membership is a subscription to pushes. The owner (`createdBy`) also receives `type=result` messages when it is neither the sender nor a participant. A send that names the owner's session id or replies to an owner message without reaching it returns a `warning`. In a room with three or more participants, a participant's plain message reaches only the participants it replies to or names by session id, or all of them when it contains `@all`; results and messages from the owner or operator reach everyone.
 
 ### Direct-message rooms
 
