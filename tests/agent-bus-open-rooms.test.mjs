@@ -74,7 +74,7 @@ test('only results reach the unsubscribed owner; replies to it and other message
   assert.deepEqual(targets(reply.structuredContent.message_id), [participants[1]]);
   assert.deepEqual(targets(result.structuredContent.message_id), [participants[1], owner]);
   assert.deepEqual(targets(plain.structuredContent.message_id), [participants[1]]);
-  assert.equal(reply.structuredContent.warning, undefined);
+  assert.match(reply.structuredContent.warning, /owner not a recipient/);
   assert.equal(plain.structuredContent.warning, undefined);
   assert.deepEqual(targets(named.structuredContent.message_id), [participants[0]]);
   assert.match(named.structuredContent.warning, /owner not a recipient/);

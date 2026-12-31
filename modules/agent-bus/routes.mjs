@@ -459,7 +459,8 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     // The owner is not a participant; it receives only results in this room.
     const ownerOutside = adapters[owner?.kind] && !threadHasParticipant(snapshot.thread, owner) && participantKey(owner) !== participantKey(from);
     if (ownerOutside && resolvedType === 'result') targets.push(participantRef(owner));
-    const ownerMissed = ownerOutside && resolvedType !== 'result' && body.includes(owner.sessionId);
+    const ownerMissed = ownerOutside && resolvedType !== 'result'
+      && (body.includes(owner.sessionId) || (parent?.threadId === threadId && participantKey(parent.from) === participantKey(owner)));
     const record = await store.createMessage({ threadId, from: participantRef(from), targets, type: resolvedType, body,
       replyTo, idempotencyKey, metadata: { ...(metadata || {}), ...(summary !== undefined ? { summary } : {}), ...(snapshot.thread.metadata?.dm ? { dm: true } : {}) } });
     broadcast(wsManager, `agent-bus:thread:${threadId}`, 'message_created', { message: record.message, deliveries: record.deliveries });
