@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { config } from '../../config.mjs';
+import { engineWorker } from '../../lib/engine-worker.mjs';
 import { SPEECH_VOICES } from '../../public/lib/speech-voices.mjs';
 import { buildAudioRecordingStore, safeAudioRecording } from './recordings.mjs';
 import { expandHomePath, pruneStaleAudio, scanAudioInbox } from './ingest.mjs';
@@ -166,10 +167,17 @@ function transcriptText(raw) {
     .join(' ');
 }
 
+// One engine process for every clip, so the model loads once. It starts with the first clip.
+const transcriber = engineWorker('transcription engine', TRANSCRIBE_SCRIPT, ['--serve']);
+
+export const stopTranscriber = transcriber.stop;
+// The engine config that hung instead of offering to serve: not probed again.
+let unservable;
+
 // Push-to-talk dictation: run one clip through the same engine config (FLEET_TRANSCRIBE_ENGINE,
-// FLEET_WHISPER_*) the inbox transcriber uses. The engine runs in its own process group; at the
-// deadline, on abort, or if anything in the group outlives the wrapper, the group gets TERM, then
-// KILL after five seconds, and cleanup waits until the group is gone.
+// FLEET_WHISPER_*) the inbox transcriber uses. An engine that cannot stay loaded runs once per clip,
+// in its own process group; at the deadline, on abort, or if anything in the group outlives the
+// wrapper, the group gets TERM, then KILL after five seconds, and cleanup waits until the group is gone.
 export async function transcribeClip(audio, ext, signal) {
   const dir = await mkdtemp(resolve(tmpdir(), 'cadre-ptt-'));
   let child;
@@ -185,14 +193,28 @@ export async function transcribeClip(audio, ext, signal) {
     })();
   };
   try {
-    await writeFile(resolve(dir, `clip.${ext}`), audio);
+    const clip = resolve(dir, `clip.${ext}`);
+    await writeFile(clip, audio);
+    const config = `${process.env.FLEET_TRANSCRIBE_ENGINE} ${process.env.FLEET_WHISPER_BIN}`;
+    if (config !== unservable) {
+      const engine = transcriber.start(120000, 10000);
+      const failure = await engine.ready.then(() => null, (error) => error);
+      if (!failure) {
+        signal?.throwIfAborted();
+        // A caller giving up does not stop the engine: reloading the model costs more than finishing.
+        return (await transcriber.send(engine, { audio: clip }, 120000)).text;
+      }
+      // Stopped for shutdown, or failed while loading: a per-clip run would load the model again.
+      if (engine.stopped || engine.serving) throw Object.assign(failure, { statusCode: engine.code === 3 ? 503 : 502 });
+      if (engine.mute) unservable = config;
+    }
+    signal?.throwIfAborted();
     child = spawn(TRANSCRIBE_SCRIPT, [], {
       env: { ...process.env, FLEET_AUDIO_INBOX: dir, FLEET_TRANSCRIBE_GLOB: `clip.${ext}`, FLEET_TRANSCRIBE_MIN_AGE_SEC: '0' },
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: true,
     });
     deadline = setTimeout(stop, 120000);
-    if (signal?.aborted) stop();
     signal?.addEventListener('abort', stop);
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr += chunk; });
@@ -204,7 +226,7 @@ export async function transcribeClip(audio, ext, signal) {
     clearTimeout(deadline);
     signal?.removeEventListener('abort', stop);
     // `close` only means the wrapper exited; an engine that dropped stderr can still be running.
-    if (group(0)) stop();
+    if (child && group(0)) stop();
     await stopping;
     await rm(dir, { recursive: true, force: true });
   }

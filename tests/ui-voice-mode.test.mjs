@@ -39,7 +39,7 @@ for (const view of [
 
     const executable = async (name, source) => { await writeFile(join(dir, name), source); await chmod(join(dir, name), 0o755); };
     await writeFile(join(dir, 'clips'), '');
-    await executable('whisper', `#!/bin/sh\nout=; for arg; do [ "$out" = next ] && out=$arg; [ "$arg" = --output_dir ] && out=next; done\n`
+    await executable('whisper', `#!/bin/sh\n[ "$1" = --serve ] && exit 1\nout=; for arg; do [ "$out" = next ] && out=$arg; [ "$arg" = --output_dir ] && out=next; done\n`
       + `od -An -tu4 -j24 -N4 "$1" | tr -d ' \\n' >> '${dir}/clips'; printf ' %s\\n' "$(wc -c < "$1")" >> '${dir}/clips'\n`
       + `echo "[0.00 - 2.00] spoken message $(wc -l < '${dir}/clips' | tr -d ' ')" > "$out/clip.txt"\n`);
     const requests = await fakeSpeechEngine(dir, SPEECH);

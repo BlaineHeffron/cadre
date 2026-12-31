@@ -35,7 +35,7 @@ import { buildGithubAgentRepoStore } from './modules/integrations/github-agents.
 import { cloudSessionsPlugin } from './modules/integrations/cloud-sessions-plugin.mjs';
 import { scheduledAgentsPlugin } from './modules/integrations/scheduled-agents-plugin.mjs';
 import { buildScheduledAgentStore, closeSessionVia, listEnabledAgentBackendKinds, lookupSessionStateVia } from './modules/integrations/scheduled-agents.mjs';
-import { audioPlugin, transcribeClip } from './modules/audio/index.mjs';
+import { audioPlugin, stopTranscriber, transcribeClip } from './modules/audio/index.mjs';
 import { quickCapturePlugin } from './modules/integrations/quick-capture.mjs';
 import { pushPlugin } from './modules/platform/push.mjs';
 import { researchWorkbenchPlugin } from './modules/integrations/research-workbench.mjs';
@@ -786,6 +786,7 @@ async function shutdown() {
   stopTelegramBridge();
   telegramRelayLoop?.stop();
   stopSpeechEngine(); // Also lets a request waiting on the engine finish, so `close` is not held up.
+  stopTranscriber();
   for (const server of [agentBusMcpHttpServer, tailnetMcpHttpServer].filter(Boolean)) {
     await new Promise((resolveClose) => server.close(resolveClose));
   }

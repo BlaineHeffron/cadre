@@ -12,6 +12,9 @@
 #   FLEET_WHISPER_DEVICE       faster-whisper device, default cpu
 #   FLEET_WHISPER_COMPUTE_TYPE faster-whisper compute type, default int8
 #
+# --serve keeps faster-whisper's model loaded and transcribes the clips named on stdin (see
+# lib/engine-worker.mjs); whisper-cli cannot stay loaded.
+#
 # Exits 3 when the engine is unavailable (binary, interpreter, or python package missing).
 
 set -euo pipefail
@@ -81,6 +84,11 @@ esac
 if (( check_only == 0 )) && ! command -v "$bin" >/dev/null 2>&1; then
   echo "$bin is required" >&2
   exit 3
+fi
+
+if [[ "${1:-}" == "--serve" ]]; then
+  [[ "$engine" == faster-whisper ]] || { echo "$engine cannot stay loaded" >&2; exit 1; }
+  exec "$bin" --serve --model "$model" --language "$lang" --device "$device" --compute_type "$compute_type"
 fi
 
 if [[ ! -d "$inbox" ]]; then

@@ -12,7 +12,7 @@ import { request } from 'node:http';
 import { realpath } from 'node:fs/promises';
 import { pruneStaleAudio, scanAudioInbox } from '../modules/audio/ingest.mjs';
 import { buildAudioRecordingStore } from '../modules/audio/recordings.mjs';
-import { audioPlugin } from '../modules/audio/index.mjs';
+import { audioPlugin, stopTranscriber, transcribeClip } from '../modules/audio/index.mjs';
 import { buildMonitorMcpServer } from '../modules/platform/monitor-mcp.mjs';
 
 const TEST_TOKEN = 'audio-recordings-test-token';
@@ -606,6 +606,124 @@ printf '# Transcript: clip.webm\n\nLanguage: en (0.99)\n\n[0.00 - 1.20] heard: %
     await app.close();
   });
 
+  // The repo faster-whisper CLI with a stand-in for the library: each load appends the worker's pid to
+  // `loads`, and a clip's bytes say what becomes of it.
+  it('keeps the faster-whisper model loaded, through a failed clip and a dead worker', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'dueno-ptt-warm-'));
+    tempDirs.push(dir);
+    const loads = join(dir, 'loads');
+    await writeFile(join(dir, 'faster_whisper.py'), `import os
+import time
+from types import SimpleNamespace
+
+class WhisperModel:
+    def __init__(self, model, **options):
+        with open(${JSON.stringify(loads)}, "a") as log:
+            log.write(f"{os.getpid()}\\n")
+        if os.environ.get("LOAD_FAILS"):
+            raise RuntimeError("bad device")
+        time.sleep(float(os.environ.get("LOAD_SECONDS", "0")))
+
+    def transcribe(self, path, **options):
+        with open(path) as clip:
+            said = clip.read()
+        if said == "die":
+            os._exit(1)
+        if said == "unreadable":
+            raise ValueError("cannot decode")
+        if said == "wordless":
+            raise ValueError()
+        print("library noise")
+        return [SimpleNamespace(start=0, end=1, text=f" {said} "), SimpleNamespace(start=1, end=2, text="again")], SimpleNamespace(language=None)
+`);
+    const app = await buildApp();
+    t.after(async () => { stopTranscriber(); await app.close(); });
+    const workers = async () => (await readFile(loads, 'utf8')).trim().split('\n').map(Number);
+    const say = (words) => post(app, { audio: `data:audio/webm;base64,${Buffer.from(words).toString('base64')}` });
+
+    await withEngineEnv({
+      FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: undefined, FLEET_TRANSCRIBE_PYTHON: 'python3', PYTHONPATH: dir,
+    }, async () => {
+      assert.equal(existsSync(loads), false); // nothing is loaded before the first clip
+      assert.deepEqual((await say('one')).json(), { text: 'one again' });
+      assert.deepEqual((await say('two')).json(), { text: 'two again' });
+      assert.equal((await say('unreadable')).statusCode, 502);
+      assert.equal((await say('wordless')).statusCode, 502); // an error with no message
+      assert.deepEqual((await say('three')).json(), { text: 'three again' });
+      const [first, ...more] = await workers();
+      assert.deepEqual(more, []);
+
+      assert.equal((await say('die')).statusCode, 502);
+      assert.deepEqual((await say('four')).json(), { text: 'four again' });
+      const [, second] = await workers();
+      assert.notEqual(second, first);
+
+      process.kill(second, 'SIGKILL'); // dies while idle
+      await waitFor(() => !alive(second));
+      await waitFor(async () => (await say('five')).statusCode === 200);
+      assert.equal((await workers()).length, 3);
+
+      const [, , third] = await workers();
+      stopTranscriber();
+      await waitFor(() => !alive(third));
+
+      // A load that fails is reported after one attempt, and the next clip tries again.
+      await withEngineEnv({ LOAD_FAILS: '1' }, async () => {
+        for (const loaded of [4, 5]) {
+          assert.equal((await say('six')).statusCode, 502);
+          assert.equal((await workers()).length, loaded);
+        }
+      });
+
+      // Stopped while the model loads (a shutdown): the clip fails, and nothing loads it again.
+      await withEngineEnv({ LOAD_SECONDS: '30' }, async () => {
+        const pending = say('six');
+        const answered = pending.then((res) => res.statusCode);
+        await waitFor(async () => (await workers()).length === 6);
+        stopTranscriber();
+        assert.equal(await answered, 502);
+        assert.equal((await workers()).length, 6);
+      });
+    });
+  });
+
+  it('starts no per-clip run for a caller that left while the engine was starting', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'dueno-ptt-left-'));
+    tempDirs.push(dir);
+    const probed = join(dir, 'probed');
+    const runs = join(dir, 'runs');
+    const engine = await executable(dir, 'no-serve-engine', `if [[ "$1" == --serve ]]; then touch ${JSON.stringify(probed)}; sleep 1; exit 1; fi
+touch ${JSON.stringify(runs)}`);
+    t.after(stopTranscriber);
+
+    await withEngineEnv({ FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: engine }, async () => {
+      const caller = new AbortController();
+      const failed = assert.rejects(transcribeClip(Buffer.from('words'), 'webm', caller.signal), { name: 'AbortError' });
+      await waitFor(() => existsSync(probed));
+      caller.abort();
+      await failed;
+      assert.equal(existsSync(runs), false);
+    });
+  });
+
+  it('runs an engine that hangs on --serve once per clip, and probes it only once', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'dueno-ptt-mute-'));
+    tempDirs.push(dir);
+    const probes = join(dir, 'probes');
+    const engine = await executable(dir, 'mute-engine', `if [[ "$1" == --serve ]]; then echo "$$" >> ${JSON.stringify(probes)}; exec sleep 60; fi
+while [[ $# -gt 0 ]]; do [[ "$1" == --output_dir ]] && out="$2"; shift; done
+echo '[0.00 - 1.00] per clip' > "$out/clip.txt"`);
+    const app = await buildApp();
+    t.after(async () => { stopTranscriber(); await app.close(); });
+
+    await withEngineEnv({ FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: engine }, async () => {
+      for (let i = 0; i < 2; i++) assert.deepEqual((await post(app, { audio: clip })).json(), { text: 'per clip' });
+      const [pid, ...more] = (await readFile(probes, 'utf8')).trim().split('\n').map(Number);
+      assert.deepEqual(more, []);
+      assert.equal(alive(pid), false);
+    });
+  });
+
   it('kills the engine process group and cleans up when the client disconnects', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dueno-ptt-disconnect-'));
     tempDirs.push(dir);
@@ -620,9 +738,10 @@ printf '# Transcript: clip.webm\n\nLanguage: en (0.99)\n\n[0.00 - 1.20] heard: %
       const started = join(dir, `started-${i}`);
       const engine = await executable(dir, `slow-engine-${i}`, `${trap}
 sleep 60 &
-echo "$! $1" > ${JSON.stringify(started)}
+echo "$! $6" > ${JSON.stringify(started)}
 wait`);
-      await withEngineEnv({ FLEET_TRANSCRIBE_ENGINE: 'faster-whisper', FLEET_WHISPER_BIN: engine }, async () => {
+      // whisper-cpp runs per clip; its sixth argument is the audio path.
+      await withEngineEnv({ FLEET_TRANSCRIBE_ENGINE: 'whisper-cpp', FLEET_WHISPER_BIN: engine }, async () => {
         const req = request({ port, host: '127.0.0.1', method: 'POST', path: '/api/audio/transcribe', headers: { ...authHeaders(), 'content-type': 'application/json' } });
         req.on('error', () => {});
         req.end(body);
