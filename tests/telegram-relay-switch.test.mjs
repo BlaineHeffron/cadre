@@ -8,12 +8,16 @@ import { buildBindingStore, piTranscriptDir } from '../modules/telegram/binding.
 import { recordHookPayload } from '../modules/agent/hook-events.mjs';
 
 const at = (second) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
-const line = (record) => `${JSON.stringify(record)}\n`;
+const line = (records) => [records].flat().map((record) => `${JSON.stringify(record)}\n`).join('');
 const providers = {
   codex: {
     path: (dir, id) => join(dir, `rollout-${id}.jsonl`),
     header: (id, workDir) => ({ type: 'session_meta', timestamp: at(0), payload: { id, session_id: id, cwd: workDir, originator: 'dueno-moved' } }),
-    reply: (text, second) => ({ type: 'response_item', timestamp: at(second), payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } }),
+    // A turn: its start, then the reply.
+    reply: (text, second) => [
+      { type: 'event_msg', timestamp: at(second), payload: { type: 'task_started', started_at: Date.parse(at(second)) / 1000 } },
+      { type: 'response_item', timestamp: at(second), payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } },
+    ],
   },
   pi: {
     path: (dir, id) => join(dir, `2026_${id}.jsonl`),
@@ -32,10 +36,11 @@ async function relaying(runtime, run) {
     await mkdir(dir, { recursive: true });
     const session = { id: 'moved', tmuxSession: `${runtime}-moved`, workDir, runtime };
     const sent = [];
+    let clock = 0;
     const relay = () => new TelegramRelayLoop({
       sender: { async deliver({ text }) { sent.push(text); return { msgId: sent.length }; } },
       sentStore: buildSentStore({ stateDir: root }),
-      bindingStore: buildBindingStore({ stateDir: root }),
+      bindingStore: buildBindingStore({ stateDir: root, now: () => clock }),
       listSessions: async () => [session],
       bindingDeps: { codexSessionsDir: join(root, 'codex'), piAgentDir: join(root, 'agent') },
       agentBusStatePaths: [],
@@ -44,13 +49,13 @@ async function relaying(runtime, run) {
     const path = (id) => provider.path(dir, id);
     // Appends a record and dates the file then, as a live transcript is.
     const write = async (id, record, second) => {
+      clock = Math.max(clock, Date.parse(at(second)));
       await appendFile(path(id), line(record));
       await utimes(path(id), new Date(at(second)), new Date(at(second)));
     };
     await run({
       path,
       write,
-      session,
       workDir,
       start: (id) => writeFile(path(id), line(provider.header(id, workDir))),
       say: (id, text, second) => write(id, provider.reply(text, second), second),
@@ -69,7 +74,10 @@ async function relaying(runtime, run) {
 }
 
 it('follows a Codex session across conversations, sending each reply once', async () => {
-  await relaying('codex', async ({ start, say, write, restart, expect }) => {
+  await relaying('codex', async ({ path, workDir, start, say, write, restart, expect }) => {
+    // Never bound: an earlier conversation of this session, and one the registry names before it can be read.
+    await start('older');
+    await say('older', 'older history', 5);
     await start('first');
     await say('first', 'first reply', 10);
     await expect('first', 'first reply');
@@ -85,6 +93,21 @@ it('follows a Codex session across conversations, sending each reply once', asyn
     await expect('first', 'after resume');
     await say('cleared', 'back again', 40);
     await expect('cleared', 'back again');
+
+    await say('cleared', 'stale', 45);
+    await expect('missing');
+    await expect('cleared', 'stale');
+
+    await say('older', 'resumed older', 50);
+    await expect('older', 'resumed older');
+
+    // A fork copies earlier turns into the new rollout, keeping their start times.
+    const fork = providers.codex.header('forked', workDir);
+    fork.payload.forked_from_id = 'first';
+    fork.payload.timestamp = at(60);
+    await writeFile(path('forked'), line([fork, ...providers.codex.reply('first reply', 10), ...providers.codex.reply('older history', 55)]));
+    await say('forked', 'after fork', 61);
+    await expect('forked', 'after fork');
   });
 });
 

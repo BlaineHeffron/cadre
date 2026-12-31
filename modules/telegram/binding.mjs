@@ -384,6 +384,27 @@ async function resolveOriginator(session, deps, conversation = '') {
 
 export const resolveCodexRollout = (session, codexSessionsDir) => resolveOriginator({ ...session, runtime: 'codex' }, normalizeDeps({ codexSessionsDir }));
 
+/**
+ * Where a rollout's own output begins after a switch: its first turn started since `sinceMs` and since the rollout was
+ * created. A resume keeps its older turns ahead of that, and a fork copies them in with their original start times.
+ */
+async function rolloutSwitchOffset(filePath, sinceMs) {
+  let offset = 0;
+  let floor = 0;
+  for (const line of (await readFile(filePath, 'utf8')).split('\n').slice(0, -1)) {
+    let record = null;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      // A malformed line starts no turn.
+    }
+    floor ||= Math.floor(Math.max(sinceMs, Date.parse(record?.payload?.timestamp) || 0) / 1000);
+    if (record?.payload?.type === 'task_started' && record.payload.started_at >= floor) break;
+    offset += Buffer.byteLength(line) + 1;
+  }
+  return offset;
+}
+
 async function resolveHook(session, deps) {
   const metadata = await deps.readHookSessionMetadata({
     workDir: session.workDir,
@@ -578,7 +599,10 @@ export async function resolveBinding(session = {}, { previous = null, liveTenant
   ];
   for (const resolve of resolvers) {
     const result = await resolve();
-    if (result) return result;
+    // After a switch, only the current conversation will do, even before it can be found.
+    if (!result || (moved && result.cliSessionId !== session.cliSessionId)) continue;
+    if (!moved || previous.left?.[result.path]) return result;
+    return { ...result, startOffset: await rolloutSwitchOffset(result.path, Number(previous.bound_at_ms) || 0) };
   }
 
   return refused(liveTenantCount > 1 ? 'ambiguous' : 'not_found');
