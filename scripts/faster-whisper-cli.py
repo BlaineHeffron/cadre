@@ -7,7 +7,8 @@ The project script expects a command shaped like:
 This wrapper keeps the dependency local and writes a plain transcript file beside
 the audio. It intentionally performs no action-item extraction or summarization.
 
-With --serve it keeps the model loaded instead: it prints {"ready": true}, then reads
+With --serve it keeps the model loaded instead: it prints {"serving": true}, then
+{"ready": true} once loaded, and reads
 {"id", "audio"} lines on stdin and answers {"id", "text"} or {"id", "error"}.
 """
 
@@ -59,6 +60,7 @@ def main() -> int:
         # stdout carries the protocol; anything a library prints goes to stderr.
         replies = os.fdopen(os.dup(1), "w", buffering=1)
         os.dup2(2, 1)
+        replies.write(json.dumps({"serving": True}) + "\n")
     try:
         from faster_whisper import WhisperModel
     except ImportError:

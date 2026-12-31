@@ -171,6 +171,8 @@ function transcriptText(raw) {
 const transcriber = engineWorker('transcription engine', TRANSCRIBE_SCRIPT, ['--serve']);
 
 export const stopTranscriber = transcriber.stop;
+// The engine config that hung instead of offering to serve: not probed again.
+let unservable;
 
 // Push-to-talk dictation: run one clip through the same engine config (FLEET_TRANSCRIBE_ENGINE,
 // FLEET_WHISPER_*) the inbox transcriber uses. An engine that cannot stay loaded runs once per clip,
@@ -193,11 +195,17 @@ export async function transcribeClip(audio, ext, signal) {
   try {
     const clip = resolve(dir, `clip.${ext}`);
     await writeFile(clip, audio);
-    const engine = transcriber.start(120000);
-    if (await engine.ready.then(() => true, () => false)) {
-      signal?.throwIfAborted();
-      // A caller giving up does not stop the engine: reloading the model costs more than finishing.
-      return (await transcriber.send(engine, { audio: clip }, 120000)).text;
+    const config = `${process.env.FLEET_TRANSCRIBE_ENGINE} ${process.env.FLEET_WHISPER_BIN}`;
+    if (config !== unservable) {
+      const engine = transcriber.start(120000, 10000);
+      if (await engine.ready.then(() => true, () => false)) {
+        signal?.throwIfAborted();
+        // A caller giving up does not stop the engine: reloading the model costs more than finishing.
+        return (await transcriber.send(engine, { audio: clip }, 120000)).text;
+      }
+      // Stopped for shutdown: a per-clip run would load the model again.
+      if (engine.stopped) throw new Error('transcription engine stopped');
+      if (engine.mute) unservable = config;
     }
     child = spawn(TRANSCRIBE_SCRIPT, [], {
       env: { ...process.env, FLEET_AUDIO_INBOX: dir, FLEET_TRANSCRIBE_GLOB: `clip.${ext}`, FLEET_TRANSCRIBE_MIN_AGE_SEC: '0' },
