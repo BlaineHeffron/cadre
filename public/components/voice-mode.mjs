@@ -236,7 +236,8 @@ export function VoiceMode({ status, loadReply, loadStatus, onText, onEnd, onActi
     if (status === 'blocked') voice.current.speak('The session needs your answer on screen.');
   }, [status]);
 
-  const label = activity.starting ? 'Starting…'
+  // The first start downloads and compiles about 22 MB of models, most of a minute on a phone.
+  const label = activity.starting ? 'Loading voice models, up to a minute…'
     : activity.waiting ? 'Waiting for you to finish…'
       : activity.hearing ? 'Hearing you…'
         : activity.speaking ? 'Speaking — talk to interrupt'

@@ -1,7 +1,8 @@
-import { chmod, lstat, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { config } from '../../config.mjs';
+import { tomlQuotedKeySegment } from '../agent/runtime-args.mjs';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
 import { PromptProfileError, resolvePromptProfile } from './prompt-profile-catalog.mjs';
 
@@ -65,7 +66,11 @@ export async function preparePromptProfileLaunch({
   if (codexHome && !(await lstat(dirname(filePath))).isDirectory()) throw new Error(`Prompt profile directory is not a plain directory: ${dirname(filePath)}`);
   await rm(filePath, { force: true });
   // JSON string escapes are valid TOML basic-string escapes, except DEL, which TOML requires escaped.
-  const content = text(backendType) === 'codex' ? `developer_instructions = ${JSON.stringify(resolved.body).replace(/\x7f/g, '\\u007f')}` : resolved.body;
+  let content = text(backendType) === 'codex' ? `developer_instructions = ${JSON.stringify(resolved.body).replace(/\x7f/g, '\\u007f')}` : resolved.body;
+  // Codex saves a "trust this folder" answer into this per-session file, so it would ask at every launch.
+  if (text(backendType) === 'codex' && resolved.profileId === 'personal-agent') {
+    content += `\n[projects.${tomlQuotedKeySegment(await realpath(notesDir).catch(() => notesDir))}]\ntrust_level = "trusted"`;
+  }
   await writeFile(filePath, `${content}\n`, { mode: 0o600, flag: 'wx' });
   await chmod(filePath, 0o600).catch(() => {});
   return {

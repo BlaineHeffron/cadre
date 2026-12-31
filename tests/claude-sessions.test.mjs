@@ -620,7 +620,65 @@ async function runCreateClaudeCommandScenario({ workDir, model = 'claude-sonnet-
   };
 }
 
+// Reads transcripts over real session entries sharing one folder. logs are written first, lateLogs after a first read.
+async function runSharedFolderTranscripts({ sessions, logs, lateLogs = {}, read }) {
+  const tempDir = await mkdtemp(join(tmpdir(), 'dueno-claude-shared-'));
+  tempDirs.push(tempDir);
+  const projectDir = join(tempDir, '.claude/projects', tempDir.replace(/[^A-Za-z0-9]/g, '-'));
+  await mkdir(projectDir, { recursive: true });
+  await writeFile(join(tempDir, '.claude_sessions.json'), JSON.stringify(sessions.map((session) => ({
+    tmuxSession: `claude-${session.id}`, workDir: tempDir, created: Date.now(), runtime: 'claude', ...session,
+  }))));
+  const files = (entries) => Object.entries(entries).map(([name, text]) => [join(projectDir, `${name}.jsonl`),
+    `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: text } })}\n`]);
+  for (const [path, content] of files(logs)) await writeFile(path, content);
+  const wrapped = `
+    import Fastify from ${JSON.stringify(pathToFileURL(resolve('node_modules/fastify/fastify.js')).href)};
+    import { writeFile } from 'node:fs/promises';
+    process.chdir(${JSON.stringify(tempDir)});
+    const { claudeSessionsPlugin } = await import(${JSON.stringify(pathToFileURL(resolve('modules/sessions/claude-sessions.mjs')).href)});
+    const app = Fastify();
+    await app.register(claudeSessionsPlugin, { wsManager: { broadcast() {}, onChannel() {}, channels: new Map() } });
+    await app.ready();
+    const replies = [];
+    for (const [index, id] of ${JSON.stringify(read)}.entries()) {
+      if (index === 1) for (const [path, content] of ${JSON.stringify(files(lateLogs))}) await writeFile(path, content);
+      const body = (await app.inject({ url: '/api/claude/sessions/' + id + '/transcript?limit=20' })).json();
+      replies.push(body.code || body.messages.at(-1).text);
+    }
+    console.log(JSON.stringify(replies));
+    await app.close();
+    process.exit(0);
+  `;
+  const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '--eval', wrapped], {
+    cwd: resolve('.'),
+    env: { ...coverageEnv, NODE_TEST_CONTEXT: '1', HOME: tempDir, CADRE_AGENT_CGROUP_ISOLATION: '0', PATH: '/usr/bin:/bin',
+      LOG_LEVEL: 'error', APP_STATE_STORAGE: 'file', CLAUDE_SESSIONS_STORAGE: 'file', DATABASE_URL: '' },
+  });
+  return JSON.parse(stdout.trim().split('\n').at(-1));
+}
+
 describe('Claude Sessions module', () => {
+  it('never reads a sibling session’s reply as its own before it has a log', async () => {
+    assert.deepEqual(await runSharedFolderTranscripts({
+      sessions: [{ id: 'first', cliSessionId: 'cli-first' }, { id: 'second', cliSessionId: 'cli-second' }],
+      logs: { 'cli-second': 'Second reply' }, lateLogs: { 'cli-first': 'First reply' }, read: ['first', 'first', 'second'],
+    }), ['transcript_not_found', 'First reply', 'Second reply']);
+  });
+
+  it('lets only siblings that could own an eligible log rule out sole tenancy', async () => {
+    const ago = (seconds) => Date.now() - seconds * 1000;
+    const read = (...siblings) => runSharedFolderTranscripts({
+      sessions: [{ id: 'live' }, ...siblings], logs: { adopted: 'Its own reply' }, read: ['live'],
+    });
+    const old = { created: ago(900), endedAt: ago(600) };
+    assert.deepEqual(await read({ id: 'ended', ...old }, { id: 'failed', ...old, launchError: 'boom' }), ['Its own reply']);
+    // Ended within the 60 s slack before this one was created, or resumed since: the log may be the sibling's.
+    for (const sibling of [{ endedAt: ago(30) }, { endedAt: ago(600), resumedAt: ago(10) }]) {
+      assert.deepEqual(await read({ id: 'sibling', created: ago(900), ...sibling }), ['transcript_not_found']);
+    }
+  });
+
   it('should be importable without errors', async () => {
     const mod = await import('../modules/sessions/claude-sessions.mjs');
     assert.equal(typeof mod.claudeSessionsPlugin, 'function');

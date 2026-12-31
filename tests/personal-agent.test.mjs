@@ -58,6 +58,10 @@ test('a personal agent session starts in the notes repository, with the prompt f
     await assert.rejects(preparePromptProfileLaunch({ promptProfile: ' personal-agent ', backendType, sessionId: 'p2', workDir: dir }), { code: 'prompt_profile_workdir' });
   }
   assert.equal(getPublicPromptProfileCatalog().profiles.some((entry) => entry.id === 'personal-agent'), false);
+  // Codex asks to trust the folder unless its per-session profile already does; no other profile gets that.
+  const written = async (promptProfile) => readFile((await preparePromptProfileLaunch({ promptProfile, backendType: 'codex', sessionId: 'p3', workDir: config.personalAgent.notesDir, codexHome: dir })).prepared.filePath, 'utf8');
+  assert.ok((await written('personal-agent')).endsWith(`\n[projects.${JSON.stringify(config.personalAgent.notesDir)}]\ntrust_level = "trusted"\n`));
+  assert.doesNotMatch(await written('coordinator'), /trust_level/);
 
   assert.match(resolvePromptProfile({ promptProfile: 'personal-agent' }).body, /read index\.md and the log entries added since the last "upkeep:" commit/);
   const put = (payload) => app.inject({ method: 'PUT', url: '/api/agent-provider-preferences', payload });

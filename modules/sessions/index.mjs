@@ -39,7 +39,7 @@ import {
   readConversationPage,
   readTranscriptDelta,
 } from '../telegram/transcript.mjs';
-import { resolveBinding, resolveCodexRollout } from '../telegram/binding.mjs';
+import { createdFloorMs, resolveBinding, resolveCodexRollout } from '../telegram/binding.mjs';
 import { createTmuxCommandExecutor, sessionCommandGate } from '../session-state/command-gate.mjs';
 import { shouldSuppressSideEffectLoops } from '../platform/side-effect-loops.mjs';
 import {
@@ -3540,7 +3540,13 @@ async function sessionsPlugin(app, {
       // Reuse the relay's binding resolver so this route inherits the same
       // originator/hook/identity anchors rather than re-guessing the mapping.
       // The hub's relay cannot count this machine's sessions per workDir, so its pulls never bind by sole tenancy.
-      const binding = await resolveBinding({ id, workDir, runtime, ...meta }, req.query?.cursor === undefined ? {} : { liveTenantCount: 0 });
+      // A sibling in the same folder rules out sole tenancy, or its log could be read before this session has one. One
+      // that ended before this session's log floor cannot own an eligible log.
+      const floor = createdFloorMs(meta);
+      const liveTenantCount = req.query?.cursor !== undefined ? 0
+        : [...sessions.values()].filter((other) => other.workDir === meta.workDir && (other.runtime || config.defaultRuntime) === runtime
+          && (other === sessions.get(id) || !other.endedAt || other.endedAt >= floor || other.resumedAt > other.endedAt)).length;
+      const binding = await resolveBinding({ id, workDir, runtime, ...meta }, { liveTenantCount });
       if (!binding?.path) {
         return reply.code(404).send({
           error: 'No session log bound to this session',
