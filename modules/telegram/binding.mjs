@@ -384,45 +384,32 @@ async function resolveOriginator(session, deps, conversation = '') {
 
 export const resolveCodexRollout = (session, codexSessionsDir) => resolveOriginator({ ...session, runtime: 'codex' }, normalizeDeps({ codexSessionsDir }));
 
-/** A rollout's turn starts, with each one's byte offset, when it was created, and the end of its last complete line. */
-async function rolloutTurns(filePath) {
-  const turns = [];
-  let createdMs = 0;
-  let end = 0;
-  for (const line of (await readFile(filePath, 'utf8').catch(() => '')).split('\n').slice(0, -1)) {
-    if (!end || line.includes('"task_started"')) {
+/**
+ * Where to read a rollout from after a switch, by its own records alone. One created since the last conversation was bound
+ * is all new. A resume, return or fork holds history, so it starts at its latest turn, ignoring turns a fork copied in.
+ */
+async function rolloutSwitchOffset(filePath, previous) {
+  let offset = 0;
+  let createdAt = 0;
+  let latest = null;
+  for (const line of (await readFile(filePath, 'utf8')).split('\n').slice(0, -1)) {
+    if (!offset || line.includes('"task_started"')) {
       try {
-        const { timestamp, payload } = JSON.parse(line);
-        if (!end) createdMs = Date.parse(payload?.timestamp) || 0;
-        if (payload?.type === 'task_started') {
-          turns.push({ offset: end, id: payload.turn_id, startedAt: payload.started_at, writtenMs: Date.parse(timestamp) });
+        const { payload } = JSON.parse(line);
+        if (!offset) {
+          const createdMs = Date.parse(payload.timestamp);
+          if (!payload.forked_from_id && !previous.left?.[filePath] && createdMs >= previous.bound_at_ms) return 0;
+          createdAt = Math.floor(createdMs / 1000);
+        } else if (payload.type === 'task_started' && !(payload.started_at < createdAt)) {
+          latest = offset;
         }
       } catch {
         // A malformed line starts no turn.
       }
     }
-    end += Buffer.byteLength(line) + 1;
+    offset += Buffer.byteLength(line) + 1;
   }
-  return { turns, createdMs, end };
-}
-
-/**
- * Where a rollout's own output begins after a switch: its first turn written after every turn in the rollouts the session
- * left, so a resume's older turns stay behind. A fork writes copies of earlier turns, which keep their ids and start times.
- */
-async function rolloutSwitchOffset(filePath, previous) {
-  const left = new Set();
-  let since = 0;
-  for (const other of [previous.transcript_path, ...Object.keys(previous.left || {})]) {
-    if (other === filePath) continue;
-    for (const turn of (await rolloutTurns(other)).turns) {
-      left.add(turn.id);
-      since = Math.max(since, turn.writtenMs);
-    }
-  }
-  const { turns, createdMs, end } = await rolloutTurns(filePath);
-  const own = turns.find((turn) => turn.writtenMs > since && turn.startedAt >= Math.floor(createdMs / 1000) && !left.has(turn.id));
-  return own?.offset ?? end;
+  return latest ?? offset;
 }
 
 async function resolveHook(session, deps) {
