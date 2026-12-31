@@ -233,6 +233,13 @@ export function createSessionStateTracker({
     });
   }
 
+  // Drops one source's evidence, so an older fact from its replacement is not rejected as out of order.
+  function forget(sessionId, source) {
+    for (const [key, observation] of ensure(sessionId).observations) {
+      if (observation.source === source) ensure(sessionId).observations.delete(key);
+    }
+  }
+
   function remove(sessionId) {
     const id = String(sessionId || '').trim();
     const record = sessions.get(id);
@@ -242,7 +249,7 @@ export function createSessionStateTracker({
     return sessions.delete(id);
   }
 
-  return Object.freeze({ observe, get, subscribe, waitForCapability, explain, remove });
+  return Object.freeze({ observe, get, subscribe, waitForCapability, explain, forget, remove });
 }
 
 export const sessionStateTracker = createSessionStateTracker();

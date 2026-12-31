@@ -30,7 +30,7 @@ import { observeCodexPane } from '../session-state/providers/codex.mjs';
 import { observePiPane } from '../session-state/providers/pi.mjs';
 import { detectPaneObservations } from '../session-state/providers/detector.mjs';
 import { assertAgyModel } from './agy-models.mjs';
-import { observeTranscriptFile } from '../session-state/providers/transcript.mjs';
+import { observeTranscriptFile, TRANSCRIPT_OBSERVER_CADENCE_MS } from '../session-state/providers/transcript.mjs';
 import { createTmuxPaneProbe, observeProcessLiveness } from '../session-state/providers/process.mjs';
 import { latestFreshPaneExecution, nextTranscriptIdleSince, shouldAutoCloseSession } from './auto-close.mjs';
 import {
@@ -561,6 +561,8 @@ export function createAgentSessionsProvider(providerId) {
   const discoveryCache = new Map();
   const stateCache = new Map();
   const processEvidenceCache = new Map();
+  const rolloutCheckedAt = new Map();
+  const observedTranscripts = new Map();
   let processPaneProbe;
   let processPaneProbeAt = 0;
   const captureInFlight = new Map();
@@ -640,9 +642,10 @@ async function resolveSessionTranscriptPath(id, meta = {}) {
     provider: config.id,
     sessionId: id,
   }).catch(() => null);
-  const known = String(hookMetadata?.transcriptPath || meta.transcriptPath || '').trim();
+  // Codex's hook state can name an earlier conversation; the stored path follows its rollouts.
+  const known = String((config.id === 'codex' && meta.transcriptPath) || hookMetadata?.transcriptPath || meta.transcriptPath || '').trim();
   if (known) return known;
-  // Pi has no hook reporter. Resolve the cheap cliSessionId path only —
+  // Pi names its file only from its first turn. Resolve the cheap cliSessionId path only —
   // full telegram binding scans Codex rollouts and is not safe on this tick.
   if (config.id !== 'pi' || !meta.cliSessionId || !meta.workDir) return '';
   const binding = await resolveBinding({
@@ -759,8 +762,20 @@ async function observeSessionEvidence(id, meta = {}, content = '', now = Date.no
   // Transcript ingest is independent of native hook state. Pi sets
   // readNativeHookState false (no fleet hook reporter) but still has transcripts.
   if (processLifecycle === 'running') {
+    // A running Codex can move to another conversation (/clear, /new), so look again each observer tick.
+    // Listing rows omit the stored sandbox and transcript path, which both the scan and the read need.
+    // Pi's hook state names its conversation and costs one read, so it needs no cadence.
+    if (config.id === 'codex' || config.id === 'pi') {
+      const scan = config.id === 'codex' && now - (rolloutCheckedAt.get(id) || 0) >= TRANSCRIPT_OBSERVER_CADENCE_MS;
+      if (scan) rolloutCheckedAt.set(id, now);
+      if ((scan || config.id === 'pi')
+        && await refreshSessionCliMetadata(id, { ...meta, ...sessions.get(id) }, null, scan)) await persistSessions();
+      meta = { ...meta, ...sessions.get(id) };
+    }
     const transcriptPath = await resolveSessionTranscriptPath(id, meta);
     if (transcriptPath) {
+      if (observedTranscripts.has(id) && observedTranscripts.get(id) !== transcriptPath) sessionStateTracker.forget(trackerId, 'transcript');
+      observedTranscripts.set(id, transcriptPath);
       if (sessions.has(id) && !sessions.get(id)?.transcriptPath) {
         sessions.set(id, { ...sessions.get(id), transcriptPath });
       }
@@ -1386,7 +1401,6 @@ async function createSession({ sessionId, initialPrompt = '', workDir, args, mod
 // only at turn ends and names the subagent. Finding the rollout reads the first line of each recent one.
 async function refreshSessionCliMetadata(id, meta = {}, targetSessions = null, scanRollouts = !meta.cliSessionId) {
   if (!id || !meta?.workDir) return false;
-  if (config.readNativeHookState === false) return false;
   const hookMeta = await readHookSessionMetadata({
     workDir: meta.workDir,
     provider: config.id,
@@ -1394,18 +1408,22 @@ async function refreshSessionCliMetadata(id, meta = {}, targetSessions = null, s
   }).catch(() => null);
   const rollout = config.id === 'codex' && scanRollouts ? await resolveCodexRollout({ ...meta, id }, join(meta.sandbox === 'nono'
     ? join(nonoStatePaths('codex', id).stateDir, 'codex') : process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions')) : null;
-  const cliSessionId = rollout?.cliSessionId || hookMeta?.cliSessionId;
-  if (!cliSessionId) return false;
   // A listing may have replaced the live map during the reads above.
   targetSessions ||= sessions;
   const current = targetSessions.get(id);
   if (!current) return false;
+  // Hook state written before the conversation was last seen to change describes an earlier one.
+  const hook = rollout || Date.parse(hookMeta?.updatedAt) < Date.parse(current.cliSessionUpdatedAt) ? null : hookMeta;
+  const cliSessionId = rollout?.cliSessionId || hook?.cliSessionId;
+  if (!cliSessionId) return false;
+  const transcriptPath = rollout?.path || hook?.transcriptPath;
   const next = {
     ...current,
     cliSessionId,
-    cliSessionUpdatedAt: hookMeta?.updatedAt || current.cliSessionUpdatedAt || new Date().toISOString(),
-    ...(hookMeta?.transcriptPath ? { transcriptPath: hookMeta.transcriptPath } : {}),
-    ...(hookMeta?.model && !current.model ? { model: hookMeta.model } : {}),
+    cliSessionUpdatedAt: (rollout && cliSessionId !== current.cliSessionId ? '' : hook?.updatedAt || current.cliSessionUpdatedAt)
+      || new Date().toISOString(),
+    ...(transcriptPath ? { transcriptPath } : {}),
+    ...(hook?.model && !current.model ? { model: hook.model } : {}),
   };
   if (
     current.cliSessionId === next.cliSessionId
@@ -1847,6 +1865,8 @@ function forgetSession(id) {
   lastHookedStates.delete(id);
   stateCache.delete(id);
   processEvidenceCache.delete(id);
+  rolloutCheckedAt.delete(id);
+  observedTranscripts.delete(id);
   resetSessionPolling(id);
   for (const key of paneCache.keys()) if (key.startsWith(`${id}:`)) paneCache.delete(key);
   const trackerId = canonicalSessionStateId(config.id, id);
@@ -2083,7 +2103,7 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
 
       if (name.startsWith(`${config.tmuxPrefix}-`)) {
         const id = name.replace(`${config.tmuxPrefix}-`, '');
-        if (!nextSessions.get(id)?.cliSessionId && await refreshSessionCliMetadata(id, nextSessions.get(id), nextSessions)) sessionsChanged = true;
+        if ((config.id === 'pi' || !nextSessions.get(id)?.cliSessionId) && await refreshSessionCliMetadata(id, nextSessions.get(id), nextSessions)) sessionsChanged = true;
         const meta = nextSessions.get(id) || {};
         if (['bare-process', 'orphan-process'].includes(meta.source)) {
           meta.source = 'dashboard';

@@ -123,13 +123,15 @@ export default async function duenoPiMcp(pi) {
   // Turn starts and ends go to Cadre's hook log like Claude's hooks, so a returnResults child returns each finished turn.
   // Log only: Pi's session state does not read hook state, so a limit stop must not claim to hold its room deliveries.
   // An error stop is recorded like Claude's StopFailure (the spawner hears of it); an aborted turn returns nothing.
-  const hook = (payload) => recordHookPayload({ session_id: readEnv('DUENO_SESSION_ID'), cwd: process.cwd(), ...payload },
+  // Its session id and file are named each time, since /new or /resume moves to another.
+  const hook = (ctx, payload) => recordHookPayload({ session_id: ctx?.sessionManager?.getSessionId() || readEnv('DUENO_SESSION_ID'),
+    transcript_path: ctx?.sessionManager?.getSessionFile(), cwd: process.cwd(), ...payload },
     { provider: 'pi', duenoSessionId: readEnv('DUENO_SESSION_ID'), workDir: readEnv('DUENO_SESSION_WORK_DIR'), logOnly: true }).catch(() => {});
-  pi.on('before_agent_start', async (event) => { await hook({ hook_event_name: 'UserPromptSubmit', prompt: event.prompt || '' }); });
-  pi.on('agent_end', async ({ messages = [] }) => {
+  pi.on('before_agent_start', async (event, ctx) => { await hook(ctx, { hook_event_name: 'UserPromptSubmit', prompt: event.prompt || '' }); });
+  pi.on('agent_end', async ({ messages = [] }, ctx) => {
     const last = messages.findLast((message) => message.role === 'assistant');
     const reply = last?.stopReason === 'aborted' ? '' : (last?.content || []).filter((part) => part.type === 'text').map((part) => part.text).join('\n');
-    await hook(last?.stopReason === 'error' ? { hook_event_name: 'StopFailure', error: last.errorMessage || '', provider: last.provider, model: last.model }
+    await hook(ctx, last?.stopReason === 'error' ? { hook_event_name: 'StopFailure', error: last.errorMessage || '', provider: last.provider, model: last.model }
       : { hook_event_name: 'Stop', last_assistant_message: reply });
   });
 
