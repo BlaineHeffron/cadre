@@ -19,6 +19,57 @@ afterEach(async () => {
 });
 
 describe('Pi sessions', () => {
+  it('a live Pi that moved to another conversation lists its id and drops the old transcript evidence', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'cadre-pi-moved-'));
+    const socket = join(dir, 'socket');
+    const tmux = (...args) => execFileAsync('tmux', ['-S', socket, ...args]);
+    t.after(async () => { await tmux('kill-server').catch(() => {}); await rm(dir, { recursive: true, force: true }); });
+    await mkdir(join(dir, 'bin'));
+    await mkdir(join(dir, '.git'));
+    await mkdir(join(dir, '.agent_bus/hooks/state'), { recursive: true });
+    const binary = (await execFileAsync('which', ['tmux'])).stdout.trim();
+    await writeFile(join(dir, 'bin/tmux'), `#!/bin/sh\nexec '${binary}' -S '${socket}' "$@"\n`);
+    await writeFile(join(dir, 'bin/pi'), `#!${process.execPath}\nsetTimeout(() => {}, 60000);\n`);
+    await chmod(join(dir, 'bin/tmux'), 0o755);
+    await chmod(join(dir, 'bin/pi'), 0o755);
+    await tmux('new-session', '-d', '-s', 'pi-moved', join(dir, 'bin/pi'));
+    await writeFile(join(dir, '.pi_sessions.json'), JSON.stringify([{
+      id: 'moved', tmuxSession: 'pi-moved', source: 'dashboard', workDir: dir, created: Date.now(), cliSessionId: 'old',
+    }]));
+    const script = `
+      import { writeFile } from 'node:fs/promises';
+      import Fastify from ${JSON.stringify(pathToFileURL(resolve('node_modules/fastify/fastify.js')).href)};
+      const { piSessionsPlugin } = await import(${JSON.stringify(pathToFileURL(resolve('modules/sessions/pi-sessions.mjs')).href)});
+      const message = (name, body) => writeFile(name + '.jsonl', JSON.stringify({ type: 'message', timestamp: new Date().toISOString(), message: body }) + '\\n');
+      // What the Pi extension records at each turn.
+      const current = (id) => writeFile('.agent_bus/hooks/state/pi-moved.json', JSON.stringify({ session: {
+        cliSessionId: id, transcriptPath: process.cwd() + '/' + id + '.jsonl', duenoSessionId: 'moved', updatedAt: new Date().toISOString() } }));
+      // The new conversation's turn is older than the read of the old one's finished turn.
+      await message('new', { role: 'user' });
+      await new Promise((done) => setTimeout(done, 50));
+      await message('old', { role: 'assistant', stopReason: 'stop' });
+      await current('old');
+      const app = Fastify();
+      await app.register(piSessionsPlugin, { wsManager: { broadcast() {}, onChannel() {}, channels: new Map() } });
+      await app.ready();
+      const list = async () => (await app.inject({ method: 'GET', url: '/api/pi/sessions' })).json().sessions.find((session) => session.id === 'moved');
+      const before = await list();
+      await current('new');
+      await app.inject({ method: 'PUT', url: '/api/pi/sessions/moved', payload: { displayName: 'renamed' } });
+      const after = await list();
+      console.log(JSON.stringify([before, after].map((session) => [session.cliSessionId, session.state.execution])));
+      await app.close();
+      process.exit(0);
+    `;
+    const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '--eval', script], {
+      cwd: dir, timeout: 30000,
+      env: { ...coverageEnv, NODE_TEST_CONTEXT: '1', HOME: dir, LANG: 'C.UTF-8', PATH: `${dir}/bin:/usr/bin:/bin`,
+        CADRE_DISABLE_SIDE_EFFECTS: '1', CADRE_AGENT_CGROUP_ISOLATION: '0', APP_STATE_STORAGE: 'file', PI_SESSIONS_STORAGE: 'file',
+        PI_MODEL_CATALOG_STORAGE: 'file', PI_MODEL_CATALOG_CACHE_FILE: join(dir, 'models.json'), LOG_LEVEL: 'error', DATABASE_URL: '' },
+    });
+    assert.deepEqual(JSON.parse(stdout.trim().split('\n').at(-1)), [['old', 'idle'], ['new', 'working']]);
+  });
+
   it('namespaces MCP tools without allowing built-in or cross-server collisions', () => {
     assert.equal(piMcpToolName('dueno', 'read'), 'mcp__dueno__read');
     assert.equal(piMcpToolName('zotero', 'search'), 'mcp__zotero__search');

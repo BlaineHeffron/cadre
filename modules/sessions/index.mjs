@@ -562,6 +562,7 @@ export function createAgentSessionsProvider(providerId) {
   const stateCache = new Map();
   const processEvidenceCache = new Map();
   const rolloutCheckedAt = new Map();
+  const observedTranscripts = new Map();
   let processPaneProbe;
   let processPaneProbeAt = 0;
   const captureInFlight = new Map();
@@ -763,15 +764,18 @@ async function observeSessionEvidence(id, meta = {}, content = '', now = Date.no
   if (processLifecycle === 'running') {
     // A running Codex can move to another conversation (/clear, /new), so look again each observer tick.
     // Listing rows omit the stored sandbox and transcript path, which both the scan and the read need.
-    if (config.id === 'codex') {
-      if (now - (rolloutCheckedAt.get(id) || 0) >= TRANSCRIPT_OBSERVER_CADENCE_MS) {
-        rolloutCheckedAt.set(id, now);
-        if (await refreshSessionCliMetadata(id, { ...meta, ...sessions.get(id) }, null, true)) await persistSessions();
-      }
+    // Pi's hook state names its conversation and costs one read, so it needs no cadence.
+    if (config.id === 'codex' || config.id === 'pi') {
+      const scan = config.id === 'codex' && now - (rolloutCheckedAt.get(id) || 0) >= TRANSCRIPT_OBSERVER_CADENCE_MS;
+      if (scan) rolloutCheckedAt.set(id, now);
+      if ((scan || config.id === 'pi')
+        && await refreshSessionCliMetadata(id, { ...meta, ...sessions.get(id) }, null, scan)) await persistSessions();
       meta = { ...meta, ...sessions.get(id) };
     }
     const transcriptPath = await resolveSessionTranscriptPath(id, meta);
     if (transcriptPath) {
+      if (observedTranscripts.has(id) && observedTranscripts.get(id) !== transcriptPath) sessionStateTracker.forget(trackerId, 'transcript');
+      observedTranscripts.set(id, transcriptPath);
       if (sessions.has(id) && !sessions.get(id)?.transcriptPath) {
         sessions.set(id, { ...sessions.get(id), transcriptPath });
       }
@@ -1862,6 +1866,7 @@ function forgetSession(id) {
   stateCache.delete(id);
   processEvidenceCache.delete(id);
   rolloutCheckedAt.delete(id);
+  observedTranscripts.delete(id);
   resetSessionPolling(id);
   for (const key of paneCache.keys()) if (key.startsWith(`${id}:`)) paneCache.delete(key);
   const trackerId = canonicalSessionStateId(config.id, id);
@@ -2098,7 +2103,7 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
 
       if (name.startsWith(`${config.tmuxPrefix}-`)) {
         const id = name.replace(`${config.tmuxPrefix}-`, '');
-        if (!nextSessions.get(id)?.cliSessionId && await refreshSessionCliMetadata(id, nextSessions.get(id), nextSessions)) sessionsChanged = true;
+        if ((config.id === 'pi' || !nextSessions.get(id)?.cliSessionId) && await refreshSessionCliMetadata(id, nextSessions.get(id), nextSessions)) sessionsChanged = true;
         const meta = nextSessions.get(id) || {};
         if (['bare-process', 'orphan-process'].includes(meta.source)) {
           meta.source = 'dashboard';
