@@ -220,6 +220,7 @@ async function readSessionMeta(filePath) {
     const payload = record?.payload && typeof record.payload === 'object' ? record.payload : {};
     return {
       cwd: text(payload.cwd),
+      id: text(payload.id),
       sessionId: text(payload.session_id || payload.id),
       originator: text(payload.originator),
     };
@@ -374,7 +375,8 @@ async function resolveOriginator(session, deps) {
   for (const file of await listCodexRollouts(deps.codexSessionsDir, deps.scanLimit, createdFloorMs(session))) {
     const meta = await readSessionMeta(file.filePath);
     if (!meta || meta.originator !== originator) continue;
-    if (meta.cwd !== session.workDir) continue;
+    // A subagent's rollout names its parent as session_id, but it is not the session's conversation.
+    if (meta.cwd !== session.workDir || (meta.id && meta.id !== meta.sessionId)) continue;
     return bound(file.filePath, 'originator', { cliSessionId: meta.sessionId, ino: file.ino });
   }
   return null;

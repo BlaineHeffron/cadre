@@ -106,6 +106,67 @@ it('types the initial prompt into a new Codex pane instead of its argv', async (
   assert.doesNotMatch(await readFile(`${out}.argv`, 'utf8'), /codex task/);
 });
 
+it('a running Codex that moved to another conversation shows its live status and sorts by that activity', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'cadre-codex-moved-'));
+  const socket = join(dir, 'socket');
+  t.after(async () => { await exec('tmux', ['-S', socket, 'kill-server']); await unlink(socket).catch(() => {}); await rm(dir, { recursive: true, force: true }); });
+  await mkdir(join(dir, 'bin'));
+  await mkdir(join(dir, '.codex/sessions'), { recursive: true });
+  const binary = (await exec('which', ['tmux'])).stdout.trim();
+  await writeFile(join(dir, 'bin/tmux'), `#!/bin/sh\nexec '${binary}' -S '${socket}' "$@"\n`);
+  await writeFile(join(dir, 'bin/codex'), `#!/bin/bash\nprintf '\\n• Working (0s • esc to interrupt)\\n'\nsleep 60\n`);
+  await chmod(join(dir, 'bin/tmux'), 0o755);
+  await chmod(join(dir, 'bin/codex'), 0o755);
+  assert.equal((await exec('tmux', ['-S', socket, 'new-session', '-d', '-s', 'codex-moved', join(dir, 'bin/codex')])).code, 0);
+  const created = Date.now() - 3600_000;
+  const rollout = async (id, sessionId, records) => {
+    const path = join(dir, '.codex/sessions', `rollout-${id}.jsonl`);
+    const meta = { type: 'session_meta', payload: { id, session_id: sessionId, cwd: dir, originator: 'dueno-moved' } };
+    await writeFile(path, [meta, ...records].map((record) => JSON.stringify(record)).join('\n') + '\n');
+    return path;
+  };
+  const record = (type, payload, ageMs) => ({ timestamp: new Date(Date.now() - ageMs).toISOString(), type, payload });
+  const old = await rollout('old', 'old', [record('event_msg', { type: 'task_complete' }, 1800_000)]);
+  // The conversation the CLI is in now, quiet mid-turn after commentary; then a newer subagent of it.
+  await rollout('new', 'new', [
+    record('event_msg', { type: 'task_started' }, 20_000),
+    record('response_item', { type: 'message', role: 'assistant', phase: 'commentary' }, 15_000),
+    record('response_item', { type: 'custom_tool_call' }, 10_000),
+  ]);
+  await rollout('sub', 'new', [record('event_msg', { type: 'task_complete' }, 0)]);
+  await writeFile(join(dir, '.codex_sessions.json'), JSON.stringify([{
+    id: 'moved', tmuxSession: 'codex-moved', source: 'dashboard', workDir: dir, created,
+    cliSessionId: 'old', transcriptPath: old,
+  }]));
+  const script = `
+    import Fastify from ${JSON.stringify(pathToFileURL(resolve('node_modules/fastify/fastify.js')).href)};
+    const { codexSessionsPlugin } = await import(${JSON.stringify(pathToFileURL(resolve('modules/sessions/codex-sessions.mjs')).href)});
+    const { sortAgentSessions } = await import(${JSON.stringify(pathToFileURL(resolve('public/app/agent-session-nav.mjs')).href)});
+    const app = Fastify();
+    await app.register(codexSessionsPlugin, { appServerEnabled: false,
+      wsManager: { broadcast() {}, onChannel() {}, channels: new Map() } });
+    await app.ready();
+    const list = async () => (await app.inject({ method: 'GET', url: '/api/codex/sessions' })).json().sessions;
+    await list();
+    const moved = (await list()).find((session) => session.id === 'moved');
+    // Started after "moved", but with no turn since.
+    const newer = { id: 'newer', created: Math.floor(${created} / 1000) + 60 };
+    const [stored] = JSON.parse(await (await import('node:fs/promises')).readFile('.dueno/state/codex_sessions.json', 'utf8'));
+    console.log(JSON.stringify({ status: moved.state.status, resumes: stored.cliSessionId,
+      order: sortAgentSessions([newer, moved]).map((session) => session.id) }));
+    await app.close();
+    process.exit(0);
+  `;
+  const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '--eval', script], {
+    cwd: dir, timeout: 30000,
+    env: { ...coverageEnv, NODE_TEST_CONTEXT: '1', HOME: dir, PATH: `${dir}/bin:/usr/bin:/bin`,
+      CADRE_DISABLE_SIDE_EFFECTS: '1', CADRE_GITHUB_AGENT_POLLER_ENABLED: '0', CADRE_GITHUB_AGENTS_ENABLED: '0',
+      CADRE_SCHEDULED_AGENT_PUMP_ENABLED: '0', TELEGRAM_BRIDGE: '0', CADRE_AGENT_CGROUP_ISOLATION: '0',
+      APP_STATE_STORAGE: 'file', CODEX_SESSIONS_STORAGE: 'file', LOG_LEVEL: 'error', DATABASE_URL: '' },
+  });
+  assert.deepEqual(JSON.parse(stdout.trim().split('\n').at(-1)), { status: 'working', resumes: 'new', order: ['moved', 'newer'] });
+});
+
 async function runClearScenario({ paneContent, deadlineMs = 5000 }) {
   const tempDir = await mkdtemp(join(tmpdir(), 'dueno-codex-clear-'));
   tempDirs.push(tempDir);

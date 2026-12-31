@@ -55,12 +55,14 @@ function piRecordActivity(record = {}) {
 function codexRecordActivity(record = {}) {
   const payload = record.payload && typeof record.payload === 'object' ? record.payload : {};
   const type = String(payload.type || '');
-  if (['task_started', 'user_message', 'function_call', 'function_call_output', 'tool_call', 'tool_output'].includes(type)) {
+  if (['task_started', 'user_message', 'function_call', 'function_call_output', 'custom_tool_call', 'custom_tool_call_output',
+    'tool_call', 'tool_output'].includes(type)) {
     return 'working';
   }
   if (['task_complete', 'task_completed', 'agent_message'].includes(type)) return 'terminal';
   if (record.type === 'response_item' && type === 'message') {
-    return payload.role === 'user' ? 'working' : 'terminal';
+    // Commentary is said mid-turn; only a final answer ends one.
+    return payload.role === 'user' || payload.phase === 'commentary' ? 'working' : 'terminal';
   }
   return '';
 }

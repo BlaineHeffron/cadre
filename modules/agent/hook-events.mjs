@@ -308,7 +308,10 @@ export async function recordHookPayload(payload = {}, {
     await mkdir(paths.hooksDir, { recursive: true });
     await appendFile(paths.eventsPath, `${JSON.stringify(event)}\n`);
     if (!logOnly) await writeJsonFile(paths.statePath, mergedState);
-    else if (limit) await writeJsonFile(paths.statePath, { ...priorState, quota });
+    // A reporter that names its transcript (Pi) still says which conversation is current.
+    else if (limit || event.transcriptPath) {
+      await writeJsonFile(paths.statePath, { ...priorState, ...(event.transcriptPath ? { session: mergedState.session } : {}), quota });
+    }
     return { event, stopDecision: null };
   });
 

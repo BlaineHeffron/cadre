@@ -10,7 +10,7 @@ import { buildHookSessionPaths, CODEX_NOTIFY_ARGS, recordHookPayload, registerHo
 import { spawnerMetadata } from '../modules/agent-bus/coordinator-policy.mjs';
 import { buildSessionDeliveryAuditStore } from '../modules/sessions/delivery-audit.mjs';
 import { withCadreEnv } from '../modules/platform/cadre-env.mjs';
-import { readHookDerivedState } from '../modules/session-state/providers/hook.mjs';
+import { readHookDerivedState, readHookSessionMetadata } from '../modules/session-state/providers/hook.mjs';
 import { createAgentBusHarness } from './helpers/agent-bus-test-harness.mjs';
 
 const spawner = { kind: 'codex', sessionId: 'codex-1' };
@@ -515,9 +515,11 @@ test('a returnResults Pi child returns each finished turn through its Cadre exte
   // Pi loads the extension with its API; the handlers it registers are the ones Pi calls at each turn.
   const handlers = {};
   await (await import('../modules/integrations/pi-mcp-extension.mjs')).default({ registerTool() {}, on: (name, fn) => { handlers[name] = fn; } });
+  let conversation = 'first';
+  const ctx = { sessionManager: { getSessionId: () => conversation, getSessionFile: () => join(h.stateDir, `${conversation}.jsonl`) } };
   const turn = async (prompt, ...messages) => {
-    await handlers.before_agent_start({ type: 'before_agent_start', messageType: 'user', prompt });
-    await handlers.agent_end({ type: 'agent_end', messages: [{ role: 'user', content: prompt }, ...messages] });
+    await handlers.before_agent_start({ type: 'before_agent_start', messageType: 'user', prompt }, ctx);
+    await handlers.agent_end({ type: 'agent_end', messages: [{ role: 'user', content: prompt }, ...messages] }, ctx);
   };
   const said = (text, stopReason = 'stop', extra = {}) => ({ role: 'assistant', stopReason, ...extra,
     content: [{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text }] });
@@ -528,7 +530,11 @@ test('a returnResults Pi child returns each finished turn through its Cadre exte
   await h.store.createThread({ title: 'Collab', createdBy: spawner, participants: [{ kind: 'pi', sessionId: 'pi-2' }] });
   await turn('task', said('calling a tool', 'toolUse'), said('Pi answer'));
   assert.ok(await settle(() => results().length === 1));
+  // /new in Pi: the next turn names the conversation that session state now reads.
+  conversation = 'second';
   await turn('stop', said('half', 'aborted'));
+  const { cliSessionId, transcriptPath } = await readHookSessionMetadata({ workDir: h.stateDir, provider: 'pi', sessionId: 'pi-2' });
+  assert.deepEqual({ cliSessionId, transcriptPath }, { cliSessionId: 'second', transcriptPath: join(h.stateDir, 'second.jsonl') });
   await turn('again', said('', 'error', { errorMessage: 'HTTP 429 rate limited' }));
   assert.ok(await settle(() => results().length === 2));
   assert.deepEqual(results(), ['Pi answer', 'pi stopped with an error: HTTP 429 rate limited']);
