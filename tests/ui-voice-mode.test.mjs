@@ -18,12 +18,13 @@ import { fakeSpeechEngine } from './helpers/fake-speech-engine.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 // John F. Kennedy's 1961 inaugural address (public domain), 11 seconds.
 const SPEECH = join(root, 'tests/fixtures/audio/jfk-1961-inaugural.mp3');
+const said = (n) => `spoken message ${n}\n\n(Voice mode: answer briefly before using tools; hand long work to subagents or background tasks.)`;
 
 for (const view of [
   { name: 'desktop', viewport: { width: 1280, height: 800 } },
   { name: 'phone', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
 ]) {
-  test(`${view.name}: a spoken message reaches the session, its reply is spoken, and talking stops it`, { skip: !process.env.CHROMIUM_BIN, timeout: 90000 }, async (t) => {
+  test(`${view.name}: a spoken message reaches the session, its reply is spoken, and talking stops it`, { skip: !process.env.CHROMIUM_BIN, timeout: 210000 }, async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'cadre-voice-mode-'));
     const previous = { ...process.env };
     const app = Fastify();
@@ -84,7 +85,12 @@ for (const view of [
     let logFailure = null;
     let failedReads = 0;
     app.get('/api/claude/sessions/a1/transcript', (req, reply) => {
-      if (!logFailure) return { text: 'log', messages };
+      if (!logFailure) {
+        // Paged as the real route pages, with an index for the byte offset.
+        const end = Number(req.query.before ?? messages.length);
+        const start = Math.max(end - Number(req.query.limit ?? end), 0);
+        return { text: 'log', messages: messages.slice(start, end), start };
+      }
       if (req.query.limit === '20') failedReads += 1;
       return reply.code(logFailure.status).send({ error: 'No log', code: logFailure.code });
     });
@@ -266,23 +272,25 @@ for (const view of [
     await page.evaluate(() => window.say());
     await status.getByText('Hearing you…').waitFor();
     await until(() => inputs.length === 1, 'the spoken message never arrived');
-    assert.deepEqual(inputs[0], { text: 'spoken message 1', enter: true, source: 'ui', queue: true });
+    assert.deepEqual(inputs[0], { text: said(1), enter: true, source: 'ui', queue: true });
     assert.match(await page.getByLabel('Session prompt').textContent(), /an unsent draft/);
     await status.getByText('Working — still listening').waitFor();
     const [rate, bytes] = (await readFile(join(dir, 'clips'), 'utf8')).trim().split(' ').map(Number);
     assert.equal(rate, 16000);
     assert.ok(bytes > 3 * 16000 * 2 && bytes < 6.5 * 16000 * 2, `the clip holds the utterance, not ${bytes} bytes`);
 
-    // Nothing is read out mid-turn; then the new reply plays, not what came before it.
+    // What the session says before its tools is heard while they run; then the rest plays, and nothing twice.
     messages.push({ role: 'assistant', text: 'Let me look.', timestamp: 2 });
-    await page.waitForTimeout(1500);
-    assert.deepEqual(await spoken(), []);
+    await until(() => page.evaluate(() => window.audible()), 'the early sentence was not spoken mid-turn');
+    assert.deepEqual(await spoken(), ['Let me look.']);
+    await status.getByText('Speaking — talk to interrupt').waitFor();
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${view.name}-speaking-mid-turn.png`) });
     finishTurn('The migration is done and every check has passed. The next step is the release, which waits for you. After that I will watch the logs.');
     await until(() => page.evaluate(() => window.audible()), 'the reply was never audible');
     // The rest is synthesized while the 11-second first part plays, so no gap follows it.
-    await until(async () => (await spoken()).length === 3, 'the rest of the reply was not prepared');
+    await until(async () => (await spoken()).length === 4, 'the rest of the reply was not prepared');
     assert.deepEqual((await spoken()).sort(), [
-      'After that I will watch the logs.', 'The migration is done and every check has passed.', 'The next step is the release, which waits for you.',
+      'After that I will watch the logs.', 'Let me look.', 'The migration is done and every check has passed.', 'The next step is the release, which waits for you.',
     ]);
     const row = await page.locator('.voice-mode').boundingBox();
     assert.ok(row.x >= 0 && row.x + row.width <= view.viewport.width);
@@ -293,17 +301,20 @@ for (const view of [
     await status.getByText('Hearing you…').waitFor();
     await until(async () => !(await page.evaluate(() => window.audible())), 'the reply played on over the speaker');
     await until(() => inputs.length === 2, 'the interruption never arrived');
-    assert.equal(inputs[1].text, 'spoken message 2');
+    assert.equal(inputs[1].text, said(2));
     await page.waitForTimeout(500);
     assert.equal(await page.evaluate(() => window.audible()), false);
 
     // A turn too short to be pushed as working is read out too, and the button stops it.
     state = { ...state, status: 'ready' };
-    messages.push({ role: 'assistant', text: 'Banana.', timestamp: Date.now() });
+    messages.push({ role: 'assistant', text: 'Banana.', timestamp: Date.now() }, { role: 'assistant', text: 'Never said.', timestamp: Date.now() + 1 });
     await until(() => page.evaluate(() => window.audible()), 'the short turn was missed');
     assert.deepEqual((await requests()).at(-1), { text: 'Banana.', voice: 'bf_emma' });
     await page.getByRole('button', { name: 'Stop speaking' }).click();
     await until(async () => !(await page.evaluate(() => window.audible())), 'Stop did not stop the reply');
+    // What was queued behind it is dropped before it is synthesized; the replies after it below are spoken.
+    await page.waitForTimeout(1500);
+    assert.ok(!(await spoken()).includes('Never said.'), 'a stopped reply was still synthesized');
 
     // A reply that cannot be spoken is shown and heard to fail, and the next one is spoken.
     finishTurn('This one is unspeakable.');
@@ -317,7 +328,7 @@ for (const view of [
     assert.equal((await spoken()).at(-1), 'The session needs your answer on screen.');
     await page.evaluate(() => window.say());
     await until(() => inputs.length === 3, 'speech during a prompt never arrived');
-    assert.deepEqual(inputs[2], { text: 'spoken message 3', enter: true, source: 'ui', queue: true });
+    assert.deepEqual(inputs[2], { text: said(3), enter: true, source: 'ui', queue: true });
 
     // Speech the session rejects is not put into the draft.
     rejectInput = true;
@@ -357,6 +368,12 @@ for (const view of [
 
     await page.getByRole('button', { name: 'End voice' }).click();
     await until(released, 'the microphone stayed open');
+    // With voice mode off, a message goes as written.
+    setState({ status: 'ready', interaction: null });
+    await page.getByLabel('Session prompt').fill('typed by hand');
+    await page.getByLabel('Session prompt').press('Enter');
+    await until(() => inputs.at(-1).text.startsWith('typed'), 'the typed message never arrived');
+    assert.equal(inputs.pop().text, 'typed by hand');
 
     // The patience set in Settings bounds the wait after an unfinished one.
     await page.goto(`${origin}/settings`);
@@ -388,6 +405,23 @@ for (const view of [
     messages.splice(0, messages.length, { role: 'assistant', text: 'The first reply.', timestamp: Date.now() });
     logFailure = null;
     await until(async () => (await spoken()).at(-1) === 'The first reply.', 'the first reply was not read out');
+
+    // Replies found in one look are all read out in order, even when the last one read has left the newest page.
+    const before = (await spoken()).length;
+    const now = Date.now();
+    messages.push({ role: 'assistant', text: 'Second reply.', timestamp: now },
+      ...Array.from({ length: 45 }, (_, i) => ({ role: 'user', text: `Queued ${i}.`, timestamp: now + i })),
+      { role: 'assistant', text: 'Third reply.', timestamp: now + 100 });
+    // Each plays for 11 seconds before the next is prepared.
+    await until(async () => (await spoken()).at(-1) === 'Second reply.', 'the earlier reply was dropped');
+    await until(async () => (await spoken()).at(-1) === 'Third reply.', 'the later reply was not read out');
+    assert.deepEqual((await spoken()).slice(before), ['Second reply.', 'Third reply.']);
+
+    // A log that replaces this one brings copies of old messages, which stay unread.
+    messages.splice(0, messages.length, { role: 'assistant', text: 'Copied history.', timestamp: 1 },
+      { role: 'assistant', text: 'After the clear.', timestamp: Date.now() + 200 });
+    await until(async () => (await spoken()).at(-1) === 'After the clear.', 'the replaced log was not read');
+    assert.deepEqual((await spoken()).slice(before), ['Second reply.', 'Third reply.', 'After the clear.']);
     await page.getByRole('button', { name: 'End voice' }).click();
 
     // Long speech on the Personal agent panel is cut short, not left to widen the page.
