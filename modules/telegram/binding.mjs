@@ -302,7 +302,7 @@ export async function listCodexRollouts(sessionsDir, scanLimit, minMtimeMs = 0) 
   return limit ? eligible.slice(0, limit) : eligible;
 }
 
-function createdFloorMs(session = {}) {
+export function createdFloorMs(session = {}) {
   const createdMs = normalizeEpochMs(session.created);
   return createdMs ? createdMs - CREATED_CLOCK_SLACK_MS : 0;
 }
