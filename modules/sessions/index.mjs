@@ -3540,7 +3540,10 @@ async function sessionsPlugin(app, {
       // Reuse the relay's binding resolver so this route inherits the same
       // originator/hook/identity anchors rather than re-guessing the mapping.
       // The hub's relay cannot count this machine's sessions per workDir, so its pulls never bind by sole tenancy.
-      const binding = await resolveBinding({ id, workDir, runtime, ...meta }, req.query?.cursor === undefined ? {} : { liveTenantCount: 0 });
+      // A sibling in the same folder rules out sole tenancy, or its log could be read before this session has one.
+      const liveTenantCount = req.query?.cursor !== undefined ? 0
+        : [...sessions.values()].filter((other) => other.workDir === meta.workDir && (other.runtime || config.defaultRuntime) === runtime).length;
+      const binding = await resolveBinding({ id, workDir, runtime, ...meta }, { liveTenantCount });
       if (!binding?.path) {
         return reply.code(404).send({
           error: 'No session log bound to this session',

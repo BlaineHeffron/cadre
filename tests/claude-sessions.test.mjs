@@ -620,7 +620,47 @@ async function runCreateClaudeCommandScenario({ workDir, model = 'claude-sonnet-
   };
 }
 
+async function runSharedFolderTranscripts() {
+  const tempDir = await mkdtemp(join(tmpdir(), 'dueno-claude-shared-'));
+  tempDirs.push(tempDir);
+  const projectDir = join(tempDir, '.claude/projects', tempDir.replace(/[^A-Za-z0-9]/g, '-'));
+  await mkdir(projectDir, { recursive: true });
+  await writeFile(join(tempDir, '.claude_sessions.json'), JSON.stringify(['first', 'second'].map((id) => ({
+    id, tmuxSession: `claude-${id}`, workDir: tempDir, created: Date.now(), runtime: 'claude', cliSessionId: `cli-${id}`,
+  }))));
+  const reply = (text) => `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: text } })}\n`;
+  await writeFile(join(projectDir, 'cli-second.jsonl'), reply('Second reply'));
+  const wrapped = `
+    import Fastify from ${JSON.stringify(pathToFileURL(resolve('node_modules/fastify/fastify.js')).href)};
+    import { writeFile } from 'node:fs/promises';
+    process.chdir(${JSON.stringify(tempDir)});
+    const { claudeSessionsPlugin } = await import(${JSON.stringify(pathToFileURL(resolve('modules/sessions/claude-sessions.mjs')).href)});
+    const app = Fastify();
+    await app.register(claudeSessionsPlugin, { wsManager: { broadcast() {}, onChannel() {}, channels: new Map() } });
+    await app.ready();
+    const read = async (id) => {
+      const body = (await app.inject({ url: '/api/claude/sessions/' + id + '/transcript?limit=20' })).json();
+      return body.code || body.messages.at(-1).text;
+    };
+    const before = await read('first');
+    await writeFile(${JSON.stringify(join(projectDir, 'cli-first.jsonl'))}, ${JSON.stringify(reply('First reply'))});
+    console.log(JSON.stringify([before, await read('first'), await read('second')]));
+    await app.close();
+    process.exit(0);
+  `;
+  const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '--eval', wrapped], {
+    cwd: resolve('.'),
+    env: { ...coverageEnv, NODE_TEST_CONTEXT: '1', HOME: tempDir, CADRE_AGENT_CGROUP_ISOLATION: '0', PATH: '/usr/bin:/bin',
+      LOG_LEVEL: 'error', APP_STATE_STORAGE: 'file', CLAUDE_SESSIONS_STORAGE: 'file', DATABASE_URL: '' },
+  });
+  return JSON.parse(stdout.trim().split('\n').at(-1));
+}
+
 describe('Claude Sessions module', () => {
+  it('never reads a sibling session’s reply as its own before it has a log', async () => {
+    assert.deepEqual(await runSharedFolderTranscripts(), ['transcript_not_found', 'First reply', 'Second reply']);
+  });
+
   it('should be importable without errors', async () => {
     const mod = await import('../modules/sessions/claude-sessions.mjs');
     assert.equal(typeof mod.claudeSessionsPlugin, 'function');
