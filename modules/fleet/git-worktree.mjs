@@ -363,14 +363,17 @@ async function removeWorktree(repoRoot, entry, { force }) {
 }
 
 // Fail closed: a branch other than the one to delete, changes outside Cadre's untracked hook state,
-// commits on no remote-tracking ref or PR head, or any error (including a missing worktree) keep it.
-async function unpushedWorktreeReason(path, branch, pullRequest) {
+// commits on no remote-tracking ref or PR head, or any error (including a missing worktree) keep it. keepIgnored adds ignored files.
+async function unpushedWorktreeReason(path, branch, pullRequest, keepIgnored) {
   try {
     if (branch && await git(path, ['branch', '--show-current']) !== branch) return 'branch changed';
     const bus = await lstat(resolve(path, '.agent_bus')).catch((error) => { if (error.code !== 'ENOENT') throw error; });
     const ownedBus = (!bus || (bus.isDirectory() && !bus.isSymbolicLink())) && !await git(path, ['ls-files', '--', '.agent_bus']);
     const exclusions = ownedBus ? [':(exclude).agent_bus/hooks', ':(exclude).agent_bus/state'] : [];
-    if (await git(path, ['status', '--porcelain', '--untracked-files=all', '--', '.', ...exclusions])) return 'uncommitted changes';
+    // 'normal' lists an ignored directory as one line, so a large one does not overflow exec's buffer.
+    const listing = keepIgnored ? ['--untracked-files=normal', '--ignored'] : ['--untracked-files=all'];
+    const changes = await git(path, ['status', '--porcelain', ...listing, '--', '.', ...exclusions]);
+    if (changes) return changes.startsWith('!!') ? 'ignored files' : 'uncommitted changes'; // Git lists ignored files last.
     // FETCH_HEAD is per worktree, so fetches elsewhere in the repository cannot move it.
     if (pullRequest) await git(path, ['fetch', '--quiet', 'origin', `pull/${pullRequest}/head`]);
     if (await git(path, ['log', '--format=%H', 'HEAD', '--not', '--remotes', ...(pullRequest ? ['FETCH_HEAD'] : [])])) return 'unpushed commits';
@@ -380,6 +383,7 @@ async function unpushedWorktreeReason(path, branch, pullRequest) {
   }
 }
 
+// Without force, keepUnpushed also keeps a worktree that holds ignored files, which git would delete.
 export async function removeAgentSessionWorktree({
   repoPath = '',
   worktreePath = '',
@@ -393,13 +397,15 @@ export async function removeAgentSessionWorktree({
   const branchName = normalizeText(branch);
   if (!source || !path) return { removed: false, skipped: true, reason: 'missing_worktree_metadata' };
   if (keepUnpushed) {
-    const reason = await unpushedWorktreeReason(path, branchName, Number(pullRequest) || 0);
+    const reason = await unpushedWorktreeReason(path, branchName, Number(pullRequest) || 0, !force);
     if (reason) return { removed: false, kept: true, path, reason };
   }
 
   const repoRoot = await git(source, ['rev-parse', '--show-toplevel']);
   const removeArgs = ['-C', repoRoot, 'worktree', 'remove'];
   if (force) removeArgs.push('--force');
+  // Git refuses to remove a worktree with untracked files, so clear Cadre's hook state first.
+  else await git(path, ['clean', '-ffdxq', '--', '.agent_bus/hooks', '.agent_bus/state']);
   removeArgs.push(path);
   const remove = await exec('git', removeArgs);
   if (remove.code !== 0 && !/not a working tree|is not a working tree|No such file|does not exist/i.test(remove.stderr || '')) {

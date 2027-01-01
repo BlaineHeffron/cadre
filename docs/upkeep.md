@@ -30,7 +30,7 @@ Covers the repositories registered for GitHub agents (read with `gh`) and the lo
 
 ## Cleanup
 
-Covers the paths in `CADRE_FLEET_HYGIENE_REPO_PATHS_JSON`, else `CADRE_FLEET_REPO_PATHS_JSON` and `CADRE_GITHUB_AGENT_REPO_PATHS_JSON`. A worktree or local branch goes only when its commits are all in origin's default branch and its branch last moved over a day ago. A worktree must also have no session in or below it that is running or can still resume, and no uncommitted or untracked files. Ignored files, such as build output or a copied `.env`, are deleted with it.
+Covers the paths in `CADRE_FLEET_HYGIENE_REPO_PATHS_JSON`, else `CADRE_FLEET_REPO_PATHS_JSON` and `CADRE_GITHUB_AGENT_REPO_PATHS_JSON`. A worktree or local branch goes only when its commits are all in origin's default branch and its branch last moved over a day ago. A worktree must also have no session in or below it that is running or can still resume, and no uncommitted, untracked or ignored files outside `.agent_bus/hooks` and `.agent_bus/state`. One kept for ignored files, such as run records, build output or a copied `.env`, is reported. Worktrees are never force-removed.
 
 Never touched: the main worktree, locked worktrees (Cadre's managed ones), detached ones, and any whose path ends in `-live`. A detached worktree with unmerged commits is reported. A squash-merged branch is not an ancestor of the default branch, so it is reported as unmerged. A stopped session that can resume holds its worktree until you delete the session. Sessions count even when their provider is switched off in Settings. If any session list cannot be read, the run deletes nothing.
 

@@ -209,7 +209,7 @@ export function buildUpkeepJobs({ config = {}, request, repoPaths = [], listGith
       if (!tree.branch && tree.head && !await merged(tree.head)) unmerged.push(`${tree.path} (detached)`);
       if (!tree.branch || inUse.has(tree.branch) || !await merged(`refs/heads/${tree.branch}`) || await recent(tree.branch)) continue;
       const result = holds(path, sessions) ? { reason: 'a stopped session can still resume in it' }
-        : await removeAgentSessionWorktree({ repoPath: repo, worktreePath: tree.path, branch: tree.branch, keepUnpushed: true })
+        : await removeAgentSessionWorktree({ repoPath: repo, worktreePath: tree.path, branch: tree.branch, keepUnpushed: true, force: false })
           .catch((error) => ({ reason: `${error.message} ${error.stderr || ''}`.trim() }));
       lines.push(result.removed ? `removed worktree ${tree.path}` : `kept merged worktree ${tree.path}: ${result.reason}`);
     }
