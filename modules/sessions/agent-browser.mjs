@@ -29,7 +29,8 @@ const active = new Map(); // "kind-id" -> browser
 const turns = new Map();
 function inTurn(key, task) {
   const run = (turns.get(key) || Promise.resolve()).then(task);
-  turns.set(key, run.catch(() => {}));
+  const tail = run.catch(() => {}).then(() => { if (turns.get(key) === tail) turns.delete(key); });
+  turns.set(key, tail);
   return run;
 }
 const stopSessionBrowser = (key) => inTurn(key, () => active.get(key)?.stop());
