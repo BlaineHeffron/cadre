@@ -442,6 +442,9 @@ export function AgentsPage({ focus = '' } = {}) {
     try {
       const data = await api.post('/agents/sessions', body);
       addToast(`Session created: ${data.sessionName || data.session?.sessionName || data.id}`, 'success');
+      for (const warning of data.warnings || []) {
+        if (warning.code === 'browser_failed') addToast(`Browser not enabled: ${warning.message}`, 'error');
+      }
       showNewModal.value = false;
       showFolderPicker.value = false;
       newDisplayName.value = '';

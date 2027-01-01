@@ -33,7 +33,7 @@ async function site(t) {
   // The browser under test keeps its connection open.
   const app = Fastify({ forceCloseConnections: true });
   app.get('/', (_req, reply) => reply.type('text/html').send(`<title>Shop</title><body style="height:3000px">
-    <input id="q" aria-label="Search"><button onclick="document.title='Found ' + q.value">Go</button></body>`));
+    <input id="q" aria-label="Search"><input id="locked" readonly><button onclick="document.title='Found ' + q.value">Go</button></body>`));
   t.after(() => app.close());
   return app.listen({ host: '127.0.0.1', port: 0 });
 }
@@ -73,13 +73,52 @@ test('the operator enables a browser, the session drives it with the command it 
 
   const { log } = await browser('GET');
   const entries = (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-  assert.deepEqual(entries.map((entry) => entry.action), ['enable', 'goto', 'screenshot', 'type', 'click', 'snapshot', 'scroll', 'goto', 'fly']);
-  assert.equal(entries[3].text, '7 chars');
+  assert.deepEqual(entries.map((entry) => entry.action), ['enable', 'goto', 'screenshot', 'type', 'click', 'snapshot', 'scroll', 'goto', 'unknown']);
+  assert.equal(entries[3].textLength, 7);
+  assert.deepEqual(entries.at(-1), { at: entries.at(-1).at, action: 'unknown', failed: 404 });
 
   assert.equal((await browser('DELETE')).engine, null);
   assert.ok(!existsSync(socket));
   await assert.rejects(call('screenshot'));
   assert.match(await readFile(log, 'utf8'), /"action":"stop"/);
+});
+
+test('bad requests and failed actions leave the browser working and typed text out of the log', browserTest, async (t) => {
+  const origin = await site(t);
+  const { sent, browser } = await cadre(t);
+  await browser('PUT', { engine: 'chromium' });
+  const { call, socket } = client(sent[0].text);
+  await call('goto', { url: origin });
+  for (const body of ['null', '[1]', '"secretfixture"', '{secretfixture']) {
+    const { stdout } = await run('curl', ['-sS', '--unix-socket', socket, 'http://browser/type', '-d', body]);
+    assert.match(JSON.parse(stdout).error, /JSON object/);
+  }
+  process.env.CADRE_BROWSER_TIMEOUT_MS = '1000';
+  t.after(() => { delete process.env.CADRE_BROWSER_TIMEOUT_MS; });
+  assert.match((await call('type', { selector: '#locked', text: 'secretfixture' })).error, /secretfixture/);
+  await call('type', { selector: '#q', text: 'héllo 日本', extra: 'secretfixture' });
+  assert.equal((await call('click', { selector: 'text=Go' })).title, 'Found héllo 日本');
+  assert.ok(!(await readFile((await browser('GET')).log, 'utf8')).includes('secretfixture'));
+});
+
+test('simultaneous enables leave one browser, which stop ends', browserTest, async (t) => {
+  const { sent, browser } = await cadre(t);
+  const results = await Promise.all([1, 2, 3].map(() => browser('PUT', { engine: 'chromium' })));
+  assert.deepEqual(results.map((result) => result.status), [200, 200, 200]);
+  const sockets = sent.map((message) => client(message.text).socket);
+  assert.equal(sockets.filter((socket) => existsSync(socket)).length, 1);
+  assert.equal((await browser('DELETE')).engine, null);
+  assert.equal(sockets.filter((socket) => existsSync(socket)).length, 0);
+});
+
+test('the socket sits in the runtime directory, which a private /tmp does not hide', async (t) => {
+  const before = process.env.XDG_RUNTIME_DIR;
+  const runtime = await mkdtemp(join(tmpdir(), 'run-'));
+  process.env.XDG_RUNTIME_DIR = runtime;
+  t.after(() => { if (before === undefined) delete process.env.XDG_RUNTIME_DIR; else process.env.XDG_RUNTIME_DIR = before; });
+  const browser = await prepareBrowser('chromium', 'claude');
+  t.after(() => browser.stop());
+  assert.ok(client(browser.notice).socket.startsWith(`${runtime}/cadre-browser-`));
 });
 
 test('deleting a session stops its browser and drops its profile', browserTest, async (t) => {
@@ -101,15 +140,16 @@ test('only the signed-in operator enables a browser, on a running local session'
   }
   assert.equal((await (await cadre(t, { detail: { state: { status: 'ended' } } })).browser('PUT', {})).status, 404);
   assert.equal((await (await cadre(t, { detail: { machine: { id: 'w1' } } })).browser('PUT', {})).status, 409);
+  assert.equal((await (await cadre(t, { detail: { sandbox: 'nono' } })).browser('PUT', {})).status, 409);
   assert.equal((await (await cadre(t)).browser('PUT', { engine: 'lynx' })).status, 400);
 });
 
-function spawner() {
+function spawner(created = {}) {
   const bodies = [];
   const api = buildAgentInterface({
     getPreferences: async () => ({ providers: { codex: { enabled: true } } }),
     requestImpl: async (path, { method, body } = {}) => {
-      if (method === 'POST' && path === '/api/codex/sessions') { bodies.push(body); return { id: 'spawned1' }; }
+      if (method === 'POST' && path === '/api/codex/sessions') { bodies.push(body); return { id: 'spawned1', ...created }; }
       return {};
     },
   });
@@ -136,6 +176,14 @@ test('a spawn with a browser starts with a working one', browserTest, async (t) 
   await cadre(t); // closing it stops every browser
   assert.match(bodies[0].initialPrompt, /^Check the shop\n\nThe operator enabled/);
   assert.equal((await client(bodies[0].initialPrompt).call('goto', { url: origin })).title, 'Shop');
+});
+
+test('a spawn whose prompt was not delivered gets no browser, and says so', async () => {
+  const { bodies, spawn } = spawner({ initialPromptError: 'CLI not ready' });
+  const result = await spawn({ browser: 'chromium' });
+  assert.deepEqual(result.warnings.map((warning) => warning.code), ['browser_failed']);
+  assert.match(result.warnings[0].message, /CLI not ready/);
+  assert.ok(!existsSync(client(bodies[0].initialPrompt).socket));
 });
 
 test('Obscura is not installed unless the download matches its pinned checksum', async () => {

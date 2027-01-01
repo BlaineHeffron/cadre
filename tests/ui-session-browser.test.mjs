@@ -29,8 +29,18 @@ test('Actions ▾ enables a browser of the chosen kind, shows it and stops it', 
   app.get('/api/agents/browser/claude/a1', () => ({ engine }));
   app.put('/api/agents/browser/claude/a1', (req) => { calls.push(req.body.engine); engine = req.body.engine; return { engine }; });
   app.delete('/api/agents/browser/claude/a1', () => { calls.push('stop'); engine = null; return { engine }; });
+  let spawned = null;
+  app.post('/api/agents/sessions', (req) => { spawned = req.body; return { id: 'a2', warnings: [{ code: 'browser_failed', message: 'No desktop session' }] }; });
   app.post('/api/*', () => ({ ok: true }));
   app.get('/api/*', () => ({ sessions: [] }));
+  app.get('/agents', (_req, reply) => reply.type('text/html').send(index.replace('<script type="module" src="/app/app.mjs"></script>', `<script type="module">
+    import { h, render } from 'preact';
+    import { isAuthenticated } from '/app/state.mjs';
+    import { AgentsPage } from '/pages/agents.mjs';
+    import { ToastContainer } from '/components/toast.mjs';
+    isAuthenticated.value = true;
+    render(h('main', { class: 'main' }, h(AgentsPage, {}), h(ToastContainer)), document.getElementById('app'));
+  </script>`)));
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN, headless: true, args: ['--no-sandbox'] });
   const page = await browser.newPage();
@@ -46,4 +56,12 @@ test('Actions ▾ enables a browser of the chosen kind, shows it and stops it', 
   await page.getByRole('button', { name: 'Stop browser' }).click();
   await page.getByText('Browser: firefox').waitFor({ state: 'detached' });
   assert.deepEqual(calls, ['firefox', 'stop']);
+
+  // A spawn that starts without the browser it asked for says why.
+  await page.goto(`${origin}/agents`);
+  await page.getByRole('button', { name: 'New session' }).first().click();
+  await page.locator('label', { hasText: 'Browser' }).locator('select').selectOption('firefox');
+  await page.getByRole('button', { name: 'Create session' }).click();
+  await page.getByText('Browser not enabled: No desktop session').waitFor();
+  assert.equal(spawned.browser, 'firefox');
 });

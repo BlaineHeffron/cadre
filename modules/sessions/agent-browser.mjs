@@ -20,10 +20,30 @@ const OBSCURA = {
 };
 const SESSION_ID_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const KINDS = ['claude', 'codex', 'pi', 'agy', 'deepseek'];
-const ACTION_TIMEOUT_MS = 30000;
+const ACTIONS = ['goto', 'screenshot', 'snapshot', 'click', 'type', 'scroll'];
 
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 const active = new Map(); // "kind-id" -> browser
+
+// Enables and stops of one session run one at a time, so a replaced browser is closed before the next opens its profile.
+const turns = new Map();
+function inTurn(key, task) {
+  const run = (turns.get(key) || Promise.resolve()).then(task);
+  turns.set(key, run.catch(() => {}));
+  return run;
+}
+const stopSessionBrowser = (key) => inTurn(key, () => active.get(key)?.stop());
+
+// Only known fields, never typed text or error messages (Playwright's quote what was typed).
+function logFields(action, params, status) {
+  const fields = { action: ACTIONS.includes(action) ? action : 'unknown' };
+  for (const name of ['url', 'selector', 'x', 'y', 'dy', 'enter']) {
+    if (['string', 'number', 'boolean'].includes(typeof params[name])) fields[name] = params[name];
+  }
+  if (typeof params.text === 'string') fields.textLength = params.text.length;
+  if (status >= 400) fields.failed = status;
+  return fields;
+}
 
 let installing = null;
 export function ensureObscura({ dir = runtimeStatePath('browser'), fetchImpl = fetch } = {}) {
@@ -105,7 +125,7 @@ async function launch(engine, dir) {
 
 async function act(context, dir, action, params) {
   const page = context.pages().at(-1) || await context.newPage();
-  page.setDefaultTimeout(ACTION_TIMEOUT_MS);
+  page.setDefaultTimeout(Number(process.env.CADRE_BROWSER_TIMEOUT_MS) || 30000);
   const where = async () => ({ url: page.url(), title: await page.title() });
   if (action === 'goto') {
     if (!/^https?:\/\//i.test(params.url)) throw fail('goto needs an http(s) "url"');
@@ -141,7 +161,8 @@ export async function prepareBrowser(engine, kind) {
   if (!KINDS.includes(kind)) throw fail(`${kind} sessions cannot have a browser`);
   if (!BROWSER_ENGINES.includes(engine)) throw fail(`browser must be one of: ${BROWSER_ENGINES.join(', ')}`);
   if (engine === 'obscura') await ensureObscura();
-  const socketDir = await mkdtemp(join(tmpdir(), 'cadre-browser-'));
+  // Not under /tmp where possible: DeepSeek's sandbox gives the session a private one.
+  const socketDir = await mkdtemp(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'cadre-browser-'));
   const socket = join(socketDir, 's');
   let settle;
   const ready = new Promise((resolve, reject) => { settle = { resolve, reject }; });
@@ -157,16 +178,19 @@ export async function prepareBrowser(engine, kind) {
     let result;
     let params = {};
     try {
+      request.setEncoding('utf8');
       let body = '';
       for await (const chunk of request) body += chunk;
-      params = body ? JSON.parse(body) : {};
+      let parsed = null;
+      try { parsed = JSON.parse(body || '{}'); } catch { /* refused below */ }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw fail('The body must be a JSON object');
+      params = parsed;
       result = await act((await ready).context, dir, action, params);
     } catch (error) {
       status = error.statusCode || 500;
       result = { error: error.message };
     }
-    // Typed text may be a password: only its length is logged.
-    if (dir) await record({ action, ...params, ...(params.text === undefined ? {} : { text: `${String(params.text).length} chars` }), ...(result.error ? { error: result.error } : {}) });
+    if (dir) await record(logFields(action, params, status));
     reply.writeHead(status, { 'Content-Type': 'application/json' }).end(`${JSON.stringify(result)}\n`);
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
@@ -178,22 +202,24 @@ export async function prepareBrowser(engine, kind) {
     async bind(kind, sessionId) {
       if (!SESSION_ID_RE.test(sessionId)) throw fail('Invalid session id');
       key = `${kind}-${sessionId}`;
-      await active.get(key)?.stop();
-      active.set(key, browser);
-      try {
-        dir = join(runtimeStatePath('browser'), key);
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        const launched = await launch(engine, dir);
-        if (stopped) { await launched.close(); throw fail('Browser stopped', 409); }
-        // The operator closing the window stops the browser.
-        launched.context.on('close', () => { void browser.stop(); });
-        settle.resolve(launched);
-        await record({ action: 'enable', engine });
-      } catch (error) {
-        settle.reject(error);
-        await browser.stop();
-        throw error;
-      }
+      await inTurn(key, async () => {
+        await active.get(key)?.stop();
+        active.set(key, browser);
+        try {
+          dir = join(runtimeStatePath('browser'), key);
+          await mkdir(dir, { recursive: true, mode: 0o700 });
+          const launched = await launch(engine, dir);
+          if (stopped) { await launched.close(); throw fail('Browser stopped', 409); }
+          // The operator closing the window stops the browser.
+          launched.context.on('close', () => { void browser.stop(); });
+          settle.resolve(launched);
+          await record({ action: 'enable', engine });
+        } catch (error) {
+          settle.reject(error);
+          await browser.stop();
+          throw error;
+        }
+      });
     },
     async stop() {
       if (stopped) return;
@@ -235,6 +261,8 @@ export default async function agentBrowserPlugin(app) {
     const found = detail.statusCode < 400 ? detail.json() : null;
     if (!found || found.sessionEnded || found.state?.status === 'ended') throw fail('Session is not running', 404);
     if (found.machine) throw fail('A browser is not supported for sessions on another machine', 409);
+    // nono refuses the socket, and its grants are fixed at launch.
+    if (found.sandbox === 'nono') throw fail('A browser is not supported for nono-sandboxed sessions', 409);
     const browser = await prepareBrowser(req.body?.engine || 'obscura', kind);
     await browser.bind(kind, id);
     const sent = await app.inject({ method: 'POST', url: `${url}/input`, headers, payload: { text: browser.notice, enter: true, queue: true, source: 'ui' } });
@@ -247,13 +275,13 @@ export default async function agentBrowserPlugin(app) {
 
   app.delete(path, async (req) => {
     const { key } = session(req);
-    await active.get(key)?.stop();
+    await stopSessionBrowser(key);
     return status(key);
   });
 
   const unsubscribe = onAgentSessionDeleted(async ({ kind, sessionId }) => {
     if (!KINDS.includes(kind) || !SESSION_ID_RE.test(sessionId)) return;
-    await active.get(`${kind}-${sessionId}`)?.stop();
+    await stopSessionBrowser(`${kind}-${sessionId}`);
     // Cookies and logins go with the session; the action log stays.
     await Promise.all(BROWSER_ENGINES.map((engine) => rm(join(runtimeStatePath('browser'), `${kind}-${sessionId}`, `profile-${engine}`), { recursive: true, force: true })));
   });

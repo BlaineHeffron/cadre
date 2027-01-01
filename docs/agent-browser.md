@@ -12,6 +12,6 @@ The Playwright builds go to `~/.cache/ms-playwright`, not `node_modules`. `CHROM
 
 The session is sent a `curl` command for a private Unix socket (`goto`, `screenshot`, `snapshot`, `click`, `type`, `scroll`), so no tools are added to any session. The socket does not isolate sessions that run as the same operating-system user from each other.
 
-Each session has its own profile, action log (`actions.log`; typed text is recorded as a length) and screenshots under `<state dir>/browser/<kind>-<id>/`. Deleting the session removes the profile. Stopping the browser, closing its window or restarting Cadre ends it; turn it on again to use it.
+Each session has its own profile, action log (`actions.log`; typed text is recorded as a length and errors as a status) and screenshots under `<state dir>/browser/<kind>-<id>/`. Deleting the session removes the profile. Stopping the browser, closing its window or restarting Cadre ends it; turn it on again to use it.
 
-Not available for sessions on another machine.
+Not available for sessions on another machine, nono-sandboxed sessions or `codex-app-server`. The socket is in `XDG_RUNTIME_DIR`; without one it falls back to `/tmp`, which DeepSeek's sandbox hides.

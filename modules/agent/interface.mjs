@@ -378,7 +378,13 @@ export function buildAgentInterface({
       // A Pi session reports its turns from Cadre's MCP extension, which a launch with no MCP servers does not load.
       ...(input.metadata?.returnToSpawner === true && selection.backendType === 'pi' && result.mcpCapabilities?.serverIds?.length === 0
         ? [{ code: 'return_results_unsupported', message: 'A Pi session with no MCP servers cannot return results; add one, or use a parentThreadId room.' }] : [])];
-    await browser?.bind(selection.backendType, result.id).catch((error) => warnings.push({ code: 'browser_failed', message: error.message }));
+    if (browser) {
+      // A prompt that never arrived took the notice with it, so nothing would drive the browser.
+      const started = result.initialPromptError
+        ? browser.stop().then(() => { throw new Error(`the session was not told about it: ${result.initialPromptError}`); })
+        : browser.bind(selection.backendType, result.id);
+      await started.catch((error) => warnings.push({ code: 'browser_failed', message: error.message }));
+    }
     try {
       const injection = {
         injected: result.initialPromptInjected === true,

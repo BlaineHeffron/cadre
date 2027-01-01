@@ -2003,6 +2003,7 @@ function sessionLaunchSelection(meta = {}) {
     promptProfile: meta.promptProfile?.profileId || '',
     skills: meta.skills || [],
     codeMode: meta.codeMode === true,
+    sandbox: meta.sandbox || '',
     remoteControl: meta.remoteControl || '',
     handoffFrom: meta.metadata?.handoffFrom || null,
     handoffTo: meta.metadata?.handoffTo || null,
