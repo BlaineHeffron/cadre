@@ -6,6 +6,7 @@ Environment variables use the `CADRE_` prefix. The legacy `DM_` and `DUENO_` nam
 
 - [Local development](local-development.md)
 - [Models](models.md)
+- [Agent browser](agent-browser.md)
 - [Production controls runbook](production-controls-runbook.md)
 - [Production SLOs](production-slos.md)
 - [Upkeep jobs](upkeep.md)

@@ -5,6 +5,8 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { prepareBrowser } from '../modules/sessions/agent-browser.mjs';
 import {
   buildDeepSeekChildEnv,
   deepseekSessionsPlugin,
@@ -197,6 +199,26 @@ describe('DeepSeek Harness ACP sessions', () => {
       () => buildAgentRuntimeResumeArgs({ runtime: 'deepseek', cliSessionId: 'old' }),
       /cannot be resumed/,
     );
+  });
+
+  it('stops the session browser when its attempt ends, not on an older attempt\'s exit', { skip: !process.env.CHROMIUM_BIN, timeout: 60000 }, async () => {
+    process.env.CADRE_BROWSER_HEADLESS = '1';
+    const harness = await buildHarness();
+    await harness.app.inject({ method: 'POST', url: '/api/deepseek/sessions',
+      payload: { workDir: harness.workDir, sessionId: 'feed0456' } });
+    const browser = await prepareBrowser('chromium', 'deepseek');
+    const socket = browser.notice.match(/--unix-socket (\S+)/)[1];
+    await browser.bind('deepseek', 'feed0456');
+    const [transport] = harness.clients;
+    const live = transport.attemptId;
+    transport.attemptId = 'replaced';
+    transport.emit('attempt.exited', { code: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.ok(existsSync(socket));
+    transport.attemptId = live;
+    transport.emit('attempt.exited', { code: 0 });
+    await waitFor(() => !existsSync(socket));
+    await harness.app.close();
   });
 
   it('creates an ACP-backed session and projects committed output', { timeout: 15000 }, async () => {

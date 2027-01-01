@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, it } from 'node:test';
+import { existsSync } from 'node:fs';
+import { prepareBrowser } from '../modules/sessions/agent-browser.mjs';
 import Fastify from 'fastify';
 import { AsyncEventQueue, createBaseCapabilities, createTransportEvent, questionInteraction } from '../modules/agent/agent-transport.mjs';
 import { buildSupervisedEnv } from '../modules/agent/process-supervisor.mjs';
@@ -287,6 +289,20 @@ describe('Claude stream-json sessions', () => {
     const forcedConfig = JSON.parse(await readFile(forcedConfigPath, 'utf8'));
     assert.deepEqual(Object.keys(forcedConfig.mcpServers), ['dueno']);
     assert.equal(issueCalls, 3);
+    if (process.env.CHROMIUM_BIN) { // the browser stops with its own attempt, not on a replaced one's late exit
+      process.env.CADRE_BROWSER_HEADLESS = '1';
+      const browser = await prepareBrowser('chromium', 'claude');
+      const socket = browser.notice.match(/--unix-socket (\S+)/)[1];
+      await browser.bind('claude', forced.json().id);
+      const live = clients[2].attemptId;
+      clients[2].attemptId = 'replaced';
+      clients[2].emit('attempt.exited', { code: 0 });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.ok(existsSync(socket));
+      clients[2].attemptId = live;
+      clients[2].emit('attempt.exited', { code: 0 });
+      await waitFor(() => !existsSync(socket), 10000);
+    }
     await app.close();
     apps.splice(apps.indexOf(app), 1);
     assert.equal((await credentialStore.authenticate(issuedTokens[1])).reason, 'revoked');

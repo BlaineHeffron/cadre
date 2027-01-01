@@ -85,6 +85,7 @@ import {
 import { buildAttachCommand, resolveTmuxSocketPath } from '../platform/tmux.mjs';
 import { legacyRootStatePath, runtimeStatePath } from '../ops/runtime-state.mjs';
 import { notifyAgentSessionDeleted } from '../agent/session-delete-events.mjs';
+import { endSessionBrowser } from './agent-browser.mjs';
 import {
   findProcessIdentitiesByEnvironment,
   mergeProcessIdentities,
@@ -1924,6 +1925,7 @@ async function pruneMissingTmuxSessions(liveSessionNames, targetSessions = sessi
       return true;
     });
     if (!ended) continue;
+    void endSessionBrowser(config.id, id);
     targetSessions.set(id, {
       ...meta,
       tmuxSession: sessionName,
@@ -2003,6 +2005,7 @@ function sessionLaunchSelection(meta = {}) {
     promptProfile: meta.promptProfile?.profileId || '',
     skills: meta.skills || [],
     codeMode: meta.codeMode === true,
+    sandbox: meta.sandbox || '',
     remoteControl: meta.remoteControl || '',
     handoffFrom: meta.metadata?.handoffFrom || null,
     handoffTo: meta.metadata?.handoffTo || null,
@@ -2082,7 +2085,7 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
   let sessionsChanged = false;
   const died = [];
 
-  const { stdout: tmuxOut, code: tmuxCode } = await exec('tmux', [
+  const { stdout: tmuxOut, code: tmuxCode, stderr: tmuxErr } = await exec('tmux', [
     'list-sessions', '-F', '#{session_name}\t#{session_created}\t#{session_attached}\t#{pane_pid}\t#{pane_current_path}',
   ]);
 
@@ -2222,6 +2225,9 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
   }
   if (tmuxCode === 0) {
     if (await pruneMissingTmuxSessions(liveSessionNames, nextSessions)) sessionsChanged = true;
+  } else if (/no server running|error connecting to .+\(No such file or directory\)/i.test(tmuxErr)) {
+    // The tmux server exits with its last session, so none of these is running.
+    for (const id of nextSessions.keys()) if (!attemptChanges.has(id)) void endSessionBrowser(config.id, id);
   }
 
   const discoveredIds = new Set(discovered.map((entry) => entry.id));

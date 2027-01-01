@@ -17,6 +17,7 @@ import { createAgentSessionWorktree } from '../fleet/git-worktree.mjs';
 import { expandHomePath } from '../sessions/workdir.mjs';
 import { buildInProcessFastifyRequest } from '../agent-bus/in-process-mcp.mjs';
 import { buildHandoffPrompt, readGitSummary, visibleMessages } from '../sessions/handoff.mjs';
+import { assertBrowserOperator, prepareBrowser } from '../sessions/agent-browser.mjs';
 
 const DEFAULT_TASK_TIMEOUT_MS = 180000;
 const DEFAULT_TASK_POLL_INTERVAL_MS = 1000;
@@ -295,6 +296,10 @@ export function buildAgentInterface({
 
   async function createInteractiveSession(requested = {}) {
     const input = await withPersonalAgentPair(requested);
+    if (input.browser) {
+      assertBrowserOperator(input._serverAuthContext?.principal);
+      if (input.machine) throw Object.assign(new Error('A browser is not supported for sessions on another machine'), { statusCode: 400 });
+    }
     const { name: ladder, rung } = await resolveSpawnLadder(input, {
       principal: input._serverAuthContext?.principal, preferences: await getPreferences(), request,
     });
@@ -311,22 +316,29 @@ export function buildAgentInterface({
     }
     let sessionWorkDir = requestedWorkDir;
     let worktree = null;
+    // Before the worktree, so a browser that cannot be prepared leaves none behind.
+    const browser = input.browser ? await prepareBrowser(input.browser, selection.backendType) : null;
     if (flagEnabled(input.isolatedWorktree)) {
-      if (!requestedWorkDir) {
-        const error = new Error('workDir is required when isolatedWorktree is enabled');
-        error.statusCode = 400;
+      try {
+        if (!requestedWorkDir) {
+          const error = new Error('workDir is required when isolatedWorktree is enabled');
+          error.statusCode = 400;
+          throw error;
+        }
+        // On another machine the worktree is made there, under that machine's own base dir.
+        const createWorktree = input.machine ? (args) => machineWorktree(input.machine, { isolated: args })
+          : worktreeCreator || createAgentSessionWorktree;
+        worktree = await createWorktree({
+          repoPath: requestedWorkDir,
+          baseDir: expandHomePath(input.worktreeBaseDir || worktreeBaseDir),
+          displayName: input.displayName || selection.provider,
+          nowMs: now(),
+        });
+        sessionWorkDir = worktree.worktreePath;
+      } catch (error) {
+        await browser?.stop();
         throw error;
       }
-      // On another machine the worktree is made there, under that machine's own base dir.
-      const createWorktree = input.machine ? (args) => machineWorktree(input.machine, { isolated: args })
-        : worktreeCreator || createAgentSessionWorktree;
-      worktree = await createWorktree({
-        repoPath: requestedWorkDir,
-        baseDir: expandHomePath(input.worktreeBaseDir || worktreeBaseDir),
-        displayName: input.displayName || selection.provider,
-        nowMs: now(),
-      });
-      sessionWorkDir = worktree.worktreePath;
     }
     const result = await request(sessionBasePath(selection.backendType), {
       method: 'POST',
@@ -345,7 +357,7 @@ export function buildAgentInterface({
         ...(selection.backendType === 'claude' ? { codeMode: input.codeMode } : {}),
         promptProfile: input.promptProfile,
         skills: input.skills,
-        initialPrompt: input.initialPrompt,
+        initialPrompt: browser ? [input.initialPrompt, browser.notice].filter(Boolean).join('\n\n') : input.initialPrompt,
         // Isolated worktrees stay tmux: only its delete path removes the worktree.
         structured: (input.structured === true && !worktree) || undefined,
         metadata: {
@@ -361,7 +373,7 @@ export function buildAgentInterface({
           } : {}),
         },
       }),
-    });
+    }).catch(async (error) => { await browser?.stop(); throw error; });
 
     // Only the operator's browser makes a Personal agent: agents inherit the bearer token, which is also `ui`.
     if (normalizeText(input.promptProfile) === 'personal-agent' && input._serverAuthContext?.principal?.kind === 'dashboard') {
@@ -372,6 +384,13 @@ export function buildAgentInterface({
       // A Pi session reports its turns from Cadre's MCP extension, which a launch with no MCP servers does not load.
       ...(input.metadata?.returnToSpawner === true && selection.backendType === 'pi' && result.mcpCapabilities?.serverIds?.length === 0
         ? [{ code: 'return_results_unsupported', message: 'A Pi session with no MCP servers cannot return results; add one, or use a parentThreadId room.' }] : [])];
+    if (browser) {
+      // A prompt that never arrived took the notice with it, so nothing would drive the browser.
+      const started = result.initialPromptError
+        ? browser.stop().then(() => { throw new Error(`the session was not told about it: ${result.initialPromptError}`); })
+        : browser.bind(selection.backendType, result.id);
+      await started.catch((error) => warnings.push({ code: 'browser_failed', message: error.message }));
+    }
     try {
       const injection = {
         injected: result.initialPromptInjected === true,

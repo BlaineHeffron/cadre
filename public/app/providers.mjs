@@ -66,6 +66,9 @@ export const AGENT_PROVIDER_DESCRIPTORS = {
   },
 };
 
+// The browsers a session can be given; off unless the operator picks one.
+export const BROWSER_CHOICES = [['obscura', 'headless browser'], ['chromium', 'Chromium window'], ['firefox', 'Firefox window']];
+
 export const AGENT_PROVIDER_KINDS = Object.keys(AGENT_PROVIDER_DESCRIPTORS);
 
 export function normalizeAgentProviderKind(kind = '') {

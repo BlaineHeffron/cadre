@@ -24,6 +24,7 @@ import { deepseekSessionsPlugin, getDeepSeekProviderHealth } from './modules/ses
 import { coordinatorsPlugin } from './modules/agent/coordinators.mjs';
 import { agentInterfacePlugin } from './modules/agent/interface.mjs';
 import { onAgentSessionDeleted } from './modules/agent/session-delete-events.mjs';
+import agentBrowserPlugin from './modules/sessions/agent-browser.mjs';
 import { agentBusPlugin } from './modules/agent-bus/index.mjs';
 import { getOpsMetricsRegistry, opsLogMethod, opsObservabilityPlugin } from './modules/ops/observability.mjs';
 import { commandCenterAIPlugin, onHumanQueueChange } from './modules/integrations/command-center-ai.mjs';
@@ -190,6 +191,9 @@ await app.register(deepseekSessionsPlugin, { wsManager, sessionDeliveryAuditStor
 
 // Direct session delivery audit
 await app.register(sessionDeliveryAuditPlugin, { store: sessionDeliveryAuditStore });
+
+// Opt-in per-session browser
+await app.register(agentBrowserPlugin);
 
 // Unified agent interface for provider selection and one-off execution
 await app.register(agentInterfacePlugin);

@@ -14,6 +14,7 @@ import { projectCompatibility } from '../session-state/contract.mjs';
 import { createJournalStore } from './journal-store.mjs';
 import { registerProtocolSessionProvider } from './protocol-session-registry.mjs';
 import { notifyAgentSessionDeleted } from '../agent/session-delete-events.mjs';
+import { endSessionBrowser } from './agent-browser.mjs';
 import { reportStartupFailures, SessionService } from './session-service.mjs';
 import { normalizeSessionWorkDir } from './workdir.mjs';
 import {
@@ -260,6 +261,8 @@ export async function deepseekSessionsPlugin(app, {
     if (event.type === 'transport.event' && event.data?.event?.type === 'attempt.exited') {
       const generation = session.attempts.find((attempt) => attempt.attemptId === event.data.event.provenance?.attemptId)?.generation || 1;
       void cleanupAttempt(session.id, generation, 'attempt_process_ended');
+      // A late exit of a replaced attempt leaves the browser alone.
+      if (event.data.event.provenance?.attemptId === session.attempts.at(-1)?.attemptId) void endSessionBrowser('deepseek', session.id);
     }
   });
 
