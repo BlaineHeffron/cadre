@@ -65,8 +65,10 @@ for (const { engine, bin, launch, name, ...options } of [
     let workletFails = false;
     let turnModel = null; // Set to hold the turn model's download, or to 'fails'.
     let turnModelAsked = false;
+    let transcription = null; // Set to hold a transcription.
     app.addHook('onRequest', async (req, reply) => {
       if (workletFails && req.url.endsWith('vad.worklet.bundle.min.js')) return reply.code(503).send('failed');
+      if (req.url.endsWith('/audio/transcribe')) await transcription;
       if (req.url.includes('smart-turn')) {
         turnModelAsked = true;
         if (turnModel === 'fails') return reply.code(503).send('failed');
@@ -155,8 +157,8 @@ for (const { engine, bin, launch, name, ...options } of [
         const microphone = context.createMediaStreamDestination();
         // A real microphone delivers samples in silence too; Gecko delivers none from a stream nothing feeds.
         const room = new ConstantSourceNode(context, { offset: 0 });
-        room.connect(microphone);
-        room.start();
+        if (!window.noSource) room.connect(microphone);
+        if (!window.noSource) room.start();
         const clip = await context.decodeAudioData(await (await fetch('/speech.mp3')).arrayBuffer());
         // By default "ask what you can do for your country", a finished sentence.
         window.say = (from = 8.1, seconds = 2.6) => {
@@ -287,6 +289,16 @@ for (const { engine, bin, launch, name, ...options } of [
     await releasedOnce(2, 'ending paused audio');
     await page.evaluate(() => { window.paused = false; });
 
+    // A microphone that delivers nothing at all is told apart; only Gecko gets that from a stream nothing feeds.
+    if (engine === firefox) {
+      await page.evaluate(() => { window.noSource = true; });
+      await start.click();
+      await status.getByText('No audio is arriving from the microphone').waitFor();
+      await page.getByRole('button', { name: 'End voice' }).click();
+      await releasedOnce(2, 'ending without audio');
+      await page.evaluate(() => { window.noSource = false; });
+    }
+
     // The log cannot be read at first; its old reply is still not read out later.
     logFailure = { status: 500, code: 'transcript_read_failed' };
     await start.click();
@@ -298,8 +310,15 @@ for (const { engine, bin, launch, name, ...options } of [
     if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${name}-silent.png`) });
 
     // Speech becomes one message once the speaker stops, and the typed draft stays.
+    let transcribed;
+    transcription = new Promise((resolve) => { transcribed = resolve; });
     await page.evaluate(() => window.say());
     await status.getByText('Hearing you…').waitFor();
+    // The silence after it does not hide a slow transcription.
+    await status.getByText('Transcribing…').waitFor();
+    await page.waitForTimeout(10000);
+    assert.equal(await status.textContent(), 'Transcribing…');
+    transcribed();
     await until(() => inputs.length === 1, 'the spoken message never arrived');
     assert.deepEqual(inputs[0], { text: said(1), enter: true, source: 'ui', queue: true });
     assert.match(await page.getByLabel('Session prompt').textContent(), /an unsent draft/);

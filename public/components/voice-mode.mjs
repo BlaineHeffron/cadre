@@ -19,8 +19,8 @@ function patienceMs() {
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 // The voice loop: MicVAD and the turn model cut the microphone into turns, which are transcribed and passed to onText in order.
-// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { stage, problem, hearing, waiting,
-// transcribing, speaking } changes.
+// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { stage, problem, silent, hearing,
+// waiting, transcribing, speaking } changes.
 function openVoice({ onText, onStatus, onError }) {
   const context = new AudioContext();
   let mic;
@@ -124,10 +124,11 @@ function openVoice({ onText, onStatus, onError }) {
     frameAt = soundAt = Date.now();
     watch = setInterval(() => {
       let problem = '';
+      let silent = false;
       if (context.state !== 'running') problem = 'Audio is paused by the browser; end voice and start it again';
       else if (Date.now() - frameAt > 3000) problem = 'No audio is arriving from the microphone';
-      else if (Date.now() - soundAt > 8000) problem = 'The microphone is silent; check that it is not muted or blocked';
-      onStatus({ problem });
+      else silent = Date.now() - soundAt > 8000;
+      onStatus({ problem, silent });
     }, 1000);
   };
   const stage = (name) => { step = name; onStatus({ stage: name }); };
@@ -282,7 +283,9 @@ export function VoiceMode({ status, loadMessages, onText, onEnd, onActivity }) {
           : activity.preparing ? 'Preparing speech…'
             : activity.transcribing ? 'Transcribing…'
               : status === 'blocked' ? 'Needs your answer'
-                : BUSY.includes(status) ? 'Working — still listening' : 'Listening';
+                // Silence is expected while a turn or reply is under way, so only an idle session reports it.
+                : BUSY.includes(status) ? 'Working — still listening'
+                  : activity.silent ? 'The microphone is silent; check that it is not muted or blocked' : 'Listening';
   return html`
     <div class="control-row voice-mode">
       <span class="voice-mode-status" role="status">${label}</span>
