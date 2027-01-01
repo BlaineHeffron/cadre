@@ -13,6 +13,7 @@ import {
   saveAgentSort,
   sortAgentSessions,
 } from '../app/agent-session-nav.mjs';
+import { BROWSER_CHOICES } from '../app/providers.mjs';
 import {
   addToast,
   agentThreads,
@@ -330,6 +331,7 @@ export function AgentsPage({ focus = '' } = {}) {
   const newSkillInsert = useMemo(() => ({ current: null }), []);
   const newIsolatedWorktree = useMemo(() => signal(false), []);
   const newCodeMode = useMemo(() => signal(false), []);
+  const newBrowser = useMemo(() => signal(''), []);
   const machines = useMemo(() => signal([]), []);
   const newMachine = useMemo(() => signal(''), []);
   const creatingSession = useMemo(() => signal(false), []);
@@ -399,6 +401,7 @@ export function AgentsPage({ focus = '' } = {}) {
     newPrompt.value = '';
     newIsolatedWorktree.value = false;
     newCodeMode.value = false;
+    newBrowser.value = '';
     // Starts from the Settings default; whatever is checked at submit is sent explicitly.
     api.get('/agent-provider-preferences').then((prefs) => { newCodeMode.value = prefs.claudeCodeMode === true; }, () => {});
     newMachine.value = '';
@@ -422,6 +425,7 @@ export function AgentsPage({ focus = '' } = {}) {
       isolatedWorktree: newIsolatedWorktree.value,
       ...(provider === 'claude' ? { codeMode: newCodeMode.value } : {}),
       ...(newMachine.value ? { machine: newMachine.value } : {}),
+      ...(newBrowser.value && !newMachine.value ? { browser: newBrowser.value } : {}),
     };
     body.mcpProfile = newMcpSelection.value.mcpProfile;
     body.mcpServers = newMcpSelection.value.mcpServers;
@@ -939,6 +943,16 @@ export function AgentsPage({ focus = '' } = {}) {
               </label>
             ` : null}
           </div>
+
+          ${newMachine.value ? null : html`
+            <label class="new-agent-section">
+              <span class="new-agent-field-label">Browser</span>
+              <select class="input" value=${newBrowser.value} onChange=${e => { newBrowser.value = e.target.value; }}>
+                <option value="">Off</option>
+                ${BROWSER_CHOICES.map(([engine, label]) => html`<option value=${engine}>${label[0].toUpperCase() + label.slice(1)}</option>`)}
+              </select>
+            </label>
+          `}
 
           <details
             class="new-agent-advanced"

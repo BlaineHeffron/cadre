@@ -2,7 +2,7 @@ import { h } from 'preact';
 import { useEffect, useMemo, useRef } from 'preact/hooks';
 import { computed } from '@preact/signals';
 import { route } from 'preact-router';
-import { providerDescriptor } from '../app/providers.mjs';
+import { BROWSER_CHOICES, providerDescriptor } from '../app/providers.mjs';
 import { useSignal } from '../app/use-signal.mjs';
 import { api } from '../app/api.mjs';
 import {
@@ -114,6 +114,14 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     content, sessionState, sessionInfo, tmuxCapabilities, participantsState, siblingSessions, loadedLines, loadingMore,
     imageDraft, imageSending, restarting, renderedTranscript, transcriptRaw, handoff, handingOff, modelCatalog, modelCatalogLoading,
   } = Object.fromEntries(fields.map(([key, field]) => [key, field.value]));
+  const browser = useSignal(null);
+  useEffect(() => {
+    browser.value = null;
+    let cancelled = false;
+    api.get(`/agents/browser/${providerKind}/${encodeURIComponent(id)}`)
+      .then((data) => { if (!cancelled) browser.value = data.engine || null; }, () => {});
+    return () => { cancelled = true; };
+  }, [id, providerKind]);
   const handoffDialog = useRef(null);
   useEffect(() => {
     if (handoff && handoffDialog.current && !handoffDialog.current.open) handoffDialog.current.showModal();
@@ -535,6 +543,17 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
     await loadContent(id, state.value.loadedLines);
   }
 
+  // null engine: off. Any session here can have one; a remote machine's cannot.
+  async function setBrowser(engine) {
+    const path = `/agents/browser/${descriptor.kind}/${encodeURIComponent(id)}`;
+    try {
+      browser.value = (await (engine ? api.put(path, { engine }) : api.delete(path))).engine;
+      addToast(engine ? 'Browser enabled; the session was told how to use it' : 'Browser stopped', 'success');
+    } catch (e) {
+      addToast(`Browser not changed: ${e.message}`, 'error');
+    }
+  }
+
   async function resumeSession() {
     try {
       const data = await api.post(`${descriptor.apiBase}/sessions/${id}/resume`);
@@ -727,6 +746,7 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
         isRustManagedReadOnly ? h('span', { class: 'badge badge-low' }, 'rust-managed / read-only') : null,
         h(MachineChip, { machine: sessionInfo.machine }),
         sessionInfo.codeMode ? h('span', { class: 'badge', title: 'Claude Code Mode (no Remote Control)' }, 'Code mode') : null,
+        browser.value ? h('span', { class: 'badge' }, `Browser: ${browser.value}`) : null,
         sessionInfo.returnResults
           ? h('a', { class: 'badge', href: `/${sessionInfo.spawner.kind}/${sessionInfo.spawner.sessionId}` }, `Forwarding results to ${sessionInfo.spawner.sessionId}`)
           : null,
@@ -774,6 +794,11 @@ export function AgentSessionDetailPage({ id, provider = 'claude', embedded = fal
               ? h('button', { class: 'btn', onClick: toggleReturnResults, title: 'Send the final message of each finished turn to the session that spawned this one; on uses extra context and tokens there' },
                 sessionInfo.returnResults ? 'Stop forwarding' : 'Forward results…')
               : null,
+            browser.value
+              ? h('button', { class: 'btn', onClick: () => setBrowser(null) }, 'Stop browser')
+              : sessionState.status !== 'ended' && !isRustManagedReadOnly && !machine
+                ? BROWSER_CHOICES.map(([engine, label]) => h('button', { class: 'btn', onClick: () => setBrowser(engine), title: 'Let this session drive a browser; it is sent the command' }, `Enable ${label}`))
+                : null,
             h('button', { class: 'btn', onClick: copySessionId }, 'Copy ID'),
             (!machine && sessionInfo.sessionName && sessionInfo.attachCommand && sessionInfo.source !== 'bare-process')
               ? h('button', { class: 'btn mobile-hidden', onClick: copyAttachCommand }, 'Copy Attach')
