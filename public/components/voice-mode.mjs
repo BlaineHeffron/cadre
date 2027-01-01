@@ -126,7 +126,7 @@ function openVoice({ onText, onStatus, onError }) {
       const paused = context.state !== 'running';
       let problem = '';
       let silent = false;
-      if (paused) problem = 'Audio is paused by the browser; press Resume';
+      if (paused) problem = 'Audio is paused; press Resume';
       else if (Date.now() - frameAt > 3000) problem = 'No audio is arriving from the microphone; unmute or allow it';
       else silent = Date.now() - soundAt > 8000;
       onStatus({ paused, problem, silent });
@@ -290,14 +290,15 @@ export function VoiceMode({ status, loadMessages, onText, onEnd, onActivity }) {
             : status === 'blocked' ? 'Needs your answer'
               : BUSY.includes(status) ? 'Working — still listening' : '';
   // Silence is expected while a turn or reply is under way, so only an idle session reports it.
+  // Paused audio plays and hears nothing, so no stage is under way.
   const label = activity.starting ? `${activity.stage}…`
-    : [active, activity.problem].filter(Boolean).join(' · ')
+    : [activity.paused ? '' : active, activity.problem].filter(Boolean).join(' · ')
       || (activity.silent ? 'The microphone is silent; check that it is not muted or blocked' : 'Listening');
   return html`
     <div class="control-row voice-mode">
       <span class="voice-mode-status" role="status">${label}</span>
       <span class="voice-mode-heard">${activity.speaking ? '' : heard}</span>
-      ${activity.speaking ? html`<button type="button" class="ctrl-btn ctrl-default" aria-label="Stop speaking" onclick=${() => voice.current.stopSpeaking()}>Stop</button>` : null}
+      ${activity.speaking && !activity.paused ? html`<button type="button" class="ctrl-btn ctrl-default" aria-label="Stop speaking" onclick=${() => voice.current.stopSpeaking()}>Stop</button>` : null}
       ${activity.paused ? html`<button type="button" class="ctrl-btn ctrl-default" onclick=${() => voice.current.resume()}>Resume</button>` : null}
       <button type="button" class="ctrl-btn ctrl-default" onclick=${onEnd}>End voice</button>
     </div>

@@ -290,11 +290,11 @@ for (const { engine, bin, launch, name, ...options } of [
     // Audio the browser leaves paused is reported; a tap resumes it, and the reply that waited is heard.
     await page.evaluate(() => { window.paused = true; });
     await start.click();
-    await status.getByText('Audio is paused by the browser; press Resume').waitFor();
+    await status.getByText('Audio is paused; press Resume').waitFor();
     await page.waitForTimeout(1500); // The log has been read, so the next reply is news.
     messages.push({ role: 'assistant', text: 'Said while paused.', timestamp: Date.now() });
     await until(async () => (await spoken()).at(-1) === 'Said while paused.', 'the reply was not prepared');
-    await status.getByText('Speaking — talk to interrupt · Audio is paused').waitFor();
+    await status.getByText('Audio is paused; press Resume').waitFor();
     assert.equal(await page.evaluate(() => window.audible()), false);
     if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${name}-paused.png`) });
     await page.evaluate(() => { window.paused = false; });
