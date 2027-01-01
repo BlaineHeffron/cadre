@@ -19,7 +19,8 @@ function patienceMs() {
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 // The voice loop: MicVAD and the turn model cut the microphone into turns, which are transcribed and passed to onText in order.
-// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { hearing, waiting, transcribing, speaking } changes.
+// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { stage, problem, hearing, waiting,
+// transcribing, speaking } changes.
 function openVoice({ onText, onStatus, onError }) {
   const context = new AudioContext();
   let mic;
@@ -33,6 +34,10 @@ function openVoice({ onText, onStatus, onError }) {
   let speech = Promise.resolve();
   let quiet = Promise.resolve();
   let endHearing = null;
+  let step;
+  let watch;
+  let frameAt;
+  let soundAt;
 
   // Another device's clip can hold the server's one transcriber; an utterance waits its turn.
   const transcribe = (blob) => transcribeBlob(blob).catch(async (error) => {
@@ -114,7 +119,21 @@ function openVoice({ onText, onStatus, onError }) {
     }).catch((error) => { if (!closed) onError(error); }).finally(() => onStatus({ transcribing: false }));
   };
 
+  // A frozen or silent microphone looks like listening, so say which it is.
+  const watchMicrophone = () => {
+    frameAt = soundAt = Date.now();
+    watch = setInterval(() => {
+      let problem = '';
+      if (context.state !== 'running') problem = 'Audio is paused by the browser; end voice and start it again';
+      else if (Date.now() - frameAt > 3000) problem = 'No audio is arriving from the microphone';
+      else if (Date.now() - soundAt > 8000) problem = 'The microphone is silent; check that it is not muted or blocked';
+      onStatus({ problem });
+    }, 1000);
+  };
+  const stage = (name) => { step = name; onStatus({ stage: name }); };
+
   const ready = (async () => {
+    stage('Loading the voice detector, up to a minute');
     await import(`${VAD_DIST}bundle.min.js`); // UMD: sets window.vad
     if (closed) return; // Checked after each load, so an ended voice mode never asks for the microphone.
     const { MicVAD, utils } = window.vad;
@@ -128,13 +147,19 @@ function openVoice({ onText, onStatus, onError }) {
       audioContext: context,
       // Opened here, because a MicVAD that fails to start keeps the stream it opened.
       getStream: async () => {
+        stage('Waiting for the microphone');
         stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, autoGainControl: true, noiseSuppression: true } });
         if (closed) releaseMicrophone();
+        else stage('Starting audio');
         return stream;
       },
       redemptionMs: PAUSE_MS,
       minSpeechMs: 250,
-      onFrameProcessed: (_probs, frame) => turns.frame(frame),
+      onFrameProcessed: (_probs, frame) => {
+        frameAt = Date.now();
+        if (frame.some(Boolean)) soundAt = frameAt;
+        turns.frame(frame);
+      },
       onSpeechStart: () => { turns.speechStart(); setHearing(true); },
       onSpeechRealStart: stopSpeaking,
       onVADMisfire: () => {
@@ -144,12 +169,14 @@ function openVoice({ onText, onStatus, onError }) {
       onSpeechEnd: () => { onStatus({ waiting: true }); turns.pause(); },
     });
     if (closed) return;
+    stage('Loading the turn model');
     judge = await loadTurnModel(ort, TURN_MODEL);
     if (closed) return;
     turns = takeTurns({ judge, patienceMs: patienceMs(), onEnd: (samples) => send(samples, utils), onError });
     await mic.start();
-    await context.resume();
-  })();
+    context.resume().catch(() => {}); // Not awaited: a browser may leave it pending. The watch reports that.
+    if (!closed) watchMicrophone();
+  })().catch((error) => { throw new Error(`${step} failed: ${error.message}`); });
 
   return {
     ready,
@@ -157,6 +184,7 @@ function openVoice({ onText, onStatus, onError }) {
     stopSpeaking,
     close() {
       closed = true;
+      clearInterval(watch);
       replies.abort();
       endHearing?.();
       releaseMicrophone();
@@ -197,7 +225,7 @@ export const sessionVoice = (apiBase, id) => ({
 // Hands-free conversation with a session while mounted. loadMessages() is sessionVoice's. Each assistant message that
 // appears is read out, mid-turn or not; those there at the start are not.
 export function VoiceMode({ status, loadMessages, onText, onEnd, onActivity }) {
-  const [activity, setActivity] = useState({ starting: true });
+  const [activity, setActivity] = useState({ starting: true, stage: 'Starting' });
   const [heard, setHeard] = useState('');
   const voice = useRef(null);
   const props = useRef({});
@@ -246,7 +274,8 @@ export function VoiceMode({ status, loadMessages, onText, onEnd, onActivity }) {
   }, [status]);
 
   // The first start downloads and compiles about 22 MB of models, most of a minute on a phone.
-  const label = activity.starting ? 'Loading voice models, up to a minute…'
+  const label = activity.starting ? `${activity.stage}…`
+    : activity.problem ? activity.problem
     : activity.waiting ? 'Waiting for you to finish…'
       : activity.hearing ? 'Hearing you…'
         : activity.speaking ? 'Speaking — talk to interrupt'

@@ -2811,7 +2811,7 @@ input[type="checkbox"]:not(.switch) {
 }
 
 .voice-mode-status {
-  flex: none;
+  min-width: 0;
   color: var(--accent);
 }
 
