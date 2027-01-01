@@ -23,7 +23,7 @@ const said = (n) => `spoken message ${n}\n\n(Voice mode: answer briefly before u
 // The phone runs a Gecko browser. FIREFOX_BIN is Playwright's Firefox build (`playwright-core install firefox`). Gecko
 // needs a real audio server, which `npm test` does not pass on, so run this file with node --test.
 const chrome = { engine: chromium, bin: process.env.CHROMIUM_BIN, launch: { args: ['--no-sandbox', '--disable-audio-output'] } };
-const gecko = { engine: firefox, bin: process.env.FIREFOX_BIN, launch: { firefoxUserPrefs: { 'media.autoplay.default': 0, 'media.volume_scale': '0.0' } } };
+const gecko = { engine: firefox, bin: process.env.FIREFOX_BIN, launch: { firefoxUserPrefs: { 'media.volume_scale': '0.0' } } };
 const phone = { viewport: { width: 390, height: 844 }, hasTouch: true };
 for (const { engine, bin, launch, name, ...options } of [
   { ...chrome, name: 'desktop', viewport: { width: 1280, height: 800 } },
@@ -65,8 +65,10 @@ for (const { engine, bin, launch, name, ...options } of [
     let workletFails = false;
     let turnModel = null; // Set to hold the turn model's download, or to 'fails'.
     let turnModelAsked = false;
+    let workletAsked = 0;
     let transcription = null; // Set to hold a transcription.
     app.addHook('onRequest', async (req, reply) => {
+      if (req.url.endsWith('vad.worklet.bundle.min.js')) workletAsked += 1;
       if (workletFails && req.url.endsWith('vad.worklet.bundle.min.js')) return reply.code(503).send('failed');
       if (req.url.endsWith('/audio/transcribe')) await transcription;
       if (req.url.includes('smart-turn')) {
@@ -157,8 +159,8 @@ for (const { engine, bin, launch, name, ...options } of [
         const microphone = context.createMediaStreamDestination();
         // A real microphone delivers samples in silence too; Gecko delivers none from a stream nothing feeds.
         const room = new ConstantSourceNode(context, { offset: 0 });
-        if (!window.noSource) room.connect(microphone);
-        if (!window.noSource) room.start();
+        room.connect(microphone);
+        room.start();
         const clip = await context.decodeAudioData(await (await fetch('/speech.mp3')).arrayBuffer());
         // By default "ask what you can do for your country", a finished sentence.
         window.say = (from = 8.1, seconds = 2.6) => {
@@ -265,9 +267,14 @@ for (const { engine, bin, launch, name, ...options } of [
     await page.evaluate(() => { window.permission = Promise.reject(new DOMException('refused', 'NotAllowedError')); window.permission.catch(() => {}); });
     await start.click();
     await releasedOnce(2, 'a refused microphone');
-    workletFails = true;
+    // Not every failure is an Error.
+    await page.evaluate(() => { window.permission = Promise.reject('abort code'); window.permission.catch(() => {}); });
+    await start.click();
+    await page.getByText('Voice mode: Waiting for the microphone failed: abort code').waitFor();
+    await releasedOnce(2, 'a failure that is not an Error');
 
-    // So does ending voice mode before the microphone is granted, even when that start then fails.
+    // So does ending voice mode before the microphone is granted, and a late grant sets nothing more up.
+    const workletsBefore = workletAsked;
     await page.evaluate(() => { window.microphone = null; window.permission = new Promise((resolve) => { window.grant = resolve; }); });
     await start.click();
     await until(() => page.evaluate(() => Boolean(window.microphone)), 'the microphone was never requested');
@@ -276,27 +283,41 @@ for (const { engine, bin, launch, name, ...options } of [
     await page.getByRole('button', { name: 'End voice' }).click();
     await page.evaluate(() => window.grant());
     await until(released, 'a late grant kept the microphone open');
-    workletFails = false;
     await releasedOnce(2, 'ending before the grant');
+    assert.equal(workletAsked, workletsBefore);
     await page.evaluate(() => { window.permission = null; });
 
-    // Audio the browser leaves paused is reported, and voice mode can still be ended.
+    // Audio the browser leaves paused is reported; a tap resumes it, and the reply that waited is heard.
     await page.evaluate(() => { window.paused = true; });
     await start.click();
-    await status.getByText('Audio is paused by the browser; end voice and start it again').waitFor();
+    await status.getByText('Audio is paused by the browser; press Resume').waitFor();
+    await page.waitForTimeout(1500); // The log has been read, so the next reply is news.
+    messages.push({ role: 'assistant', text: 'Said while paused.', timestamp: Date.now() });
+    await until(async () => (await spoken()).at(-1) === 'Said while paused.', 'the reply was not prepared');
+    await status.getByText('Speaking — talk to interrupt · Audio is paused').waitFor();
+    assert.equal(await page.evaluate(() => window.audible()), false);
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${name}-paused.png`) });
+    await page.evaluate(() => { window.paused = false; });
+    await page.getByRole('button', { name: 'Resume' }).click();
+    await until(() => page.evaluate(() => window.audible()), 'the reply was not heard after resuming');
+    await status.getByText('Speaking — talk to interrupt', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'End voice' }).click();
     await until(released, 'the microphone stayed open');
-    await releasedOnce(2, 'ending paused audio');
-    await page.evaluate(() => { window.paused = false; });
+    await releasedOnce(2, 'ending resumed audio');
+    await page.evaluate(() => { window.meter = null; }); // A closed context's meter keeps its last sound.
+    previews = (await requests()).length;
 
-    // A microphone that delivers nothing at all is told apart; only Gecko gets that from a stream nothing feeds.
+    // A disabled microphone sends Gecko's worklet nothing; the turn it interrupted still shows.
     if (engine === firefox) {
-      await page.evaluate(() => { window.noSource = true; });
       await start.click();
-      await status.getByText('No audio is arriving from the microphone').waitFor();
+      await status.getByText('Listening', { exact: true }).waitFor();
+      await page.waitForTimeout(3000);
+      await page.evaluate(() => { window.say(0.3, 1.3); });
+      await status.getByText('Hearing you…').waitFor();
+      await page.evaluate(() => { window.microphone.enabled = false; });
+      await status.getByText('Hearing you… · No audio is arriving from the microphone; unmute or allow it').waitFor();
       await page.getByRole('button', { name: 'End voice' }).click();
       await releasedOnce(2, 'ending without audio');
-      await page.evaluate(() => { window.noSource = false; });
     }
 
     // The log cannot be read at first; its old reply is still not read out later.
@@ -476,7 +497,13 @@ for (const { engine, bin, launch, name, ...options } of [
     profile = 'personal-agent';
     await writeFile(join(dir, 'more'), ` ${'and then some more words '.repeat(12)}`);
     await page.goto(`${origin}/`);
+    // The orb does not claim to listen over paused audio.
+    await page.evaluate(() => { window.paused = true; });
     await page.getByRole('button', { name: 'Voice mode' }).click();
+    await page.getByRole('img', { name: 'Personal agent: Microphone problem' }).waitFor();
+    await page.evaluate(() => { window.paused = false; });
+    await page.getByRole('button', { name: 'Resume' }).click();
+    await page.getByRole('img', { name: 'Personal agent: Listening' }).waitFor();
     await status.getByText('Listening', { exact: true }).waitFor();
     await page.waitForTimeout(3000);
     await page.evaluate(() => window.say());

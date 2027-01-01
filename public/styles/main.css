@@ -5607,6 +5607,7 @@ p.new-agent-hint {
 .agent-orb[data-state='working'] > i:nth-child(2) { inset: 4px; animation-duration: 2.2s; animation-direction: reverse; }
 .agent-orb[data-state='working'] > i:nth-child(3) { inset: 23px; animation-duration: 0.8s; }
 
+.agent-orb[data-state='problem'],
 .agent-orb[data-state='blocked'] { --orb: var(--warning); }
 .agent-orb[data-state='blocked'] > i:first-child { animation: orb-outward 1.4s ease-out infinite; }
 .agent-orb[data-state='blocked'] b { height: 24px; }

@@ -19,8 +19,8 @@ function patienceMs() {
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 // The voice loop: MicVAD and the turn model cut the microphone into turns, which are transcribed and passed to onText in order.
-// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { stage, problem, silent, hearing,
-// waiting, transcribing, speaking } changes.
+// speak() queues a reply; talking over a reply that is playing drops it. onStatus gets { stage, paused, problem, silent,
+// hearing, waiting, transcribing, speaking } changes.
 function openVoice({ onText, onStatus, onError }) {
   const context = new AudioContext();
   let mic;
@@ -123,12 +123,13 @@ function openVoice({ onText, onStatus, onError }) {
   const watchMicrophone = () => {
     frameAt = soundAt = Date.now();
     watch = setInterval(() => {
+      const paused = context.state !== 'running';
       let problem = '';
       let silent = false;
-      if (context.state !== 'running') problem = 'Audio is paused by the browser; end voice and start it again';
-      else if (Date.now() - frameAt > 3000) problem = 'No audio is arriving from the microphone';
+      if (paused) problem = 'Audio is paused by the browser; press Resume';
+      else if (Date.now() - frameAt > 3000) problem = 'No audio is arriving from the microphone; unmute or allow it';
       else silent = Date.now() - soundAt > 8000;
-      onStatus({ problem, silent });
+      onStatus({ paused, problem, silent });
     }, 1000);
   };
   const stage = (name) => { step = name; onStatus({ stage: name }); };
@@ -150,8 +151,11 @@ function openVoice({ onText, onStatus, onError }) {
       getStream: async () => {
         stage('Waiting for the microphone');
         stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, autoGainControl: true, noiseSuppression: true } });
-        if (closed) releaseMicrophone();
-        else stage('Starting audio');
+        if (closed) {
+          releaseMicrophone();
+          throw new Error('Voice mode ended'); // Nothing more is set up for a late grant.
+        }
+        stage('Starting audio');
         return stream;
       },
       redemptionMs: PAUSE_MS,
@@ -175,14 +179,17 @@ function openVoice({ onText, onStatus, onError }) {
     if (closed) return;
     turns = takeTurns({ judge, patienceMs: patienceMs(), onEnd: (samples) => send(samples, utils), onError });
     await mic.start();
+    if (closed) return;
     context.resume().catch(() => {}); // Not awaited: a browser may leave it pending. The watch reports that.
-    if (!closed) watchMicrophone();
-  })().catch((error) => { throw new Error(`${step} failed: ${error.message}`); });
+    watchMicrophone();
+  })().catch((error) => { throw new Error(`${step} failed: ${error?.message ?? String(error)}`); });
 
   return {
     ready,
     speak,
     stopSpeaking,
+    // From a tap, which a browser that paused the audio may require.
+    resume: () => context.resume().catch(onError),
     close() {
       closed = true;
       clearInterval(watch);
@@ -275,22 +282,23 @@ export function VoiceMode({ status, loadMessages, onText, onEnd, onActivity }) {
   }, [status]);
 
   // The first start downloads and compiles about 22 MB of models, most of a minute on a phone.
+  const active = activity.waiting ? 'Waiting for you to finish…'
+    : activity.hearing ? 'Hearing you…'
+      : activity.speaking ? 'Speaking — talk to interrupt'
+        : activity.preparing ? 'Preparing speech…'
+          : activity.transcribing ? 'Transcribing…'
+            : status === 'blocked' ? 'Needs your answer'
+              : BUSY.includes(status) ? 'Working — still listening' : '';
+  // Silence is expected while a turn or reply is under way, so only an idle session reports it.
   const label = activity.starting ? `${activity.stage}…`
-    : activity.problem ? activity.problem
-    : activity.waiting ? 'Waiting for you to finish…'
-      : activity.hearing ? 'Hearing you…'
-        : activity.speaking ? 'Speaking — talk to interrupt'
-          : activity.preparing ? 'Preparing speech…'
-            : activity.transcribing ? 'Transcribing…'
-              : status === 'blocked' ? 'Needs your answer'
-                // Silence is expected while a turn or reply is under way, so only an idle session reports it.
-                : BUSY.includes(status) ? 'Working — still listening'
-                  : activity.silent ? 'The microphone is silent; check that it is not muted or blocked' : 'Listening';
+    : [active, activity.problem].filter(Boolean).join(' · ')
+      || (activity.silent ? 'The microphone is silent; check that it is not muted or blocked' : 'Listening');
   return html`
     <div class="control-row voice-mode">
       <span class="voice-mode-status" role="status">${label}</span>
       <span class="voice-mode-heard">${activity.speaking ? '' : heard}</span>
       ${activity.speaking ? html`<button type="button" class="ctrl-btn ctrl-default" aria-label="Stop speaking" onclick=${() => voice.current.stopSpeaking()}>Stop</button>` : null}
+      ${activity.paused ? html`<button type="button" class="ctrl-btn ctrl-default" onclick=${() => voice.current.resume()}>Resume</button>` : null}
       <button type="button" class="ctrl-btn ctrl-default" onclick=${onEnd}>End voice</button>
     </div>
   `;
