@@ -121,6 +121,11 @@ export function takeTurns({ judge, patienceMs, pauseMs = PAUSE_MS, sendMs = SEND
     onEnd(audio);
   };
   return {
+    // Forgets the turn under way, unsent.
+    drop() {
+      reset();
+      lead = [];
+    },
     frame(frame) {
       if (!turn) {
         lead.push(frame);
