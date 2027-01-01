@@ -299,6 +299,30 @@ function mergedRepo(dir, names) {
   return repo;
 }
 
+for (const ignored of ['local/', 'local/\n.agent_bus/']) test(`cleanup keeps ignored files and never forces a removal, ignoring ${ignored.split('\n').join(' and ')}`, async (t) => {
+  const dir = await tempDir(t);
+  const repo = mergedRepo(dir, ['plain', 'hooks', 'records', 'bus-notes']);
+  await writeFile(join(repo, '.git', 'info', 'exclude'), `${ignored}\n`);
+  const put = async (path) => { await mkdir(join(dir, path, '..'), { recursive: true }); await writeFile(join(dir, path), 'data'); };
+  const kept = ['records/local/runs/run.json', 'bus-notes/.agent_bus/notes'];
+  for (const path of ['hooks/.agent_bus/hooks/events.jsonl', 'hooks/.agent_bus/state/c1.json', 'records/.agent_bus/hooks/events.jsonl', ...kept]) await put(path);
+  const trace = join(dir, 'git-trace');
+  process.env.GIT_TRACE = trace;
+  t.after(() => { delete process.env.GIT_TRACE; });
+  const { step, task, queue } = await start(t, { upkeep: { cleanupEnabled: true }, repoPaths: { repo } });
+  await step((await task('sched_upkeep_cleanup')).nextRunAtEpochMs);
+  for (const name of ['plain', 'hooks']) assert.equal(existsSync(join(dir, name)), false, name);
+  for (const path of [...kept, 'records/.agent_bus/hooks/events.jsonl']) assert.equal(await readFile(join(dir, path), 'utf8'), 'data', path);
+  const [item] = await queue('upkeep:cleanup');
+  assert.match(item.details, /removed worktree .*\/plain\n/);
+  assert.match(item.details, /removed worktree .*\/hooks\n/);
+  assert.match(item.details, /kept merged worktree .*\/records: ignored files/);
+  assert.match(item.details, ignored.includes('.agent_bus') ? /\/bus-notes: ignored files/ : /\/bus-notes: uncommitted changes/);
+  const removals = (await readFile(trace, 'utf8')).split('\n').filter((line) => /built-in: git worktree remove/.test(line));
+  assert.equal(removals.length, 2);
+  for (const line of removals) assert.doesNotMatch(line, /--force|-f\b/);
+});
+
 test('a worktree that cannot be removed does not hide or stop the others', async (t) => {
   const dir = await tempDir(t);
   await mkdir(join(dir, 'stuck-parent'));
