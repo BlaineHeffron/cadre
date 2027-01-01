@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -20,13 +20,13 @@ const run = promisify(execFile);
 // Runs the command exactly as the notice gives it.
 function client(notice) {
   const socket = notice.match(/--unix-socket (\S+)/)[1];
-  return {
-    socket,
-    async call(action, params = {}) {
-      const { stdout } = await run('curl', ['-sS', '--unix-socket', socket, `http://browser/${action}`, '-d', JSON.stringify(params)]);
-      return JSON.parse(stdout);
-    },
+  const key = notice.match(/X-Browser-Key: ([\w-]+)/)[1];
+  const post = async (action, body, sentKey = key) => {
+    const header = sentKey ? ['-H', `X-Browser-Key: ${sentKey}`] : [];
+    const { stdout } = await run('curl', ['-sS', '--unix-socket', socket, ...header, `http://browser/${action}`, '--data-binary', body]);
+    return JSON.parse(stdout);
   };
+  return { socket, key, post, call: (action, params = {}) => post(action, JSON.stringify(params)) };
 }
 
 async function site(t) {
@@ -87,12 +87,12 @@ test('bad requests and failed actions leave the browser working and typed text o
   const origin = await site(t);
   const { sent, browser } = await cadre(t);
   await browser('PUT', { engine: 'chromium' });
-  const { call, socket } = client(sent[0].text);
+  const { call, post } = client(sent[0].text);
   await call('goto', { url: origin });
   for (const body of ['null', '[1]', '"secretfixture"', '{secretfixture']) {
-    const { stdout } = await run('curl', ['-sS', '--unix-socket', socket, 'http://browser/type', '-d', body]);
-    assert.match(JSON.parse(stdout).error, /JSON object/);
+    assert.match((await post('type', body)).error, /JSON object/);
   }
+  assert.match((await call('type', { selector: '#q', text: 'x'.repeat(70000) })).error, /too large/);
   process.env.CADRE_BROWSER_TIMEOUT_MS = '1000';
   t.after(() => { delete process.env.CADRE_BROWSER_TIMEOUT_MS; });
   assert.match((await call('type', { selector: '#locked', text: 'secretfixture' })).error, /secretfixture/);
@@ -132,10 +132,66 @@ test('deleting a session stops its browser and drops its profile', browserTest, 
   assert.ok(!(await readdir(dir)).includes('profile-chromium'));
 });
 
+test('the socket answers only to the key its own session was sent', async (t) => {
+  const first = await prepareBrowser('chromium', 'claude');
+  const second = await prepareBrowser('chromium', 'claude');
+  t.after(() => Promise.all([first.stop(), second.stop()]));
+  const mine = client(first.notice);
+  const theirs = client(second.notice);
+  assert.notEqual(mine.key, theirs.key);
+  for (const key of ['', 'wrong', theirs.key]) {
+    assert.match((await mine.post('goto', '{}', key)).error, /X-Browser-Key/);
+  }
+});
+
+test('a browser gets none of the secrets in Cadre\'s environment', browserTest, async (t) => {
+  process.env.AUTH_TOKEN = 'operator-fixture';
+  process.env.PROVIDER_API_KEY = 'provider-fixture';
+  t.after(() => { delete process.env.AUTH_TOKEN; delete process.env.PROVIDER_API_KEY; });
+  const { browser } = await cadre(t);
+  await browser('PUT', { engine: 'chromium' });
+  const parents = new Map();
+  for (const pid of (await readdir('/proc')).filter((name) => /^\d+$/.test(name))) {
+    const status = await readFile(`/proc/${pid}/status`, 'utf8').catch(() => '');
+    parents.set(Number(pid), Number(status.match(/^PPid:\s*(\d+)/m)?.[1]));
+  }
+  const descends = (pid) => pid > 1 && (parents.get(pid) === process.pid || descends(parents.get(pid)));
+  const environments = await Promise.all([...parents.keys()].filter(descends)
+    .map((pid) => readFile(`/proc/${pid}/environ`, 'utf8').catch(() => '')));
+  assert.ok(environments.some((env) => env.includes('HOME=')), 'found the browser');
+  assert.ok(!environments.some((env) => /operator-fixture|provider-fixture/.test(env)));
+});
+
+test('a failed preparation leaves no worktree, and a failed worktree leaves no socket', async (t) => {
+  const before = process.env.XDG_RUNTIME_DIR;
+  const runtime = await mkdtemp(join(tmpdir(), 'run-'));
+  process.env.XDG_RUNTIME_DIR = runtime;
+  t.after(() => { if (before === undefined) delete process.env.XDG_RUNTIME_DIR; else process.env.XDG_RUNTIME_DIR = before; });
+  let worktrees = 0;
+  const api = buildAgentInterface({
+    getPreferences: async () => ({ providers: { codex: { enabled: true } } }),
+    requestImpl: async () => ({}),
+    worktreeCreator: async () => { worktrees += 1; throw new Error('no worktree'); },
+  });
+  const spawn = (browser) => api.createInteractiveSession({
+    provider: 'codex', workDir: '/tmp', isolatedWorktree: true, browser, _serverAuthContext: { principal: DASHBOARD },
+  });
+  await assert.rejects(spawn('lynx'), { statusCode: 400 });
+  assert.equal(worktrees, 0);
+  await assert.rejects(spawn('chromium'), /no worktree/);
+  assert.deepEqual(await readdir(runtime), []);
+
+  const unbound = await prepareBrowser('chromium', 'codex');
+  await assert.rejects(unbound.bind('codex', '../escape'), { statusCode: 400 });
+  assert.deepEqual(await readdir(runtime), []);
+});
+
 test('only the signed-in operator enables a browser, on a running local session', async (t) => {
   for (const principal of [{ type: 'agent', kind: 'claude', sessionId: 's1' }, { type: 'ui', kind: 'operator', sessionId: 'bearer' }]) {
     const { sent, browser } = await cadre(t, { principal });
     assert.equal((await browser('PUT', { engine: 'chromium' })).status, 403);
+    assert.equal((await browser('GET')).status, 403);
+    assert.equal((await browser('DELETE')).status, 403);
     assert.deepEqual(sent, []);
   }
   assert.equal((await (await cadre(t, { detail: { state: { status: 'ended' } } })).browser('PUT', {})).status, 404);
@@ -190,4 +246,26 @@ test('Obscura is not installed unless the download matches its pinned checksum',
   const dir = await mkdtemp(join(tmpdir(), 'obscura-test-'));
   await assert.rejects(ensureObscura({ dir, fetchImpl: async () => new Response('tampered') }), /checksum mismatch/);
   assert.deepEqual(await readdir(dir), []);
+});
+
+test('a cached Obscura that differs from the pin is not run, and other files stay', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'obscura-test-'));
+  const home = join(dir, 'obscura-v0.3.0');
+  await mkdir(home);
+  await writeFile(join(home, 'obscura'), 'altered');
+  await writeFile(join(home, 'notes'), 'mine');
+  await assert.rejects(ensureObscura({ dir, fetchImpl: async () => new Response('tampered') }), /checksum mismatch/);
+  assert.equal(await readFile(join(home, 'notes'), 'utf8'), 'mine');
+});
+
+test('the Obscura download is bounded in size and time', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'obscura-test-'));
+  const chunk = new Uint8Array(8 * 1024 * 1024);
+  const endless = async () => new Response(new ReadableStream({ pull: (stream) => stream.enqueue(chunk) }));
+  await assert.rejects(ensureObscura({ dir, fetchImpl: endless }), /too large/);
+  const stalled = async (_url, { signal }) => new Promise((_resolve, reject) => {
+    const hold = setInterval(() => {}, 1000);
+    signal.addEventListener('abort', () => { clearInterval(hold); reject(signal.reason); });
+  });
+  await assert.rejects(ensureObscura({ dir, fetchImpl: stalled, timeoutMs: 50 }), { name: 'TimeoutError' });
 });

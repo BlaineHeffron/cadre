@@ -316,24 +316,30 @@ export function buildAgentInterface({
     }
     let sessionWorkDir = requestedWorkDir;
     let worktree = null;
+    // Before the worktree, so a browser that cannot be prepared leaves none behind.
+    const browser = input.browser ? await prepareBrowser(input.browser, selection.backendType) : null;
     if (flagEnabled(input.isolatedWorktree)) {
-      if (!requestedWorkDir) {
-        const error = new Error('workDir is required when isolatedWorktree is enabled');
-        error.statusCode = 400;
+      try {
+        if (!requestedWorkDir) {
+          const error = new Error('workDir is required when isolatedWorktree is enabled');
+          error.statusCode = 400;
+          throw error;
+        }
+        // On another machine the worktree is made there, under that machine's own base dir.
+        const createWorktree = input.machine ? (args) => machineWorktree(input.machine, { isolated: args })
+          : worktreeCreator || createAgentSessionWorktree;
+        worktree = await createWorktree({
+          repoPath: requestedWorkDir,
+          baseDir: expandHomePath(input.worktreeBaseDir || worktreeBaseDir),
+          displayName: input.displayName || selection.provider,
+          nowMs: now(),
+        });
+        sessionWorkDir = worktree.worktreePath;
+      } catch (error) {
+        await browser?.stop();
         throw error;
       }
-      // On another machine the worktree is made there, under that machine's own base dir.
-      const createWorktree = input.machine ? (args) => machineWorktree(input.machine, { isolated: args })
-        : worktreeCreator || createAgentSessionWorktree;
-      worktree = await createWorktree({
-        repoPath: requestedWorkDir,
-        baseDir: expandHomePath(input.worktreeBaseDir || worktreeBaseDir),
-        displayName: input.displayName || selection.provider,
-        nowMs: now(),
-      });
-      sessionWorkDir = worktree.worktreePath;
     }
-    const browser = input.browser ? await prepareBrowser(input.browser, selection.backendType) : null;
     const result = await request(sessionBasePath(selection.backendType), {
       method: 'POST',
       ...(input._serverAuthContext ? { authContext: input._serverAuthContext } : {}),

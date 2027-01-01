@@ -105,7 +105,7 @@ async function run(kind, body, { ended = [] } = {}) {
   const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '--eval', script], {
     cwd: resolve('.'),
     env: {
-      ...coverageEnv, NODE_TEST_CONTEXT: '1', HOME: root, TMUX_DIR: join(root, 'tmux'), PATH: `${binDir}:/usr/bin:/bin:${dirname(process.execPath)}`,
+      ...coverageEnv, ...(process.env.CHROMIUM_BIN ? { CHROMIUM_BIN: process.env.CHROMIUM_BIN } : {}), NODE_TEST_CONTEXT: '1', HOME: root, TMUX_DIR: join(root, 'tmux'), PATH: `${binDir}:/usr/bin:/bin:${dirname(process.execPath)}`,
       LOG_LEVEL: 'error', APP_STATE_STORAGE: 'file', [`${kind.toUpperCase()}_SESSIONS_STORAGE`]: 'file', DATABASE_URL: '',
       PI_MODEL_CATALOG_STORAGE: 'file', PI_MODEL_CATALOG_CACHE_FILE: join(root, 'pi-model-cache.json'),
       CADRE_AGENT_CGROUP_ISOLATION: '0', CADRE_DISABLE_SIDE_EFFECTS: '1',
@@ -173,6 +173,24 @@ it('listing sessions while a resume looks up the Codex conversation does not los
     const resumed = await resuming;
     result = { status: resumed.status, resumed: resumed.body.cliSessionId, launched: (await readFile('tmux/args', 'utf8')).includes("'resume' 'conv-2'") };
   `, { ended: ['aaaaaaaa', 'bbbbbbbb'] }), { status: 200, resumed: 'conv-2', launched: true });
+});
+
+it('stops the session browser once tmux confirms the session is gone', { skip: !process.env.CHROMIUM_BIN, timeout: 60000 }, async () => {
+  assert.deepEqual(await run('claude', `
+    const { existsSync } = await import('node:fs');
+    process.env.CADRE_BROWSER_HEADLESS = '1';
+    const { prepareBrowser } = await import(${moduleUrl('modules/sessions/agent-browser.mjs')});
+    await writeFile('tmux/live/claude-aaaaaaaa', '');
+    const browser = await prepareBrowser('chromium', 'claude');
+    const socket = browser.notice.match(/--unix-socket ([^ ]+)/)[1];
+    await browser.bind('claude', 'aaaaaaaa');
+    await relist();
+    const running = existsSync(socket);
+    await rm('tmux/live/claude-aaaaaaaa');
+    await relist();
+    await until(() => !existsSync(socket));
+    result = { running, profileKept: await exists('.dueno/state/browser/claude-aaaaaaaa/profile-chromium') };
+  `, { ended: ['aaaaaaaa', 'bbbbbbbb'] }), { running: true, profileKept: true });
 });
 
 it('a new Codex session records its conversation id before its first turn ends, and resumes with it', async () => {

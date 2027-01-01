@@ -1,7 +1,7 @@
 // An opt-in browser per session, driven over a private unix socket so every provider can use it with curl
 // and a session without one has no extra tools. Cadre owns the browser; the socket path is the capability.
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createReadStream, existsSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -15,9 +15,21 @@ import { runtimeStatePath } from '../ops/runtime-state.mjs';
 export const BROWSER_ENGINES = ['obscura', 'chromium', 'firefox'];
 const OBSCURA = {
   version: 'v0.3.0',
-  x64: ['x86_64', 'ec768f4ebe0148c32985e62114397a86974691e9f0364d14b24057aab4df1bdd'],
-  arm64: ['aarch64', '36175040350220dcb4b73624b5b056aa975b6fcb4a455f1e58ace0bcf7366082'],
+  // The release archive, then the binaries it holds: a cached install is checked before every run.
+  x64: ['x86_64', 'ec768f4ebe0148c32985e62114397a86974691e9f0364d14b24057aab4df1bdd', {
+    obscura: 'c457242eb91f7c10fbadbc3808f1b21f4f16d35e4fd74a97afa8a60f038d7af6',
+    'obscura-worker': 'ce85fc0ea3e468f703ae5fcf9c3ac2ee63b1c75404e2bf3dad581287237ab032',
+  }],
+  arm64: ['aarch64', '36175040350220dcb4b73624b5b056aa975b6fcb4a455f1e58ace0bcf7366082', {
+    obscura: '0b0451ea2ef2d718bee8232b78ddec6a17107c638e9f416f27258cb5c79a1409',
+    'obscura-worker': 'e3561f5fa8f155b69abb29fbb66415db843c03fc0a5f60656845bf32a6321645',
+  }],
 };
+const DOWNLOAD_LIMIT_BYTES = 100 * 1024 * 1024;
+const REQUEST_LIMIT_BYTES = 64 * 1024;
+// Browsers get the desktop and runtime environment only: never Cadre's tokens or provider keys.
+const BROWSER_ENV_RE = /^(PATH|HOME|USER|LOGNAME|LANG|LANGUAGE|LC_\w+|TZ|TMPDIR|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_(RUNTIME_DIR|SESSION_TYPE|CURRENT_DESKTOP|CONFIG_HOME|CACHE_HOME|DATA_HOME|DATA_DIRS))$/;
+const browserEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([name]) => BROWSER_ENV_RE.test(name)));
 const SESSION_ID_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const KINDS = ['claude', 'codex', 'pi', 'agy', 'deepseek'];
 const ACTIONS = ['goto', 'screenshot', 'snapshot', 'click', 'type', 'scroll'];
@@ -46,34 +58,55 @@ function logFields(action, params, status) {
   return fields;
 }
 
+async function matches(path, sha256) {
+  const hash = createHash('sha256');
+  try {
+    for await (const chunk of createReadStream(path)) hash.update(chunk);
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  return hash.digest('hex') === sha256;
+}
+
 let installing = null;
-export function ensureObscura({ dir = runtimeStatePath('browser'), fetchImpl = fetch } = {}) {
-  const home = join(dir, `obscura-${OBSCURA.version}`);
-  const bin = join(home, 'obscura');
-  if (existsSync(bin)) return Promise.resolve(bin);
-  installing ||= (async () => {
-    if (process.platform !== 'linux' || !OBSCURA[process.arch]) throw fail('Obscura is pinned for Linux x64 and arm64 only');
-    const [arch, sha256] = OBSCURA[process.arch];
-    const url = `https://github.com/h4ckf0r0day/obscura/releases/download/${OBSCURA.version}/obscura-${arch}-linux.tar.gz`;
-    const response = await fetchImpl(url);
-    if (!response.ok) throw fail(`Obscura download failed: HTTP ${response.status}`, 502);
-    const archive = Buffer.from(await response.arrayBuffer());
-    const digest = createHash('sha256').update(archive).digest('hex');
-    if (digest !== sha256) throw fail(`Obscura checksum mismatch: expected ${sha256}, got ${digest}`, 502);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const staging = await mkdtemp(join(dir, 'obscura-download-'));
-    try {
-      await writeFile(join(staging, 'obscura.tar.gz'), archive);
-      const extracted = await exec('tar', ['xzf', join(staging, 'obscura.tar.gz'), '-C', staging], { timeout: 60000 });
-      if (extracted.code) throw fail(`Obscura extraction failed: ${extracted.stderr}`, 500);
-      await rm(join(staging, 'obscura.tar.gz'));
-      await rename(staging, home);
-    } finally {
-      await rm(staging, { recursive: true, force: true });
-    }
-    return bin;
-  })().finally(() => { installing = null; });
+export function ensureObscura(options) {
+  installing ||= installObscura(options).finally(() => { installing = null; });
   return installing;
+}
+
+async function installObscura({ dir = runtimeStatePath('browser'), fetchImpl = fetch, timeoutMs = 180000 } = {}) {
+  if (process.platform !== 'linux' || !OBSCURA[process.arch]) throw fail('Obscura is pinned for Linux x64 and arm64 only');
+  const [arch, sha256, binaries] = OBSCURA[process.arch];
+  const home = join(dir, `obscura-${OBSCURA.version}`);
+  const intact = await Promise.all(Object.entries(binaries).map(([name, pin]) => matches(join(home, name), pin)));
+  if (intact.every(Boolean)) return join(home, 'obscura');
+
+  const url = `https://github.com/h4ckf0r0day/obscura/releases/download/${OBSCURA.version}/obscura-${arch}-linux.tar.gz`;
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!response.ok) throw fail(`Obscura download failed: HTTP ${response.status}`, 502);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > DOWNLOAD_LIMIT_BYTES) throw fail('Obscura download is too large', 502);
+    chunks.push(chunk);
+  }
+  const archive = Buffer.concat(chunks);
+  const digest = createHash('sha256').update(archive).digest('hex');
+  if (digest !== sha256) throw fail(`Obscura checksum mismatch: expected ${sha256}, got ${digest}`, 502);
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const staging = await mkdtemp(join(dir, 'obscura-download-'));
+  try {
+    await writeFile(join(staging, 'obscura.tar.gz'), archive);
+    const extracted = await exec('tar', ['xzf', join(staging, 'obscura.tar.gz'), '-C', staging], { timeout: 60000 });
+    if (extracted.code) throw fail(`Obscura extraction failed: ${extracted.stderr}`, 500);
+    // Replaces only the pinned files; anything else in the directory stays.
+    for (const name of Object.keys(binaries)) await rename(join(staging, name), join(home, name));
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+  return join(home, 'obscura');
 }
 
 // The service may start before the desktop session exports its variables.
@@ -85,7 +118,7 @@ async function desktopEnv() {
     env = { ...env, ...Object.fromEntries(desktop.map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])) };
     if (!env.WAYLAND_DISPLAY && !env.DISPLAY) throw fail('No desktop session to open a browser window on', 409);
   }
-  return env.WAYLAND_DISPLAY ? { ...env, MOZ_ENABLE_WAYLAND: '1' } : env;
+  return { ...browserEnv(env), ...(env.WAYLAND_DISPLAY ? { MOZ_ENABLE_WAYLAND: '1' } : {}) };
 }
 
 async function launchObscura(dir) {
@@ -94,10 +127,18 @@ async function launchObscura(dir) {
   await rm(ready, { force: true });
   const token = randomUUID();
   const child = spawn(bin, ['serve', '--quiet', '--port', '0', '--ready-file', ready, '--storage-dir', join(dir, 'profile-obscura')],
-    { stdio: 'ignore', env: { ...process.env, OBSCURA_CDP_TOKEN: token } });
+    { stdio: 'ignore', env: { ...browserEnv(), OBSCURA_CDP_TOKEN: token } });
   let exited = null;
-  child.on('error', (error) => { exited = error.message; });
-  child.on('exit', (code) => { exited ??= `exit ${code}`; });
+  const gone = new Promise((resolve) => {
+    child.on('error', (error) => { exited = error.message; resolve(); });
+    child.on('exit', (code) => { exited ??= `exit ${code}`; resolve(); });
+  });
+  const kill = async () => {
+    child.kill();
+    const force = setTimeout(() => child.kill('SIGKILL'), 5000);
+    await gone;
+    clearTimeout(force);
+  };
   try {
     for (let tries = 0; !existsSync(ready); tries += 1) {
       if (exited || tries > 100) throw fail(`Obscura did not start${exited ? `: ${exited}` : ''}`, 500);
@@ -105,9 +146,9 @@ async function launchObscura(dir) {
     }
     const { host, port } = JSON.parse(await readFile(ready, 'utf8'));
     const browser = await chromium.connectOverCDP(`http://${host}:${port}`, { headers: { Authorization: `Bearer ${token}` } });
-    return { context: browser.contexts()[0] || await browser.newContext(), close: async () => { await browser.close(); child.kill(); } };
+    return { context: browser.contexts()[0] || await browser.newContext(), close: async () => { try { await browser.close(); } finally { await kill(); } } };
   } catch (error) {
-    child.kill();
+    await kill();
     throw error;
   }
 }
@@ -115,7 +156,7 @@ async function launchObscura(dir) {
 async function launch(engine, dir) {
   if (engine === 'obscura') return launchObscura(dir);
   const headless = process.env.CADRE_BROWSER_HEADLESS === '1';
-  const options = { headless, ...(headless ? {} : { env: await desktopEnv() }) };
+  const options = { headless, env: headless ? browserEnv() : await desktopEnv() };
   if (engine === 'chromium') {
     // Playwright turns the sandbox off by default; a window on the operator's desktop keeps it.
     Object.assign(options, { chromiumSandbox: !headless, args: ['--ozone-platform-hint=auto'], executablePath: process.env.CHROMIUM_BIN || undefined });
@@ -152,8 +193,8 @@ async function act(context, dir, action, params) {
   return where();
 }
 
-const notice = (engine, socket) => `The operator enabled a browser for you (${engine}). Drive it with:
-curl -sS --unix-socket ${socket} http://browser/ACTION -d 'JSON'
+const notice = (engine, socket, key) => `The operator enabled a browser for you (${engine}). Drive it with:
+curl -sS --unix-socket ${socket} -H 'X-Browser-Key: ${key}' http://browser/ACTION -d 'JSON'
 ACTION and JSON: goto {"url"}; screenshot {} (returns a PNG path); snapshot {} (page text tree); click {"selector"} or {"x","y"}; type {"text","selector"?,"enter"?}; scroll {"dy"}.`;
 
 // The socket answers before the session has an id (a spawn puts the notice in its first prompt);
@@ -165,12 +206,17 @@ export async function prepareBrowser(engine, kind) {
   // Not under /tmp where possible: DeepSeek's sandbox gives the session a private one.
   const socketDir = await mkdtemp(join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'cadre-browser-'));
   const socket = join(socketDir, 's');
+  // The socket can be listed by other processes; only this session is sent the key.
+  const secret = randomBytes(24).toString('base64url');
+  const expected = Buffer.from(secret);
+  const authorized = (given) => Buffer.byteLength(given) === expected.length && timingSafeEqual(Buffer.from(given), expected);
   let settle;
   const ready = new Promise((resolve, reject) => { settle = { resolve, reject }; });
   ready.catch(() => {});
   let key = '';
   let dir = '';
-  let stopped = false;
+  let launching = null;
+  let teardown = null;
   const record = (entry) => appendFile(join(dir, 'actions.log'), `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`).catch(() => {});
 
   const server = createServer(async (request, reply) => {
@@ -179,9 +225,16 @@ export async function prepareBrowser(engine, kind) {
     let result;
     let params = {};
     try {
+      if (!authorized(String(request.headers['x-browser-key'] || ''))) throw fail('Missing or wrong X-Browser-Key', 401);
       request.setEncoding('utf8');
       let body = '';
-      for await (const chunk of request) body += chunk;
+      let size = 0;
+      // An oversized body is read to its end, so the refusal can be answered, but not kept.
+      for await (const chunk of request) {
+        size += Buffer.byteLength(chunk);
+        if (size <= REQUEST_LIMIT_BYTES) body += chunk;
+      }
+      if (size > REQUEST_LIMIT_BYTES) throw fail('The body is too large', 413);
       let parsed = null;
       try { parsed = JSON.parse(body || '{}'); } catch { /* refused below */ }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw fail('The body must be a JSON object');
@@ -198,19 +251,24 @@ export async function prepareBrowser(engine, kind) {
 
   const browser = {
     engine,
-    notice: notice(engine, socket),
+    notice: notice(engine, socket, secret),
     get log() { return dir && join(dir, 'actions.log'); },
     async bind(kind, sessionId) {
-      if (!SESSION_ID_RE.test(sessionId)) throw fail('Invalid session id');
+      if (!SESSION_ID_RE.test(sessionId)) {
+        await browser.stop();
+        throw fail('Invalid session id');
+      }
       key = `${kind}-${sessionId}`;
       await inTurn(key, async () => {
         await active.get(key)?.stop();
+        if (teardown) throw fail('Browser stopped', 409);
         active.set(key, browser);
         try {
           dir = join(runtimeStatePath('browser'), key);
           await mkdir(dir, { recursive: true, mode: 0o700 });
-          const launched = await launch(engine, dir);
-          if (stopped) { await launched.close(); throw fail('Browser stopped', 409); }
+          launching = launch(engine, dir);
+          const launched = await launching;
+          if (teardown) throw fail('Browser stopped', 409);
           // The operator closing the window stops the browser.
           launched.context.on('close', () => { void browser.stop(); });
           settle.resolve(launched);
@@ -222,24 +280,35 @@ export async function prepareBrowser(engine, kind) {
         }
       });
     },
-    async stop() {
-      if (stopped) return;
-      stopped = true;
-      if (active.get(key) === browser) active.delete(key);
-      settle.reject(fail('Browser stopped', 409));
-      server.close();
-      server.closeAllConnections();
-      await ready.then((launched) => launched.close()).catch(() => {});
-      await rm(socketDir, { recursive: true, force: true });
-      if (dir) await record({ action: 'stop' });
+    // Every caller gets the same teardown, and it stays listed until the browser is really gone.
+    stop() {
+      teardown ||= (async () => {
+        settle.reject(fail('Browser stopped', 409));
+        server.close();
+        server.closeAllConnections();
+        const launched = await launching?.catch(() => null);
+        await launched?.close().catch(() => {});
+        await rm(socketDir, { recursive: true, force: true });
+        if (dir) await record({ action: 'stop' });
+        if (active.get(key) === browser) active.delete(key);
+      })();
+      return teardown;
     },
   };
   return browser;
 }
 
-// Only the signed-in operator turns a browser on: agents inherit the bearer token, which is also `ui`.
+// For a confirmed end of the session's process. Stops the browser it had then, not a later one; the profile stays.
+export function endSessionBrowser(kind, sessionId) {
+  const key = `${kind}-${sessionId}`;
+  const browser = active.get(key);
+  return browser ? inTurn(key, () => browser.stop()) : Promise.resolve();
+}
+
+// A dashboard sign-in, which a bare bearer token is not. Not a boundary against whoever holds AUTH_TOKEN:
+// that is the sign-in credential (docs/agent-browser.md).
 export function assertBrowserOperator(principal) {
-  if (principal?.kind !== 'dashboard') throw fail('Only the operator can enable a browser, from the dashboard', 403);
+  if (principal?.kind !== 'dashboard') throw fail('Browser controls need a dashboard sign-in', 403);
 }
 
 export default async function agentBrowserPlugin(app) {
@@ -251,7 +320,10 @@ export default async function agentBrowserPlugin(app) {
   };
   const status = (key) => ({ engine: active.get(key)?.engine || null, log: active.get(key)?.log || null });
 
-  app.get(path, async (req) => status(session(req).key));
+  app.get(path, async (req) => {
+    assertBrowserOperator(req.duenoAuth?.principal);
+    return status(session(req).key);
+  });
 
   app.put(path, async (req) => {
     assertBrowserOperator(req.duenoAuth?.principal);
@@ -275,6 +347,7 @@ export default async function agentBrowserPlugin(app) {
   });
 
   app.delete(path, async (req) => {
+    assertBrowserOperator(req.duenoAuth?.principal);
     const { key } = session(req);
     await stopSessionBrowser(key);
     return status(key);
