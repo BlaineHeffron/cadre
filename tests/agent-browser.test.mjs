@@ -112,6 +112,7 @@ test('simultaneous enables leave one browser, which stop ends', browserTest, asy
 });
 
 test('the socket sits in the runtime directory, which a private /tmp does not hide', async (t) => {
+  await cadre(t);
   const before = process.env.XDG_RUNTIME_DIR;
   const runtime = await mkdtemp(join(tmpdir(), 'run-'));
   process.env.XDG_RUNTIME_DIR = runtime;
@@ -133,6 +134,7 @@ test('deleting a session stops its browser and drops its profile', browserTest, 
 });
 
 test('the socket answers only to the key its own session was sent', async (t) => {
+  await cadre(t);
   const first = await prepareBrowser('chromium', 'claude');
   const second = await prepareBrowser('chromium', 'claude');
   t.after(() => Promise.all([first.stop(), second.stop()]));
@@ -144,25 +146,72 @@ test('the socket answers only to the key its own session was sent', async (t) =>
   }
 });
 
+// The processes this test has started that are still alive.
+async function descendants() {
+  const parents = new Map();
+  for (const pid of (await readdir('/proc')).filter((name) => /^\d+$/.test(name))) {
+    const status = await readFile(`/proc/${pid}/status`, 'utf8').catch(() => '');
+    if (!/^State:\s*Z/m.test(status)) parents.set(Number(pid), Number(status.match(/^PPid:\s*(\d+)/m)?.[1]));
+  }
+  const descends = (pid) => pid > 1 && (parents.get(pid) === process.pid || descends(parents.get(pid)));
+  return [...parents.keys()].filter(descends);
+}
+
+async function runtimeDir(t, prefix = 'run-') {
+  const before = process.env.XDG_RUNTIME_DIR;
+  const runtime = await mkdtemp(join(tmpdir(), prefix));
+  process.env.XDG_RUNTIME_DIR = runtime;
+  t.after(() => { if (before === undefined) delete process.env.XDG_RUNTIME_DIR; else process.env.XDG_RUNTIME_DIR = before; });
+  return runtime;
+}
+
+test('shutdown stops browsers no session is bound to yet, and none starts after it', async (t) => {
+  const runtime = await runtimeDir(t);
+  const { app } = await cadre(t);
+  const idle = await prepareBrowser('chromium', 'claude');
+  const preparing = prepareBrowser('chromium', 'claude');
+  await app.close();
+  await assert.rejects(preparing, { statusCode: 503 });
+  await assert.rejects(prepareBrowser('chromium', 'claude'), { statusCode: 503 });
+  await assert.rejects(idle.bind('claude', 'late'), { statusCode: 409 });
+  assert.deepEqual(await readdir(runtime), []);
+  await cadre(t);
+});
+
+test('a stop at any point of a bind leaves no browser behind', browserTest, async (t) => {
+  await cadre(t);
+  for (const ticks of [0, 1, 2, 3, 5, 8, 13, 40]) {
+    const browser = await prepareBrowser('chromium', 'claude');
+    const bound = browser.bind('claude', 'racing').catch(() => {});
+    for (let tick = 0; tick < ticks; tick += 1) await null;
+    await browser.stop();
+    await bound;
+    assert.ok(!existsSync(client(browser.notice).socket));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual(await descendants(), []);
+});
+
+test('a socket path too long for Unix is refused and leaves nothing', async (t) => {
+  const runtime = await runtimeDir(t, `run-${'x'.repeat(100)}-`);
+  await assert.rejects(prepareBrowser('chromium', 'claude'), /too long/);
+  assert.deepEqual(await readdir(runtime), []);
+});
+
 test('a browser gets none of the secrets in Cadre\'s environment', browserTest, async (t) => {
   process.env.AUTH_TOKEN = 'operator-fixture';
   process.env.PROVIDER_API_KEY = 'provider-fixture';
   t.after(() => { delete process.env.AUTH_TOKEN; delete process.env.PROVIDER_API_KEY; });
   const { browser } = await cadre(t);
   await browser('PUT', { engine: 'chromium' });
-  const parents = new Map();
-  for (const pid of (await readdir('/proc')).filter((name) => /^\d+$/.test(name))) {
-    const status = await readFile(`/proc/${pid}/status`, 'utf8').catch(() => '');
-    parents.set(Number(pid), Number(status.match(/^PPid:\s*(\d+)/m)?.[1]));
-  }
-  const descends = (pid) => pid > 1 && (parents.get(pid) === process.pid || descends(parents.get(pid)));
-  const environments = await Promise.all([...parents.keys()].filter(descends)
+  const environments = await Promise.all((await descendants())
     .map((pid) => readFile(`/proc/${pid}/environ`, 'utf8').catch(() => '')));
   assert.ok(environments.some((env) => env.includes('HOME=')), 'found the browser');
   assert.ok(!environments.some((env) => /operator-fixture|provider-fixture/.test(env)));
 });
 
 test('a failed preparation leaves no worktree, and a failed worktree leaves no socket', async (t) => {
+  await cadre(t);
   const before = process.env.XDG_RUNTIME_DIR;
   const runtime = await mkdtemp(join(tmpdir(), 'run-'));
   process.env.XDG_RUNTIME_DIR = runtime;
@@ -215,7 +264,8 @@ function spawner(created = {}) {
   return { bodies, spawn };
 }
 
-test('a spawn without a browser is untouched, and only the operator may ask for one', async () => {
+test('a spawn without a browser is untouched, and only the operator may ask for one', async (t) => {
+  await cadre(t);
   const { bodies, spawn } = spawner();
   await spawn({});
   assert.equal(bodies[0].initialPrompt, 'Check the shop');
@@ -226,15 +276,16 @@ test('a spawn without a browser is untouched, and only the operator may ask for 
 });
 
 test('a spawn with a browser starts with a working one', browserTest, async (t) => {
+  await cadre(t);
   const origin = await site(t);
   const { bodies, spawn } = spawner();
-  await spawn({ browser: 'chromium' });
-  await cadre(t); // closing it stops every browser
+  await spawn({ browser: 'chromium' }); // closing the app stops it
   assert.match(bodies[0].initialPrompt, /^Check the shop\n\nThe operator enabled/);
   assert.equal((await client(bodies[0].initialPrompt).call('goto', { url: origin })).title, 'Shop');
 });
 
-test('a spawn whose prompt was not delivered gets no browser, and says so', async () => {
+test('a spawn whose prompt was not delivered gets no browser, and says so', async (t) => {
+  await cadre(t);
   const { bodies, spawn } = spawner({ initialPromptError: 'CLI not ready' });
   const result = await spawn({ browser: 'chromium' });
   assert.deepEqual(result.warnings.map((warning) => warning.code), ['browser_failed']);

@@ -30,6 +30,8 @@ const REQUEST_LIMIT_BYTES = 64 * 1024;
 // Browsers get the desktop and runtime environment only: never Cadre's tokens or provider keys.
 const BROWSER_ENV_RE = /^(PATH|HOME|USER|LOGNAME|LANG|LANGUAGE|LC_\w+|TZ|TMPDIR|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_(RUNTIME_DIR|SESSION_TYPE|CURRENT_DESKTOP|CONFIG_HOME|CACHE_HOME|DATA_HOME|DATA_DIRS))$/;
 const browserEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([name]) => BROWSER_ENV_RE.test(name)));
+// sun_path holds 108 bytes with its NUL; Node truncates a longer one instead of refusing it.
+const SOCKET_PATH_LIMIT = 107;
 const SESSION_ID_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const KINDS = ['claude', 'codex', 'pi', 'agy', 'deepseek'];
 const ACTIONS = ['goto', 'screenshot', 'snapshot', 'click', 'type', 'scroll'];
@@ -39,6 +41,9 @@ const active = new Map(); // "kind-id" -> browser
 
 // Enables and stops of one session run one at a time, so a replaced browser is closed before the next opens its profile.
 const turns = new Map();
+// Every browser not yet torn down, bound to a session or not: shutdown stops them all.
+const pending = new Set();
+let closing = false;
 function inTurn(key, task) {
   const run = (turns.get(key) || Promise.resolve()).then(task);
   const tail = run.catch(() => {}).then(() => { if (turns.get(key) === tail) turns.delete(key); });
@@ -247,7 +252,13 @@ export async function prepareBrowser(engine, kind) {
     if (dir) await record(logFields(action, params, status));
     reply.writeHead(status, { 'Content-Type': 'application/json' }).end(`${JSON.stringify(result)}\n`);
   });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
+  try {
+    if (Buffer.byteLength(socket) > SOCKET_PATH_LIMIT) throw fail(`Browser socket path is too long, shorten XDG_RUNTIME_DIR: ${socket}`, 500);
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
+  } catch (error) {
+    await rm(socketDir, { recursive: true, force: true });
+    throw error;
+  }
 
   const browser = {
     engine,
@@ -265,8 +276,11 @@ export async function prepareBrowser(engine, kind) {
         active.set(key, browser);
         try {
           dir = join(runtimeStatePath('browser'), key);
-          await mkdir(dir, { recursive: true, mode: 0o700 });
-          launching = launch(engine, dir);
+          // One promise for both, so a stop meanwhile waits and nothing launches after it.
+          launching = mkdir(dir, { recursive: true, mode: 0o700 }).then(() => {
+            if (teardown) throw fail('Browser stopped', 409);
+            return launch(engine, dir);
+          });
           const launched = await launching;
           if (teardown) throw fail('Browser stopped', 409);
           // The operator closing the window stops the browser.
@@ -291,10 +305,16 @@ export async function prepareBrowser(engine, kind) {
         await rm(socketDir, { recursive: true, force: true });
         if (dir) await record({ action: 'stop' });
         if (active.get(key) === browser) active.delete(key);
+        pending.delete(browser);
       })();
       return teardown;
     },
   };
+  pending.add(browser);
+  if (closing) {
+    await browser.stop();
+    throw fail('Cadre is shutting down', 503);
+  }
   return browser;
 }
 
@@ -353,6 +373,7 @@ export default async function agentBrowserPlugin(app) {
     return status(key);
   });
 
+  closing = false;
   const unsubscribe = onAgentSessionDeleted(async ({ kind, sessionId }) => {
     if (!KINDS.includes(kind) || !SESSION_ID_RE.test(sessionId)) return;
     await stopSessionBrowser(`${kind}-${sessionId}`);
@@ -361,6 +382,7 @@ export default async function agentBrowserPlugin(app) {
   });
   app.addHook('onClose', async () => {
     unsubscribe();
-    await Promise.all([...active.values()].map((browser) => browser.stop()));
+    closing = true;
+    await Promise.all([...pending].map((browser) => browser.stop()));
   });
 }
