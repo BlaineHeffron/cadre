@@ -15,7 +15,7 @@ const SECRET = 'test-webhook-secret';
 const settle = async (done) => { for (let i = 0; i < 200 && !(await done()); i++) await delay(10); };
 const codex = { id: 'codex', displayName: 'Codex' };
 
-async function setup(t, { watches = {}, statuses = [], configured = true, ...options } = {}) {
+async function setup(t, { watches = {}, statuses = [], configured = true, onPost, ...options } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'cadre-webhook-test-'));
   const watchDir = join(dir, 'watches');
   const received = [];
@@ -23,7 +23,8 @@ async function setup(t, { watches = {}, statuses = [], configured = true, ...opt
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
-    req.on('end', () => {
+    req.on('end', async () => {
+      await onPost?.(watchDir);
       received.push({ headers: req.headers, body, payload: JSON.parse(body) });
       res.statusCode = statuses.shift() || 200;
       res.end();
@@ -84,17 +85,22 @@ test('unwatched sessions and idle time before the first turn are not posted', as
   assert.deepEqual(await h.files(), ['w1.json']);
 });
 
-test('a watch with a done marker waits for it', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'cadre-webhook-marker-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const doneFile = join(dir, 'result.md');
-  const h = await setup(t, { watches: { w1: { session: 'codex:s1', doneFile, marker: 'STATUS: DONE' } } });
-  await writeFile(doneFile, 'working');
-  await ready('codex:s1');
+test('a JSON file naming neither session nor thread is not a watch', async (t) => {
+  const h = await setup(t, { tickMs: 10, watches: { other: { createdMs: 1 } } });
+  await delay(60);
   assert.equal(h.received.length, 0);
-  await writeFile(doneFile, 'STATUS: DONE');
+  assert.deepEqual(await h.files(), ['other.json']);
+});
+
+test('a watch replaced during delivery is kept', async (t) => {
+  const replacement = JSON.stringify({ session: 'codex:s2' });
+  const h = await setup(t, {
+    watches: { w1: { session: 'codex:s1' } },
+    onPost: (watchDir) => writeFile(join(watchDir, 'w1.json'), replacement),
+  });
   await ready('codex:s1');
-  assert.equal(h.received[0].payload.doneFile, doneFile);
+  assert.equal(h.received.length, 1);
+  assert.deepEqual([await h.files(), await h.files('done')], [['w1.json'], []]);
 });
 
 test('a blocked prompt is posted once per prompt and keeps the watch for completion', async (t) => {

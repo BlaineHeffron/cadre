@@ -11,18 +11,23 @@ let active = null;
 
 const readText = async (path) => (path ? (await readFile(path, 'utf8').catch(() => '')).trim() : '');
 
+async function loadWatch(dir, name) {
+  try {
+    const file = join(dir, name);
+    const watch = JSON.parse(await readFile(file, 'utf8'));
+    if (!watch.session && !watch.thread) return null;
+    return { ...watch, id: watch.id || name.slice(0, -5), createdMs: watch.createdMs || (await stat(file)).mtimeMs, file, name };
+  } catch {
+    return null; // half-written or already moved
+  }
+}
+
 async function loadWatches(dir) {
   const names = (await readdir(dir).catch(() => [])).filter((name) => name.endsWith('.json'));
-  return (await Promise.all(names.map(async (name) => {
-    try {
-      const file = join(dir, name);
-      const watch = JSON.parse(await readFile(file, 'utf8'));
-      return { ...watch, id: watch.id || name.slice(0, -5), createdMs: watch.createdMs || (await stat(file)).mtimeMs, file, name };
-    } catch {
-      return null; // half-written or already moved
-    }
-  }))).filter(Boolean);
+  return (await Promise.all(names.map((name) => loadWatch(dir, name)))).filter(Boolean);
 }
+
+const identity = (watch) => JSON.stringify([watch?.id, watch?.createdMs, watch?.session, watch?.thread]);
 
 async function deliver(watch, payload) {
   const { log, retryDelaysMs } = active;
@@ -52,37 +57,34 @@ async function deliver(watch, payload) {
   return false;
 }
 
-/**
- * session is "kind:id"; thread is a room id. A ready event needs completedTurnAt newer than the watch,
- * and the done marker when the watch names one. Never rejects.
- */
-export async function emitCompletion({ event, session, thread, watchId, completedTurnAt = 0, revision = '', ...details }) {
-  if (!active) return;
-  const { dir, sent, log } = active;
-  try {
-    await Promise.all((await loadWatches(dir)).map(async (watch) => {
-      if (!((session && watch.session === session) || (thread && watch.thread === thread) || watch.id === watchId)) return;
-      if (event === 'ready') {
-        if (!(completedTurnAt > watch.createdMs)) return;
-        if (watch.doneFile && watch.marker && !(await readText(watch.doneFile)).includes(watch.marker)) return;
-      }
-      const owner = `${watch.id}:${watch.createdMs}`;
-      const key = NON_TERMINAL.has(event) ? `${owner}:${event}:${revision}` : owner;
-      if (sent.has(key)) return;
-      sent.add(key);
-      const delivered = await deliver(watch, {
-        watchId: watch.id, event, session: watch.session, thread: watch.thread, ...details,
-        doneFile: watch.doneFile, waiting: watch.waiting, askId: watch.askId, at: new Date().toISOString(),
-      });
-      if (!delivered) sent.delete(key);
-      else if (!NON_TERMINAL.has(event)) {
-        await mkdir(join(dir, 'done'), { recursive: true });
-        await rename(watch.file, join(dir, 'done', watch.name));
-      }
-    }));
-  } catch (err) {
-    log.warn({ event, err: err.code || err.name }, 'Completion webhook failed');
+// Posts one event for one watch; a terminal one archives it unless the file was replaced meanwhile.
+async function post(watch, { event, revision = '', ...details }) {
+  const { dir, sent } = active;
+  const owner = identity(watch);
+  const key = NON_TERMINAL.has(event) ? `${owner}:${event}:${revision}` : owner;
+  if (sent.has(key)) return;
+  sent.add(key);
+  const delivered = await deliver(watch, {
+    watchId: watch.id, event, session: watch.session, thread: watch.thread, ...details,
+    doneFile: watch.doneFile, waiting: watch.waiting, askId: watch.askId, at: new Date().toISOString(),
+  });
+  if (!delivered) sent.delete(key);
+  else if (!NON_TERMINAL.has(event) && identity(await loadWatch(dir, watch.name)) === owner) {
+    await mkdir(join(dir, 'done'), { recursive: true });
+    await rename(watch.file, join(dir, 'done', watch.name));
   }
+}
+
+const warnFailed = (log, event) => (err) => log.warn({ event, err: err.code || err.name }, 'Completion webhook failed');
+
+/** session is "kind:id"; thread is a room id. A ready event needs completedTurnAt newer than the watch. Never rejects. */
+export async function emitCompletion({ session, thread, completedTurnAt = 0, ...details }) {
+  if (!active) return;
+  const { dir, log } = active;
+  await loadWatches(dir).then((watches) => Promise.all(watches
+    .filter((watch) => (session && watch.session === session) || (thread && watch.thread === thread))
+    .filter((watch) => details.event !== 'ready' || completedTurnAt > watch.createdMs)
+    .map((watch) => post(watch, details)))).catch(warnFailed(log, details.event));
 }
 
 /** Alert from notifyPush: a blocked prompt, or the finished-work edge. */
@@ -98,11 +100,10 @@ export function emitAlertCompletion(provider, alert) {
 }
 
 async function emitTimeouts() {
-  for (const watch of await loadWatches(active.dir)) {
-    if (Date.now() - watch.createdMs > (watch.deadlineHours || 6) * 3_600_000) {
-      await emitCompletion({ event: 'timeout', watchId: watch.id });
-    }
-  }
+  const { dir, log } = active;
+  const overdue = (watch) => Date.now() - watch.createdMs > (watch.deadlineHours || 6) * 3_600_000;
+  await Promise.all((await loadWatches(dir)).filter(overdue).map((watch) => post(watch, { event: 'timeout' })))
+    .catch(warnFailed(log, 'timeout'));
 }
 
 /** Sending is a side effect, so servers with loops suppressed pass enabled: false. Returns a stop function. */
