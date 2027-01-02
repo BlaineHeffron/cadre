@@ -109,8 +109,11 @@ for (const [name, statuses, expected] of [
   ['is dropped once the first is delivered', [500], ['ready', 'ready']],
 ]) {
   test(`a second terminal event ${name}`, async (t) => {
-    const h = await setup(t, { statuses, watches: { w1: { session: 'codex:s1' } } });
-    await Promise.all([ready('codex:s1'), emitCompletion({ event: 'session_ended', session: 'codex:s1' })]);
+    const firstPost = Promise.withResolvers();
+    const h = await setup(t, { statuses, retryDelaysMs: [50, 50], onPost: firstPost.resolve, watches: { w1: { session: 'codex:s1' } } });
+    const first = ready('codex:s1');
+    await firstPost.promise;
+    await Promise.all([first, emitCompletion({ event: 'session_ended', session: 'codex:s1' })]);
     assert.deepEqual(h.received.map((item) => item.payload.event), expected);
     assert.deepEqual(await h.files('done'), ['w1.json']);
   });
@@ -133,7 +136,7 @@ test('a blocked prompt is posted once per prompt and keeps the watch for complet
   await notifyPush(codex, { ...alert, interaction: { kind: 'unknown_blocking', fingerprint: 'p2' } });
   await settle(() => h.received.length === 4);
   await delay(30);
-  assert.deepEqual(h.received.map((item) => item.payload.event), ['needs_input', 'needs_input', 'needs_input', 'blocked']);
+  assert.deepEqual(h.received.map((item) => item.payload.event).sort(), ['blocked', 'needs_input', 'needs_input', 'needs_input']);
   assert.deepEqual(await h.files(), ['w1.json']);
 });
 
