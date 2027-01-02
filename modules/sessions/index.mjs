@@ -11,6 +11,7 @@ import { assertValidCodexModel } from './codex-models.mjs';
 import { assertValidClaudeModel, normalizeClaudeProvider } from './claude-models.mjs';
 import { sendTmuxText, sleep } from '../platform/tmux-input.mjs';
 import { notifyPush } from '../platform/push.mjs';
+import { emitCompletion } from '../platform/completion-webhook.mjs';
 import { saveImageToWorkspace, buildAgentImagePrompt, buildImageAttachmentResult } from './image-handoff.mjs';
 import { AttachmentStore } from '../agent/attachment-store.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
@@ -3810,6 +3811,7 @@ async function sessionsPlugin(app, {
                 snippet: attention.snippet || '',
                 inputType: state.inputType,
                 attentionKey: attention?.key || null,
+                completedTurnAt: canonicalState.completedTurnAt,
                 route: attention?.route || `/${config.id}/${s.id}`,
                 target: attention?.target || tn,
                 createdAt: attention?.createdAt || now,
@@ -3843,6 +3845,9 @@ async function sessionsPlugin(app, {
             continue;
           }
           lastStates.set(s.id, state.state);
+          if (['ended', 'missing'].includes(canonicalState.lifecycle)) {
+            void emitCompletion({ event: 'session_ended', session: `${config.id}:${s.id}`, sessionName: s.displayName || s.name, status: state.status, reason: state.reason });
+          }
         } catch {
           // Best effort
         }

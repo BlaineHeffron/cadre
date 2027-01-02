@@ -13,6 +13,7 @@ import { codeModeWarnings } from '../agent/runtime-args.mjs';
 import { resolveSpawnLadder } from '../agent/model-ladders.mjs';
 import { getAgentProviderPreferencesSync } from '../agent/provider-preferences.mjs';
 import { buildInternalBypassHeaders } from '../platform/auth.mjs';
+import { emitCompletion } from '../platform/completion-webhook.mjs';
 import { buildInProcessFastifyRequest } from './in-process-mcp.mjs';
 
 const ID_MAX = 240;
@@ -389,6 +390,7 @@ export function registerAgentBusRoutes({ app, store, adapters, wsManager, produc
     try {
     await releaseTask(snapshot.thread);
     const thread = await store.closeThread(snapshot.thread.id, req.body?.reason || 'ended');
+    void emitCompletion({ event: 'thread_ended', thread: thread.id, status: thread.status, reason: req.body?.reason || 'ended' });
     const openRooms = store.listThreads({ status: 'open' });
     const participants = snapshot.thread.participants || [];
     const skipped = participants.filter((participant) => openRooms.some((room) => room.id !== snapshot.thread.id

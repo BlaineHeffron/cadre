@@ -414,6 +414,16 @@ The optional authenticated systemd bridge and approved tunnel activation, token
 rotation, ACLs and rollback are documented in [Service-out bridge](service-out-bridge.md).
 It is installed separately; Fleet restart/install does not publish network ingress.
 
+## Completion webhook
+
+Off unless `CADRE_COMPLETION_WEBHOOK_URL` (or `_URL_FILE`) and `_SECRET_FILE` are set and
+side-effect loops run. Only sessions and rooms named by a `*.json` file in
+`CADRE_COMPLETION_WEBHOOK_WATCH_DIR` (default `~/handoff/.reid-watch`) are reported:
+`{id, session: "claude:<id>", thread, doneFile, marker, waiting, askId, deadlineHours, createdMs}`.
+Events are `ready`, `blocked`, `needs_input`, `session_ended`, `thread_ended` and `timeout` (default 6 h).
+All but `blocked` and `needs_input` move the watch to `done/` once delivered. The signature header
+(`_SIGNATURE_HEADER`, default `X-Cadre-Signature`) is `t=<unix s>,v1=<hex HMAC-SHA256(secret, t.body)>`.
+
 ## Operator actions through the human queue
 
 Agents request operator-only changes with `monitor_add_human_queue_item` and

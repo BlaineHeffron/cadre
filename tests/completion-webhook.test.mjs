@@ -1,0 +1,155 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { notifyAgentSessionDeleted } from '../modules/agent/session-delete-events.mjs';
+import { emitCompletion, startCompletionWebhook } from '../modules/platform/completion-webhook.mjs';
+import { notifyPush } from '../modules/platform/push.mjs';
+import { createAgentBusHarness } from './helpers/agent-bus-test-harness.mjs';
+
+const SECRET = 'test-webhook-secret';
+const settle = async (done) => { for (let i = 0; i < 200 && !(await done()); i++) await delay(10); };
+const codex = { id: 'codex', displayName: 'Codex' };
+
+async function setup(t, { watches = {}, statuses = [], configured = true, ...options } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'cadre-webhook-test-'));
+  const watchDir = join(dir, 'watches');
+  const received = [];
+  const logs = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      received.push({ headers: req.headers, body, payload: JSON.parse(body) });
+      res.statusCode = statuses.shift() || 200;
+      res.end();
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await writeFile(join(dir, 'secret'), `${SECRET}\n`);
+  await writeFile(join(dir, 'url'), `http://127.0.0.1:${server.address().port}/hook\n`);
+  const env = configured ? {
+    CADRE_COMPLETION_WEBHOOK_URL_FILE: join(dir, 'url'),
+    CADRE_COMPLETION_WEBHOOK_SECRET_FILE: join(dir, 'secret'),
+    CADRE_COMPLETION_WEBHOOK_SIGNATURE_HEADER: 'X-Test-Signature',
+  } : {};
+  Object.assign(process.env, env, { CADRE_COMPLETION_WEBHOOK_WATCH_DIR: watchDir });
+  await mkdir(watchDir);
+  for (const [id, watch] of Object.entries(watches)) {
+    await writeFile(join(watchDir, `${id}.json`), JSON.stringify({ id, createdMs: Date.now() - 1000, ...watch }));
+  }
+  const log = { warn: (...args) => logs.push(args) };
+  const stop = startCompletionWebhook({ log, retryDelaysMs: [5, 5], ...options });
+  t.after(async () => {
+    stop();
+    for (const name of [...Object.keys(env), 'CADRE_COMPLETION_WEBHOOK_WATCH_DIR']) delete process.env[name];
+    server.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const files = async (sub = '') => (await readdir(join(watchDir, sub)).catch(() => [])).filter((name) => name.endsWith('.json'));
+  return { dir, received, logs, files };
+}
+
+const ready = (session, completedTurnAt = Date.now()) => emitCompletion({ event: 'ready', session, completedTurnAt });
+
+test('a finished turn is posted signed and the watch moves to done/', async (t) => {
+  const h = await setup(t, { watches: { w1: { session: 'codex:s1', waiting: 'Reid', askId: 'ask-1' } } });
+  await notifyPush(codex, { sessionId: 's1', sessionName: 'build', status: 'ready', snippet: 'x'.repeat(900), completedTurnAt: Date.now() });
+  await settle(async () => (await h.files('done')).length);
+
+  assert.equal(h.received.length, 1);
+  const [{ headers, body, payload }] = h.received;
+  const [, time, signature] = headers['x-test-signature'].match(/^t=(\d+),v1=([0-9a-f]{64})$/);
+  assert.equal(signature, createHmac('sha256', SECRET).update(`${time}.${body}`).digest('hex'));
+  assert.ok(Math.abs(Number(time) - Date.now() / 1000) < 60);
+  assert.deepEqual([payload.watchId, payload.event, payload.session, payload.sessionName, payload.waiting, payload.askId, payload.snippet.length],
+    ['w1', 'ready', 'codex:s1', 'build', 'Reid', 'ask-1', 300]);
+  assert.deepEqual(await h.files(), []);
+  await ready('codex:s1');
+  assert.equal(h.received.length, 1);
+});
+
+test('unwatched sessions and idle time before the first turn are not posted', async (t) => {
+  const h = await setup(t, { watches: { w1: { session: 'codex:s1' } } });
+  await ready('codex:other');
+  await emitCompletion({ event: 'session_ended', session: 'claude:s1' });
+  await emitCompletion({ event: 'thread_ended', thread: 'thr_other' });
+  await ready('codex:s1', 0);
+  await ready('codex:s1', Date.now() - 60_000);
+  assert.equal(h.received.length, 0);
+  assert.deepEqual(await h.files(), ['w1.json']);
+});
+
+test('a watch with a done marker waits for it', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'cadre-webhook-marker-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const doneFile = join(dir, 'result.md');
+  const h = await setup(t, { watches: { w1: { session: 'codex:s1', doneFile, marker: 'STATUS: DONE' } } });
+  await writeFile(doneFile, 'working');
+  await ready('codex:s1');
+  assert.equal(h.received.length, 0);
+  await writeFile(doneFile, 'STATUS: DONE');
+  await ready('codex:s1');
+  assert.equal(h.received[0].payload.doneFile, doneFile);
+});
+
+test('a blocked prompt is posted once per prompt and keeps the watch for completion', async (t) => {
+  const h = await setup(t, { watches: { w1: { session: 'codex:s1' } } });
+  const alert = { sessionId: 's1', sessionName: 'x', status: 'blocked', interaction: { kind: 'permission', fingerprint: 'p1', detail: 'Approve?' } };
+  await notifyPush(codex, alert);
+  await notifyPush(codex, alert);
+  await notifyPush(codex, { ...alert, interaction: { kind: 'unknown_blocking', fingerprint: 'p2' } });
+  await settle(() => h.received.length === 2);
+  await delay(30);
+  assert.deepEqual(h.received.map((item) => item.payload.event).sort(), ['blocked', 'needs_input']);
+  assert.deepEqual(await h.files(), ['w1.json']);
+});
+
+test('ending a watched room or deleting a watched session posts once', async (t) => {
+  const bus = await createAgentBusHarness();
+  t.after(() => bus.cleanup());
+  const room = await bus.store.createThread({ title: 'Watched', participants: [] });
+  const h = await setup(t, { watches: { room: { thread: room.id }, session: { session: 'codex:s1' } } });
+  const end = () => bus.app.inject({ method: 'POST', url: `/api/agent-bus/threads/${room.id}/end`, headers: bus.authHeaders, payload: {} });
+  assert.equal((await end()).statusCode, 200);
+  await end();
+  await notifyAgentSessionDeleted({ kind: 'codex', sessionId: 's1' });
+  await emitCompletion({ event: 'session_ended', session: 'codex:s1' });
+  await settle(async () => (await h.files('done')).length === 2);
+  await delay(30);
+  assert.deepEqual(h.received.map((item) => item.payload.event).sort(), ['session_ended', 'thread_ended']);
+});
+
+test('the deadline timer posts timeout for an overdue watch only', async (t) => {
+  const h = await setup(t, { tickMs: 10, watches: {
+    late: { session: 'codex:s1', createdMs: Date.now() - 7_200_000, deadlineHours: 1 },
+    fresh: { session: 'codex:s2' },
+  } });
+  await settle(async () => (await h.files('done')).length);
+  await delay(50);
+  assert.deepEqual(h.received.map(({ payload }) => [payload.watchId, payload.event]), [['late', 'timeout']]);
+});
+
+test('failed deliveries are retried, keep the watch, and never log the secret', async (t) => {
+  const h = await setup(t, { statuses: [500, 500, 500], watches: { w1: { session: 'codex:s1' } } });
+  await ready('codex:s1');
+  assert.equal(h.received.length, 3);
+  assert.deepEqual(await h.files(), ['w1.json']);
+  assert.equal(h.logs.length, 1);
+  assert.doesNotMatch(JSON.stringify(h.logs), new RegExp(SECRET));
+  await ready('codex:s1');
+  assert.equal(h.received.length, 4);
+  assert.deepEqual(await h.files('done'), ['w1.json']);
+});
+
+for (const [name, options] of [['without a URL and secret', { configured: false }], ['with side effects disabled', { enabled: false }]]) {
+  test(`nothing is posted ${name}`, async (t) => {
+    const h = await setup(t, { ...options, watches: { w1: { session: 'codex:s1' } } });
+    await ready('codex:s1');
+    assert.equal(h.received.length, 0);
+  });
+}

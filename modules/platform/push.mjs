@@ -2,6 +2,7 @@ import webpush from 'web-push';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
 import { runtimeStatePath } from '../ops/runtime-state.mjs';
 import { readEnv } from './cadre-env.mjs';
+import { emitAlertCompletion } from './completion-webhook.mjs';
 
 const MAX_SUBSCRIPTIONS = 20;
 // Browser push services: FCM (Chrome/Android; desktop Chrome also issues jmt17.google.com), Firefox, Safari/iOS, Edge.
@@ -27,6 +28,7 @@ export async function queueSessionInteraction(provider, alert, { wsManager } = {
 }
 
 export const notifyPush = async (provider, alert, { wsManager } = {}) => {
+  emitAlertCompletion(provider, alert);
   if (notifier && await queueSessionInteraction(provider, alert, { wsManager })) return;
   return notifier?.({
   title: `${provider.displayName}: ${alert.sessionName}`,

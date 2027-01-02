@@ -26,6 +26,7 @@ import { runtimeStatePath } from '../ops/runtime-state.mjs';
 import { permissionAuthorityForRequest } from '../platform/auth.mjs';
 import { buildAgentBusMcpUrl, seedClaudeWorkspaceTrust } from '../platform/mcp-seed.mjs';
 import { notifyPush } from '../platform/push.mjs';
+import { emitAlertCompletion, emitCompletion } from '../platform/completion-webhook.mjs';
 import { projectCompatibility } from '../session-state/contract.mjs';
 import { returnResultsPatch, SPAWN_RESULT_NOTE, spawnerMetadata, stripReservedCoordinatorMetadata } from '../agent-bus/coordinator-policy.mjs';
 import { createJournalStore } from './journal-store.mjs';
@@ -263,6 +264,14 @@ export async function claudeStreamJsonSessionsPlugin(app, {
       canonicalState: projected.canonicalState, pendingResponse: projected.pendingResponse,
     });
     broadcastList();
+    const ref = { sessionId: session.id, sessionName: session.displayName || `${kind}-${session.id}` };
+    if (transportType === 'turn.settled' && !session.queuedPrompts.length) {
+      const { status, reason, completedTurnAt } = projected.canonicalState;
+      if (status === 'ready') emitAlertCompletion({ id: kind }, { ...ref, status, reason, completedTurnAt });
+    }
+    if (event.type === 'session.lifecycle' && event.data?.lifecycle === 'ended') {
+      void emitCompletion({ event: 'session_ended', session: `${kind}:${session.id}`, sessionName: ref.sessionName, status: 'ended' });
+    }
     // While (re)starting, the launching route owns credential cleanup; a stale exit must not revoke the new attempt.
     if (event.type === 'transport.event' && event.data?.event?.type === 'attempt.exited' && session.lifecycle !== 'starting') {
       const generation = session.attempts.find((attempt) => attempt.attemptId === event.data.event.provenance?.attemptId)?.generation || 1;

@@ -39,6 +39,7 @@ import { buildScheduledAgentStore, closeSessionVia, listEnabledAgentBackendKinds
 import { audioPlugin, stopTranscriber, transcribeClip } from './modules/audio/index.mjs';
 import { quickCapturePlugin } from './modules/integrations/quick-capture.mjs';
 import { pushPlugin } from './modules/platform/push.mjs';
+import { startCompletionWebhook } from './modules/platform/completion-webhook.mjs';
 import { researchWorkbenchPlugin } from './modules/integrations/research-workbench.mjs';
 import { buildSessionDeliveryAuditStore, sessionDeliveryAuditPlugin } from './modules/sessions/delivery-audit.mjs';
 import { buildMonitorMcpServer } from './modules/platform/monitor-mcp.mjs';
@@ -251,6 +252,8 @@ await app.register(quickCapturePlugin);
 
 // Web Push alerts for installed PWAs; sending is a side effect.
 await app.register(pushPlugin, { sendEnabled: !sideEffectLoopsSuppressed });
+const stopCompletionWebhook = startCompletionWebhook({ enabled: !sideEffectLoopsSuppressed, log: app.log });
+app.addHook('onClose', async () => stopCompletionWebhook());
 
 await app.register(mcpOauthPlugin);
 

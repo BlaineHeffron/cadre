@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, it } from 'node:test';
 import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { startCompletionWebhook } from '../modules/platform/completion-webhook.mjs';
 import { prepareBrowser } from '../modules/sessions/agent-browser.mjs';
 import Fastify from 'fastify';
 import { AsyncEventQueue, createBaseCapabilities, createTransportEvent, questionInteraction } from '../modules/agent/agent-transport.mjs';
@@ -309,6 +311,56 @@ describe('Claude stream-json sessions', () => {
     assert.equal((await credentialStore.authenticate(issuedTokens[2])).reason, 'revoked');
     await assert.rejects(stat(selectedConfigPath), /ENOENT/);
     await assert.rejects(stat(forcedConfigPath), /ENOENT/);
+  });
+
+  it('posts completion events for a watched structured session', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'dueno-claude-webhook-'));
+    roots.push(root);
+    const workDir = join(root, 'work');
+    const watchDir = join(root, 'watches');
+    await Promise.all([mkdir(workDir), mkdir(watchDir)]);
+    await writeFile(join(watchDir, 'w1.json'), JSON.stringify({ session: 'claude:abc12345', createdMs: Date.now() - 1000 }));
+    await writeFile(join(root, 'secret'), 'test-webhook-secret');
+    const events = [];
+    const receiver = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => { events.push(JSON.parse(body).event); res.end(); });
+    });
+    await new Promise((resolve) => receiver.listen(0, '127.0.0.1', resolve));
+    const env = {
+      CADRE_COMPLETION_WEBHOOK_URL: `http://127.0.0.1:${receiver.address().port}`,
+      CADRE_COMPLETION_WEBHOOK_SECRET_FILE: join(root, 'secret'),
+      CADRE_COMPLETION_WEBHOOK_WATCH_DIR: watchDir,
+    };
+    Object.assign(process.env, env);
+    const stop = startCompletionWebhook();
+    t.after(() => {
+      stop();
+      receiver.close();
+      for (const name of Object.keys(env)) delete process.env[name];
+    });
+    const app = Fastify({ logger: false });
+    apps.push(app);
+    const clients = [];
+    await app.register(claudeSessionsPlugin, {
+      streamJsonEnabled: true,
+      sessionRoot: join(root, 'sessions'),
+      credentialStore: new AgentBusCredentialStore({ mode: 'issue_only', store: { mode: 'memory', async load() { return null; }, async save() {}, async close() {} } }),
+      sourceConfig: { agentBusMcpHttp: { host: '127.0.0.1', port: 9876, path: '/mcp' }, mcpCredentials: { overrides: { fetch: fetchOverride } } },
+      mcpDiscovery: async () => ({ authenticated: true, discoveredToolCount: 8 }),
+      e2eEvidence: { proven: true, expectedVersion: 'test' },
+      transportFactory() { const client = new FakeTransport(); clients.push(client); return client; },
+    });
+    const created = await app.inject({ method: 'POST', url: '/api/claude/sessions', payload: { workDir, sessionId: 'abc12345', initialPrompt: 'hello' } });
+    assert.equal(created.statusCode, 200);
+    await waitFor(async () => events.length === 1 && (await readdir(join(watchDir, 'done')).catch(() => [])).length === 1);
+    assert.deepEqual(events, ['ready']);
+
+    await writeFile(join(watchDir, 'w2.json'), JSON.stringify({ session: 'claude:abc12345' }));
+    await app.inject({ method: 'DELETE', url: '/api/claude/sessions/abc12345' });
+    await waitFor(() => events.length === 2);
+    assert.deepEqual(events, ['ready', 'session_ended']);
   });
 
   it('rejects unknown, unconfigured, and incompatible selections before minting a credential', async () => {
