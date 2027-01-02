@@ -3846,7 +3846,7 @@ async function sessionsPlugin(app, {
           }
           lastStates.set(s.id, state.state);
           // On the transition only: ended sessions stay listed and would re-emit every sweep.
-          if (prevState && !['ended', 'exited'].includes(prevState) && ['ended', 'exited'].includes(state.state)) {
+          if (!['ended', 'exited'].includes(prevState) && ['ended', 'exited'].includes(state.state)) {
             void emitCompletion({ event: 'session_ended', session: `${config.id}:${s.id}`, sessionName: s.displayName || s.name, status: state.status, reason: state.reason });
           }
         } catch {
