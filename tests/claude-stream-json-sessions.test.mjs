@@ -358,7 +358,7 @@ describe('Claude stream-json sessions', () => {
     assert.deepEqual(events, ['ready']);
 
     await writeFile(join(watchDir, 'w2.json'), JSON.stringify({ session: 'claude:abc12345' }));
-    await app.inject({ method: 'DELETE', url: '/api/claude/sessions/abc12345' });
+    clients[0].emit('attempt.exited', { code: 1 });
     await waitFor(() => events.length === 2);
     assert.deepEqual(events, ['ready', 'session_ended']);
   });

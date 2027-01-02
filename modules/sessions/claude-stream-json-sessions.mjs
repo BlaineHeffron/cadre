@@ -244,7 +244,7 @@ export async function claudeStreamJsonSessionsPlugin(app, {
     if (requested && fingerprint) {
       await notifyPush({ id: kind, displayName: label }, {
         sessionId: session.id, sessionName: session.displayName || `${kind}-${session.id}`, status: 'blocked',
-        reason: session.canonicalState.reason, interaction: { ...interaction, structured: true }, route: `/${kind}/${session.id}`,
+        reason: session.canonicalState.reason, revision: session.canonicalState.revision, interaction: { ...interaction, structured: true }, route: `/${kind}/${session.id}`,
       }, { wsManager });
     }
   }
@@ -269,7 +269,10 @@ export async function claudeStreamJsonSessionsPlugin(app, {
       const { status, reason, completedTurnAt } = projected.canonicalState;
       if (status === 'ready') emitAlertCompletion({ id: kind }, { ...ref, status, reason, completedTurnAt });
     }
-    if (event.type === 'session.lifecycle' && event.data?.lifecycle === 'ended') {
+    // A crash, exit or uncertain turn interrupts without an 'ended' lifecycle event; stale attempt events are not applied.
+    const ending = event.type === 'session.interrupted' || event.type === 'session.lifecycle'
+      || (event.data?.disposition === 'applied' && ['attempt.exited', 'turn.settled'].includes(transportType));
+    if (ending && ['ended', 'interrupted'].includes(session.lifecycle)) {
       void emitCompletion({ event: 'session_ended', session: `${kind}:${session.id}`, sessionName: ref.sessionName, status: 'ended' });
     }
     // While (re)starting, the launching route owns credential cleanup; a stale exit must not revoke the new attempt.

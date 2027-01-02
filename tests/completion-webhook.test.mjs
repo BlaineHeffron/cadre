@@ -15,7 +15,7 @@ const SECRET = 'test-webhook-secret';
 const settle = async (done) => { for (let i = 0; i < 200 && !(await done()); i++) await delay(10); };
 const codex = { id: 'codex', displayName: 'Codex' };
 
-async function setup(t, { watches = {}, statuses = [], configured = true, onPost, ...options } = {}) {
+async function setup(t, { watches = {}, statuses = [], configured = true, prefix = 'CADRE', onPost, ...options } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'cadre-webhook-test-'));
   const watchDir = join(dir, 'watches');
   const received = [];
@@ -33,12 +33,11 @@ async function setup(t, { watches = {}, statuses = [], configured = true, onPost
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   await writeFile(join(dir, 'secret'), `${SECRET}\n`);
   await writeFile(join(dir, 'url'), `http://127.0.0.1:${server.address().port}/hook\n`);
-  const env = configured ? {
-    CADRE_COMPLETION_WEBHOOK_URL_FILE: join(dir, 'url'),
-    CADRE_COMPLETION_WEBHOOK_SECRET_FILE: join(dir, 'secret'),
-    CADRE_COMPLETION_WEBHOOK_SIGNATURE_HEADER: 'X-Test-Signature',
-  } : {};
-  Object.assign(process.env, env, { CADRE_COMPLETION_WEBHOOK_WATCH_DIR: watchDir });
+  const env = Object.fromEntries(Object.entries({
+    ...(configured ? { URL_FILE: join(dir, 'url'), SECRET_FILE: join(dir, 'secret'), SIGNATURE_HEADER: 'X-Test-Signature' } : {}),
+    WATCH_DIR: watchDir,
+  }).map(([name, value]) => [`${prefix}_COMPLETION_WEBHOOK_${name}`, value]));
+  Object.assign(process.env, env);
   await mkdir(watchDir);
   for (const [id, watch] of Object.entries(watches)) {
     await writeFile(join(watchDir, `${id}.json`), JSON.stringify({ id, createdMs: Date.now() - 1000, ...watch }));
@@ -47,7 +46,7 @@ async function setup(t, { watches = {}, statuses = [], configured = true, onPost
   const stop = startCompletionWebhook({ log, retryDelaysMs: [5, 5], ...options });
   t.after(async () => {
     stop();
-    for (const name of [...Object.keys(env), 'CADRE_COMPLETION_WEBHOOK_WATCH_DIR']) delete process.env[name];
+    for (const name of Object.keys(env)) delete process.env[name];
     server.close();
     await rm(dir, { recursive: true, force: true });
   });
@@ -92,15 +91,35 @@ test('a JSON file naming neither session nor thread is not a watch', async (t) =
   assert.deepEqual(await h.files(), ['other.json']);
 });
 
-test('a watch replaced during delivery is kept', async (t) => {
-  const replacement = JSON.stringify({ session: 'codex:s2' });
-  const h = await setup(t, {
-    watches: { w1: { session: 'codex:s1' } },
-    onPost: (watchDir) => writeFile(join(watchDir, 'w1.json'), replacement),
+for (const [name, change] of [['another session', { session: 'codex:s2' }], ['a new ask', { askId: 'ask-2' }]]) {
+  test(`a watch replaced during delivery for ${name} is kept`, async (t) => {
+    const watch = { session: 'codex:s1', askId: 'ask-1', createdMs: Date.now() - 1000 };
+    const h = await setup(t, {
+      watches: { w1: watch },
+      onPost: (watchDir) => writeFile(join(watchDir, 'w1.json'), JSON.stringify({ id: 'w1', ...watch, ...change })),
+    });
+    await ready('codex:s1');
+    assert.equal(h.received.length, 1);
+    assert.deepEqual([await h.files(), await h.files('done')], [['w1.json'], []]);
   });
+}
+
+for (const [name, statuses, expected] of [
+  ['is sent after the first exhausts its retries', [500, 500, 500], ['ready', 'ready', 'ready', 'session_ended']],
+  ['is dropped once the first is delivered', [500], ['ready', 'ready']],
+]) {
+  test(`a second terminal event ${name}`, async (t) => {
+    const h = await setup(t, { statuses, watches: { w1: { session: 'codex:s1' } } });
+    await Promise.all([ready('codex:s1'), emitCompletion({ event: 'session_ended', session: 'codex:s1' })]);
+    assert.deepEqual(h.received.map((item) => item.payload.event), expected);
+    assert.deepEqual(await h.files('done'), ['w1.json']);
+  });
+}
+
+test('the legacy DUENO_ settings work', async (t) => {
+  const h = await setup(t, { prefix: 'DUENO', watches: { w1: { session: 'codex:s1' } } });
   await ready('codex:s1');
-  assert.equal(h.received.length, 1);
-  assert.deepEqual([await h.files(), await h.files('done')], [['w1.json'], []]);
+  assert.ok(h.received[0].headers['x-test-signature']);
 });
 
 test('a blocked prompt is posted once per prompt and keeps the watch for completion', async (t) => {
@@ -108,10 +127,13 @@ test('a blocked prompt is posted once per prompt and keeps the watch for complet
   const alert = { sessionId: 's1', sessionName: 'x', status: 'blocked', interaction: { kind: 'permission', fingerprint: 'p1', detail: 'Approve?' } };
   await notifyPush(codex, alert);
   await notifyPush(codex, alert);
+  await notifyPush(codex, { ...alert, revision: 2 });
+  await notifyPush(codex, { ...alert, revision: 3 });
+  await notifyPush(codex, { ...alert, revision: 3 });
   await notifyPush(codex, { ...alert, interaction: { kind: 'unknown_blocking', fingerprint: 'p2' } });
-  await settle(() => h.received.length === 2);
+  await settle(() => h.received.length === 4);
   await delay(30);
-  assert.deepEqual(h.received.map((item) => item.payload.event).sort(), ['blocked', 'needs_input']);
+  assert.deepEqual(h.received.map((item) => item.payload.event), ['needs_input', 'needs_input', 'needs_input', 'blocked']);
   assert.deepEqual(await h.files(), ['w1.json']);
 });
 

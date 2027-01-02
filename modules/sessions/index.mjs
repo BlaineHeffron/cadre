@@ -2238,6 +2238,8 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
       || (meta?.source === 'tmux-external' && meta.endedAt)) {
       nextSessions.delete(id);
       sessionsChanged = true;
+      // Pruned before the sweep can see it ended.
+      if (meta.endedAt) void emitCompletion({ event: 'session_ended', session: `${config.id}:${id}`, sessionName: meta.displayName, status: 'ended' });
       continue;
     }
     if (await refreshSessionCliMetadata(id, meta, nextSessions, false)) {

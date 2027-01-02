@@ -27,14 +27,14 @@ async function loadWatches(dir) {
   return (await Promise.all(names.map((name) => loadWatch(dir, name)))).filter(Boolean);
 }
 
-const identity = (watch) => JSON.stringify([watch?.id, watch?.createdMs, watch?.session, watch?.thread]);
+const identity = (watch) => JSON.stringify(watch);
 
 async function deliver(watch, payload) {
   const { log, retryDelaysMs } = active;
-  const url = readEnv('CADRE_COMPLETION_WEBHOOK_URL') || await readText(readEnv('CADRE_COMPLETION_WEBHOOK_URL_FILE'));
-  const secret = await readText(readEnv('CADRE_COMPLETION_WEBHOOK_SECRET_FILE'));
+  const url = readEnv('DUENO_COMPLETION_WEBHOOK_URL') || await readText(readEnv('DUENO_COMPLETION_WEBHOOK_URL_FILE'));
+  const secret = await readText(readEnv('DUENO_COMPLETION_WEBHOOK_SECRET_FILE'));
   if (!url || !secret) return false;
-  const header = readEnv('CADRE_COMPLETION_WEBHOOK_SIGNATURE_HEADER') || 'X-Cadre-Signature';
+  const header = readEnv('DUENO_COMPLETION_WEBHOOK_SIGNATURE_HEADER') || 'X-Cadre-Signature';
   const body = JSON.stringify(payload);
   let failure;
   for (const delay of [0, ...retryDelaysMs]) {
@@ -57,22 +57,29 @@ async function deliver(watch, payload) {
   return false;
 }
 
-// Posts one event for one watch; a terminal one archives it unless the file was replaced meanwhile.
-async function post(watch, { event, revision = '', ...details }) {
-  const { dir, sent } = active;
+// Posts one event for one watch, in turn with its others; a delivered terminal one ends and archives it unless the file changed.
+function post(watch, { event, revision = '', ...details }) {
+  const { dir, sent, queues } = active;
   const owner = identity(watch);
-  const key = NON_TERMINAL.has(event) ? `${owner}:${event}:${revision}` : owner;
-  if (sent.has(key)) return;
+  const terminal = !NON_TERMINAL.has(event);
+  const key = `${owner}:${event}:${terminal ? '' : revision}`;
+  if (sent.has(owner) || sent.has(key)) return;
   sent.add(key);
-  const delivered = await deliver(watch, {
-    watchId: watch.id, event, session: watch.session, thread: watch.thread, ...details,
-    doneFile: watch.doneFile, waiting: watch.waiting, askId: watch.askId, at: new Date().toISOString(),
+  const next = (queues.get(owner) || Promise.resolve()).then(async () => {
+    if (sent.has(owner)) return;
+    const delivered = await deliver(watch, {
+      watchId: watch.id, event, session: watch.session, thread: watch.thread, ...details,
+      doneFile: watch.doneFile, waiting: watch.waiting, askId: watch.askId, at: new Date().toISOString(),
+    });
+    if (!delivered) sent.delete(key);
+    else if (terminal) {
+      sent.add(owner);
+      await mkdir(join(dir, 'done'), { recursive: true });
+      if (identity(await loadWatch(dir, watch.name)) === owner) await rename(watch.file, join(dir, 'done', watch.name));
+    }
   });
-  if (!delivered) sent.delete(key);
-  else if (!NON_TERMINAL.has(event) && identity(await loadWatch(dir, watch.name)) === owner) {
-    await mkdir(join(dir, 'done'), { recursive: true });
-    await rename(watch.file, join(dir, 'done', watch.name));
-  }
+  queues.set(owner, next.catch(() => {}));
+  return next;
 }
 
 const warnFailed = (log, event) => (err) => log.warn({ event, err: err.code || err.name }, 'Completion webhook failed');
@@ -95,7 +102,7 @@ export function emitAlertCompletion(provider, alert) {
   void emitCompletion({
     event, session: `${provider.id}:${alert.sessionId}`, sessionName: alert.sessionName, status: alert.status,
     reason: alert.reason, snippet: String(alert.snippet || alert.interaction?.detail || '').slice(0, 300),
-    completedTurnAt: alert.completedTurnAt, revision: alert.interaction?.fingerprint || alert.revision,
+    completedTurnAt: alert.completedTurnAt, revision: alert.revision ?? alert.interaction?.fingerprint,
   });
 }
 
@@ -108,11 +115,11 @@ async function emitTimeouts() {
 
 /** Sending is a side effect, so servers with loops suppressed pass enabled: false. Returns a stop function. */
 export function startCompletionWebhook({ enabled = true, log = console, tickMs = 60_000, retryDelaysMs = [1000, 5000, 15_000] } = {}) {
-  const configured = (readEnv('CADRE_COMPLETION_WEBHOOK_URL') || readEnv('CADRE_COMPLETION_WEBHOOK_URL_FILE'))
-    && readEnv('CADRE_COMPLETION_WEBHOOK_SECRET_FILE');
+  const configured = (readEnv('DUENO_COMPLETION_WEBHOOK_URL') || readEnv('DUENO_COMPLETION_WEBHOOK_URL_FILE'))
+    && readEnv('DUENO_COMPLETION_WEBHOOK_SECRET_FILE');
   if (!enabled || !configured) return () => {};
-  const dir = readEnv('CADRE_COMPLETION_WEBHOOK_WATCH_DIR') || join(homedir(), 'handoff', '.reid-watch');
-  active = { dir, log, retryDelaysMs, sent: new Set() };
+  const dir = readEnv('DUENO_COMPLETION_WEBHOOK_WATCH_DIR') || join(homedir(), 'handoff', '.reid-watch');
+  active = { dir, log, retryDelaysMs, sent: new Set(), queues: new Map() };
   const timer = setInterval(() => void emitTimeouts(), tickMs);
   timer.unref();
   const unsubscribe = onAgentSessionDeleted(({ kind, sessionId }) => void emitCompletion({ event: 'session_ended', session: `${kind}:${sessionId}` }));
