@@ -19,7 +19,7 @@ import { getAgentProviderPreferences } from '../agent/provider-preferences.mjs';
 import { CODEX_NOTIFY_ARGS, readHookEventsSince, recordRuntimeHookEvent, registerHookSessionRegistry, removeSessionHookFiles } from '../agent/hook-events.mjs';
 import { readHookDerivedState, readHookSessionMetadata } from '../session-state/providers/hook.mjs';
 import { canonicalSessionStateId, projectCompatibility } from '../session-state/contract.mjs';
-import { isFinishedWorkEdge, nextRememberedStatus } from '../session-state/attention-edge.mjs';
+import { isFinishedWorkEdge, nextRememberedStatus, promptIdentity } from '../session-state/attention-edge.mjs';
 import {
   PANE_FRESH_MS,
   PANE_OBSERVER_CADENCE_MS,
@@ -1677,6 +1677,7 @@ async function resumeAttempt(id, { loopRegistrationPolicy = null, busCredential 
   });
   invalidateSessionCaches();
   await persistSessions();
+  lastStates.delete(id); // an exit before the next sweep is a new ending
   if (_registerSession) _registerSession(id, sessions.get(id));
   return { id, sessionName, resumed: true, cliSessionId };
 }
@@ -2353,6 +2354,7 @@ function syncAttention(id, session, state, content = '', now = Date.now()) {
       target: session?.tmuxSession || session?.name || `${config.tmuxPrefix}-${id}`,
       createdAt: now,
       revision: state.revision,
+      ...promptIdentity(existing, state),
     };
     activeAttention.set(id, attention);
     return attention;
@@ -3814,6 +3816,7 @@ async function sessionsPlugin(app, {
                 inputType: state.inputType,
                 attentionKey: attention?.key || null,
                 completedTurnAt: canonicalState.completedTurnAt,
+                promptRevision: attention.promptRevision,
                 route: attention?.route || `/${config.id}/${s.id}`,
                 target: attention?.target || tn,
                 createdAt: attention?.createdAt || now,

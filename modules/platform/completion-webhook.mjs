@@ -31,14 +31,18 @@ const identity = (watch) => JSON.stringify(watch);
 
 async function deliver(watch, payload) {
   const { log, retryDelaysMs } = active;
-  const url = readEnv('DUENO_COMPLETION_WEBHOOK_URL') || await readText(readEnv('DUENO_COMPLETION_WEBHOOK_URL_FILE'));
-  const secret = await readText(readEnv('DUENO_COMPLETION_WEBHOOK_SECRET_FILE'));
-  if (!url || !secret) return false;
   const header = readEnv('DUENO_COMPLETION_WEBHOOK_SIGNATURE_HEADER') || 'X-Cadre-Signature';
   const body = JSON.stringify(payload);
   let failure;
   for (const delay of [0, ...retryDelaysMs]) {
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    // Read per attempt: a configured file can be briefly empty or unreadable while it is rewritten.
+    const url = readEnv('DUENO_COMPLETION_WEBHOOK_URL') || await readText(readEnv('DUENO_COMPLETION_WEBHOOK_URL_FILE'));
+    const secret = await readText(readEnv('DUENO_COMPLETION_WEBHOOK_SECRET_FILE'));
+    if (!url || !secret) {
+      failure = 'config_unavailable';
+      continue;
+    }
     const t = Math.floor(Date.now() / 1000);
     const v1 = createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
     try {
@@ -102,7 +106,7 @@ export function emitAlertCompletion(provider, alert) {
   void emitCompletion({
     event, session: `${provider.id}:${alert.sessionId}`, sessionName: alert.sessionName, status: alert.status,
     reason: alert.reason, snippet: String(alert.snippet || alert.interaction?.detail || '').slice(0, 300),
-    completedTurnAt: alert.completedTurnAt, revision: alert.revision ?? alert.interaction?.fingerprint,
+    completedTurnAt: alert.completedTurnAt, revision: alert.promptRevision ?? alert.revision ?? alert.interaction?.fingerprint,
   });
 }
 

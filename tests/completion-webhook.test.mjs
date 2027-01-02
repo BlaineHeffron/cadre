@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promptIdentity } from '../modules/session-state/attention-edge.mjs';
 import { notifyAgentSessionDeleted } from '../modules/agent/session-delete-events.mjs';
 import { emitCompletion, startCompletionWebhook } from '../modules/platform/completion-webhook.mjs';
 import { notifyPush } from '../modules/platform/push.mjs';
@@ -116,6 +117,40 @@ for (const [name, statuses, expected] of [
     await Promise.all([first, emitCompletion({ event: 'session_ended', session: 'codex:s1' })]);
     assert.deepEqual(h.received.map((item) => item.payload.event), expected);
     assert.deepEqual(await h.files('done'), ['w1.json']);
+  });
+}
+
+test('a prompt whose snapshot keeps changing is posted once, and a later prompt again', async (t) => {
+  const h = await setup(t, { watches: { w1: { session: 'codex:s1' } } });
+  const interaction = { kind: 'permission', fingerprint: 'hook-interaction:permission:Notification' };
+  let attention = null;
+  const observe = async (status, revision) => {
+    const state = { status, revision, interaction: status === 'blocked' ? interaction : { kind: 'none' } };
+    attention = promptIdentity(attention, state);
+    if (status === 'blocked') await notifyPush(codex, { sessionId: 's1', status, revision, interaction, ...attention });
+  };
+  await observe('blocked', 1);
+  await observe('blocked', 2);
+  await observe('working', 3);
+  await observe('blocked', 4);
+  await observe('blocked', 5);
+  await settle(() => h.received.length === 2);
+  await delay(30);
+  assert.equal(h.received.length, 2);
+});
+
+for (const [name, restore, posts] of [['is retried until it returns', true, 1], ['stays missing', false, 0]]) {
+  test(`a configured secret file that is briefly empty ${name}`, async (t) => {
+    const h = await setup(t, { retryDelaysMs: [100, 100], watches: { w1: { session: 'codex:s1' } } });
+    const secretFile = join(h.dir, 'secret');
+    await writeFile(secretFile, '');
+    const sending = ready('codex:s1');
+    if (restore) await delay(30).then(() => writeFile(secretFile, SECRET));
+    await sending;
+    assert.equal(h.received.length, posts);
+    assert.equal(h.logs.length, restore ? 0 : 1);
+    assert.ok(!JSON.stringify(h.logs).includes(h.dir));
+    assert.deepEqual(await h.files(), restore ? [] : ['w1.json']);
   });
 }
 
