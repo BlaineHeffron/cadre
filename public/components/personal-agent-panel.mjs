@@ -17,6 +17,7 @@ const LABELS = {
   speaking: 'Speaking',
   working: 'Working',
   blocked: 'Needs your answer',
+  problem: 'Microphone problem',
   unknown: 'State unknown',
 };
 
@@ -46,11 +47,12 @@ function usePersonalAgentSession() {
 function phaseOf(session, voice) {
   if (!session) return 'off';
   const status = session.state?.status;
+  if (voice?.problem) return 'problem';
   if (voice?.speaking) return 'speaking';
   if (voice?.hearing || voice?.waiting) return 'listening';
   if (status === 'blocked') return 'blocked';
   if (voice?.starting || voice?.transcribing || status === 'starting' || BUSY.includes(status)) return 'working';
-  if (voice) return 'listening';
+  if (voice) return voice.silent ? 'problem' : 'listening';
   return status === 'ready' ? 'idle' : 'unknown';
 }
 
