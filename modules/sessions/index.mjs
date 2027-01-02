@@ -11,6 +11,7 @@ import { assertValidCodexModel } from './codex-models.mjs';
 import { assertValidClaudeModel, normalizeClaudeProvider } from './claude-models.mjs';
 import { sendTmuxText, sleep } from '../platform/tmux-input.mjs';
 import { notifyPush } from '../platform/push.mjs';
+import { emitCompletion } from '../platform/completion-webhook.mjs';
 import { saveImageToWorkspace, buildAgentImagePrompt, buildImageAttachmentResult } from './image-handoff.mjs';
 import { AttachmentStore } from '../agent/attachment-store.mjs';
 import { buildPostgresJsonStore } from '../ops/postgres-json-store.mjs';
@@ -18,7 +19,7 @@ import { getAgentProviderPreferences } from '../agent/provider-preferences.mjs';
 import { CODEX_NOTIFY_ARGS, readHookEventsSince, recordRuntimeHookEvent, registerHookSessionRegistry, removeSessionHookFiles } from '../agent/hook-events.mjs';
 import { readHookDerivedState, readHookSessionMetadata } from '../session-state/providers/hook.mjs';
 import { canonicalSessionStateId, projectCompatibility } from '../session-state/contract.mjs';
-import { isFinishedWorkEdge, nextRememberedStatus } from '../session-state/attention-edge.mjs';
+import { isFinishedWorkEdge, nextRememberedStatus, promptIdentity } from '../session-state/attention-edge.mjs';
 import {
   PANE_FRESH_MS,
   PANE_OBSERVER_CADENCE_MS,
@@ -1676,6 +1677,7 @@ async function resumeAttempt(id, { loopRegistrationPolicy = null, busCredential 
   });
   invalidateSessionCaches();
   await persistSessions();
+  lastStates.delete(id); // an exit before the next sweep is a new ending
   if (_registerSession) _registerSession(id, sessions.get(id));
   return { id, sessionName, resumed: true, cliSessionId };
 }
@@ -2237,6 +2239,8 @@ async function discoverSessions({ includeReadOnly = true, forceRefresh = false }
       || (meta?.source === 'tmux-external' && meta.endedAt)) {
       nextSessions.delete(id);
       sessionsChanged = true;
+      // Pruned before the sweep can see it ended.
+      if (meta.endedAt) void emitCompletion({ event: 'session_ended', session: `${config.id}:${id}`, sessionName: meta.displayName, status: 'ended' });
       continue;
     }
     if (await refreshSessionCliMetadata(id, meta, nextSessions, false)) {
@@ -2350,6 +2354,7 @@ function syncAttention(id, session, state, content = '', now = Date.now()) {
       target: session?.tmuxSession || session?.name || `${config.tmuxPrefix}-${id}`,
       createdAt: now,
       revision: state.revision,
+      ...promptIdentity(existing, state),
     };
     activeAttention.set(id, attention);
     return attention;
@@ -3810,6 +3815,8 @@ async function sessionsPlugin(app, {
                 snippet: attention.snippet || '',
                 inputType: state.inputType,
                 attentionKey: attention?.key || null,
+                completedTurnAt: canonicalState.completedTurnAt,
+                promptRevision: attention.promptRevision,
                 route: attention?.route || `/${config.id}/${s.id}`,
                 target: attention?.target || tn,
                 createdAt: attention?.createdAt || now,
@@ -3843,6 +3850,10 @@ async function sessionsPlugin(app, {
             continue;
           }
           lastStates.set(s.id, state.state);
+          // On the transition only: ended sessions stay listed and would re-emit every sweep.
+          if (!['ended', 'exited'].includes(prevState) && ['ended', 'exited'].includes(state.state)) {
+            void emitCompletion({ event: 'session_ended', session: `${config.id}:${s.id}`, sessionName: s.displayName || s.name, status: state.status, reason: state.reason });
+          }
         } catch {
           // Best effort
         }
